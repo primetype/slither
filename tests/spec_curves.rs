@@ -1286,9 +1286,19 @@ fn forged_resp(init: &[u8], len: usize, recipient_static: &[u8]) -> Vec<u8> {
 /// survives the failed open too (§6.1: a forgery cannot kill a pending),
 /// measured below rather than assumed.
 ///
-/// Broken build: a RESP gate that is not exact or not per-suite (e.g. the
-/// reference suite's 107, or a `>=`): the 175-byte packet reaches msg2
-/// processing and the DH count moves by 2 at the first assertion.
+/// Broken builds, measured by mutation rather than argued:
+///
+/// * a RESP gate at the reference suite's 107 — the control's 98 bytes are
+///   dropped and the control's `+2` fails;
+/// * a RESP gate that is not exact (`len < RESP_PACKET_LEN` → drop) — the
+///   175-byte packet **does** reach msg2 processing, but hiss refuses the
+///   over-long msg2 before any DH, so the 0-DH assertion alone stays green.
+///   What fires is the control: after the leaked packet, the
+///   genuine-length response that follows is no longer processed (DH
+///   stays put) — observed, not traced to its mechanism in the core; the
+///   likeliest reading is that the leak consumed the pending's msg2
+///   attempt. The two halves are only a test
+///   together, which is why they run in this order on one dial.
 #[tokio::test(start_paused = true)]
 async fn x448_dial_ignores_a_p521_length_handshake_resp_at_0_dh() {
     local(async {
