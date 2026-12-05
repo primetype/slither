@@ -39,6 +39,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Identity` over another curve, because the shipped `SoftwareIdentity` is
   P-256 only. No wire byte moves.
 
+- **`testutil::Capture` no longer misses an event whose callsite another
+  thread reached first** (feature `test-util`). `tracing` caches a
+  callsite's interest for the whole process the first time any thread
+  reaches it, and while only one dispatcher is registered it asks only that
+  thread's default. A parallel test thread with no subscriber could
+  therefore cache `never` for a callsite a `Capture` on another thread was
+  waiting on; the capture then recorded nothing, which made
+  `a_packed_path_challenge_is_traced_under_roam` fail about one run in ten
+  and could make a "nothing was traced" assertion pass untested.
+  `Capture::install` now registers one standing dispatcher that keeps every
+  callsite's interest open. Test harness only; nothing outside `testutil`
+  changes.
+
 ## [0.4.0] - 2026-08-31
 
 ### Added
