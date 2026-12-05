@@ -385,10 +385,13 @@ impl<C: Handshake> Connection<C> {
         // has been received on this session yet), which is what ruling 169
         // requires of anything that funds the budget.
         //
-        // The credit is `INIT_PACKET_LEN` rather than a length threaded down
-        // from the endpoint because §3.1's gate admits initiations at
-        // **exactly** that size: there is no other length an accepted msg1
-        // can have had.
+        // The credit is the **suite's** `C::INIT_PACKET_LEN` rather than a
+        // length threaded down from the endpoint because §3.1's gate admits
+        // initiations at **exactly** that size: there is no other length an
+        // accepted msg1 can have had on this suite. It is not the flat
+        // `constants::INIT_PACKET_LEN`, which is the reference suite's 196:
+        // §2.3 makes the length per-suite, and crediting 196 to a suite
+        // whose initiation is shorter let it send past 3× what it received.
         //
         // Armed **before** the install so the pump inside it cannot slip a
         // datagram past an unarmed budget. **[rulings 208, 210(b)]** The
@@ -397,7 +400,7 @@ impl<C: Handshake> Connection<C> {
         // session install provides, and the two-phase arming that
         // `Amplification::set_floor` existed for is gone.
         let challenge = conn.draw_challenge();
-        conn.amplification = Amplification::arm(challenge, constants::INIT_PACKET_LEN as u64);
+        conn.amplification = Amplification::arm(challenge, C::INIT_PACKET_LEN as u64);
         // §18.2's `slither::roam` row carries "the challenge drawn and
         // sent at **each** arming". There are two armings: this one, on
         // the accept path, and §7.3's roam re-home — and only the second
@@ -431,11 +434,12 @@ impl<C: Handshake> Connection<C> {
         // and a repeated msg1 against a live static goes through §6.4's
         // replacement to a *new* connection with its own arming.
         //
-        // The budget still admits a challenge with room to spare:
-        // 3 × 196 = 588, less 107, leaves 481 against the 39 bytes a
-        // challenge datagram costs.
-        conn.amplification
-            .on_sent(constants::RESP_PACKET_LEN as u64);
+        // The budget still admits a challenge with room to spare. On the
+        // reference suite 3 × 196 = 588, less 107, leaves 481 against the
+        // 39 bytes a challenge datagram costs; on any suite the room is
+        // 3 × INIT − RESP = 5·PK + 156 by §2.3, which no curve brings
+        // below 39.
+        conn.amplification.on_sent(C::RESP_PACKET_LEN as u64);
         // `true`: this constructor **is** §6.4's accept path, so the anchor
         // is the msg1 source by construction. The budget is already armed
         // above; passing it here keeps `install`'s rule single-sourced.
@@ -2153,13 +2157,13 @@ impl<C: Handshake> Connection<C> {
         // dialler adopts an address it did not choose.
         if anchor_from_msg1 && self.amplification.is_validated() {
             let challenge = self.draw_challenge();
-            self.amplification = Amplification::arm(challenge, constants::INIT_PACKET_LEN as u64);
+            self.amplification = Amplification::arm(challenge, C::INIT_PACKET_LEN as u64);
             // **[A2]** As in `established`: the endpoint's msg2 went to this
             // anchor before the `Install` arrived, and §7.3 counts total
             // bytes sent. This is §6.6's tie-break loser, which is the other
-            // path that writes a msg2 (`endpoint/routing.rs`).
-            self.amplification
-                .on_sent(constants::RESP_PACKET_LEN as u64);
+            // path that writes a msg2 (`endpoint/routing.rs`). Both lengths
+            // are the suite's, for the reason `established` gives.
+            self.amplification.on_sent(C::RESP_PACKET_LEN as u64);
         }
         self.sync_liveness_timer();
         self.outputs

@@ -22,6 +22,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`>=0.6.3, <0.7`) and `rand_core` (0.10) are unchanged, verified against
   hiss 0.4.3's own manifest. No API or wire byte moves.
 
+### Fixed
+
+- **The anti-amplification budget is armed with the suite's own handshake
+  lengths** (SPEC §7.3, §2.3). A responder credited every accepted
+  initiation as 196 bytes received and 107 sent — the reference suite's
+  lengths — whatever the suite's curve. On a suite whose public key is
+  shorter than P-256's 65 bytes the initiation is shorter than 196, so the
+  responder could send more than three times what an unvalidated address had
+  sent it: 555 bytes against a 390-byte cap on an X25519 suite (4.27×), 579
+  against 534 on X448 (3.25×). On a longer key it was stricter than the rule
+  asks. Both the accept path and the tie-break loser's install now use
+  `Channel::INIT_PACKET_LEN` and `RESP_PACKET_LEN`. **The reference suite
+  and every other P-256 suite are unaffected** — their lengths are the
+  constants that were used. Reaching the fault took a hand-written
+  `Identity` over another curve, because the shipped `SoftwareIdentity` is
+  P-256 only. No wire byte moves.
+
 ## [0.4.0] - 2026-08-31
 
 ### Added
