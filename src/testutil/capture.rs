@@ -56,12 +56,12 @@
 //! Install it **inside** [`local`](super::local), therefore, not around it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::{DefaultGuard, Interest};
-use tracing::{Event, Metadata, Subscriber};
+use tracing::{Dispatch, Event, Metadata, Subscriber};
 
 /// One `tracing` event, flattened to plain data.
 ///
@@ -131,6 +131,9 @@ impl Capture {
     /// outside a `LocalSet`'s thread sees nothing — install it inside
     /// [`local`](super::local).
     pub fn install() -> Capture {
+        // Before this capture registers, so the registry never again holds
+        // just one live dispatcher; see `InterestVote`.
+        INTEREST_VOTE.get_or_init(|| Dispatch::new(InterestVote));
         let events = Arc::new(Mutex::new(Vec::new()));
         let subscriber = CaptureSubscriber {
             events: Arc::clone(&events),
@@ -181,6 +184,63 @@ impl Capture {
     }
 }
 
+/// The process-wide [`InterestVote`], registered once and never dropped.
+static INTEREST_VOTE: OnceLock<Dispatch> = OnceLock::new();
+
+/// A dispatcher that is registered but never made anyone's default: it
+/// exists only to vote `sometimes` when `tracing` computes a callsite's
+/// cached `Interest`.
+///
+/// **The race it closes.** `tracing-core` (0.1.36, `callsite.rs`) keeps a
+/// `has_just_one` flag, true whenever its registry holds at most one live
+/// dispatcher. While it is true, a callsite's *first* registration asks
+/// only `dispatcher::get_default` **on the thread that happens to reach the
+/// callsite first** (`Rebuilder::JustOne`), and caches the answer
+/// process-wide. With one `Capture` live, a parallel test thread with no
+/// subscriber that reaches a callsite first gets `NoSubscriber`'s `never`,
+/// and the capture's own thread never sees that callsite again — its
+/// `register_callsite` is not consulted, and `sometimes` below cannot
+/// help. `register_dispatch` rebuilds every *already registered* callsite,
+/// so `rebuild_interest_cache` after install would not help either: the
+/// loss comes from registrations that happen *after* the install.
+///
+/// With this vote live, every `Capture` install leaves at least two live
+/// dispatchers, `has_just_one` is false from then on, and a first
+/// registration consults every registered dispatcher instead
+/// (`Rebuilder::Read`); `never.and(sometimes)` is `sometimes`, so the
+/// callsite stays `sometimes` and each event asks its own thread's
+/// default. The cost, in a process that installs a `Capture` only: every
+/// callsite is `sometimes` rather than `never`, so a subscriber-less event
+/// costs a thread-local lookup and a `NoSubscriber::enabled` call; and
+/// with no level hint the global max level stays `TRACE`.
+#[derive(Debug)]
+struct InterestVote;
+
+impl Subscriber for InterestVote {
+    fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+        Interest::sometimes()
+    }
+
+    /// Never reached for an event: nothing makes this dispatcher a default.
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        false
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn event(&self, _: &Event<'_>) {}
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+}
+
 /// The `Subscriber` behind [`Capture`].
 ///
 /// `Send + Sync` because `tracing::Dispatch::new` requires it — which says
@@ -200,7 +260,9 @@ impl Subscriber for CaptureSubscriber {
     /// whether an event reaches this capture for reasons outside the test
     /// that installed it. `sometimes` asks [`enabled`](Self::enabled) every
     /// time, which is the only answer that is correct under a thread-local
-    /// dispatcher.
+    /// dispatcher. It is necessary, not sufficient: a callsite first
+    /// reached on another thread is not put to this subscriber at all while
+    /// it is the only one registered — [`InterestVote`] covers that case.
     fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
         Interest::sometimes()
     }
@@ -289,5 +351,37 @@ impl Visit for FieldVisitor {
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
         self.push(field, value.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Capture;
+
+    /// A callsite of its own, so its first registration happens here.
+    fn emit() {
+        tracing::info!(target: "slither::testutil", "first reached elsewhere");
+    }
+
+    /// The race `InterestVote` closes, made deterministic: a thread with no
+    /// subscriber is the first to reach a callsite *after* this capture is
+    /// installed, then the capture's own thread emits through it.
+    ///
+    /// **Mutation caught:** deleting the `INTEREST_VOTE` registration from
+    /// [`Capture::install`] — run alone, the callsite is cached `never` on
+    /// the foreign thread's first hit and this capture records nothing
+    /// (measured: `0`, against `1` with the vote).
+    #[test]
+    fn a_callsite_first_reached_by_another_thread_is_still_captured() {
+        let capture = Capture::install();
+        std::thread::spawn(emit)
+            .join()
+            .expect("the emitting thread");
+        emit();
+        assert_eq!(
+            capture.len(),
+            1,
+            "another thread reached the callsite first and cached `never` for it"
+        );
     }
 }
