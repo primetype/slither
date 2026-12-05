@@ -66,9 +66,11 @@
 use std::cell::RefCell;
 use std::fmt;
 
-use hiss::curve::Curve;
-use hiss::curve::p256::{Error as P256Error, P256r1PrivateKey, P256r1PublicKey};
-use hiss::noise::P256;
+use hiss::curve::p256::{P256, P256r1PrivateKey};
+use hiss::curve::p384::{P384, P384r1PrivateKey};
+use hiss::curve::p521::{P521, P521r1PrivateKey};
+use hiss::curve::x448::{SoftwareX448PrivateKey, X448};
+use hiss::curve::{Curve, DhCurve};
 use hiss::provider::{CryptoKeyProvider, DhProvider, EphemeralOnly};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{CryptoRng, Rng, SeedableRng};
@@ -159,22 +161,161 @@ pub trait Identity {
 // The software identity
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Why a [`SoftwareIdentity`] could not be built or opened.
-#[derive(Debug, thiserror::Error)]
-pub enum SoftwareIdentityError {
-    /// The 32 bytes are not a canonical secp256r1 scalar in `[1, n-1]`.
-    #[error("the scalar is not a valid secp256r1 private key")]
-    InvalidScalar(#[source] P256Error),
+mod sealed {
+    /// Closes [`SoftwareCurve`](super::SoftwareCurve) to the four curves
+    /// implemented below.
+    pub trait Sealed {}
 }
 
-/// The crates.io-only default identity: a P-256 static held in memory.
+/// The private-key handle a [`SoftwareCurve`]'s provider mints.
+type KeyOf<C> = <<C as SoftwareCurve>::Provider as CryptoKeyProvider<C>>::PrivateKey;
+
+/// A curve [`SoftwareIdentity`] can hold a static key on.
 ///
-/// **P-256 specifically**, not any suite's curve. hiss exposes no generic
-/// "import a private key from bytes" seam — `P256r1PrivateKey::from_bytes`
-/// is the concrete one — and [`Identity::open`] must hand out a fresh
-/// owned key per handshake, which a non-`Clone` handle can only satisfy by
-/// re-import. The suite's *cipher* and *hash* stay generic; only the curve
-/// is fixed. A backend for another curve implements [`Identity`] directly.
+/// **Sealed**: implemented for [`hiss::noise::P256`],
+/// [`hiss::noise::P384`], [`hiss::noise::P521`] and [`hiss::noise::X448`],
+/// and nothing else. hiss exposes no generic "import a private key from
+/// bytes" seam, so each curve's import is spelled out concretely here. A
+/// suite on any other curve — or a key that must never leave hardware —
+/// gets its identity by implementing [`Identity`] directly.
+///
+/// Only the two associated types are API; the remaining items are an
+/// implementation detail of [`SoftwareIdentity`].
+pub trait SoftwareCurve: DhCurve<PublicKey: AsRef<[u8]>> + sealed::Sealed + Sized {
+    /// The canonical private-key encoding
+    /// [`SoftwareIdentity::from_scalar`] takes: `[u8; 32]` for P-256,
+    /// `[u8; 48]` for P-384 and `[u8; 66]` for P-521 (each the big-endian
+    /// scalar), and `[u8; 56]` for X448.
+    type Secret: AsRef<[u8]> + AsMut<[u8]>;
+
+    /// Why an encoding is not a valid private key on this curve:
+    /// [`hiss::curve::p256::Error`], [`hiss::curve::p384::Error`] or
+    /// [`hiss::curve::p521::Error`], and [`Infallible`](::core::convert::Infallible)
+    /// for X448, where every 56-byte string is a key.
+    type KeyError: ::core::error::Error + Send + Sync + 'static;
+
+    #[doc(hidden)]
+    type Provider: DhProvider<Self>;
+
+    /// ANDed into the first (most significant) byte of every
+    /// [`generate`](SoftwareIdentity::generate) draw: `0x01` on P-521,
+    /// whose 521-bit order leaves seven bits of the top byte unused;
+    /// `0xFF` — no change — everywhere else.
+    #[doc(hidden)]
+    const TOP_BYTE_MASK: u8;
+
+    #[doc(hidden)]
+    fn zero_secret() -> Self::Secret;
+
+    /// Import an encoding. Copies it: the caller wipes its own buffer.
+    #[doc(hidden)]
+    fn import(secret: &Self::Secret) -> Result<KeyOf<Self>, Self::KeyError>;
+
+    /// A second owned handle on the same key, re-imported from the key's
+    /// own bytes — the keys are deliberately not `Clone`.
+    #[doc(hidden)]
+    fn duplicate(key: &KeyOf<Self>) -> Result<KeyOf<Self>, Self::KeyError>;
+
+    #[doc(hidden)]
+    fn public(key: &KeyOf<Self>) -> Self::PublicKey;
+
+    #[doc(hidden)]
+    fn provider(rng: ChaCha20Rng) -> Self::Provider;
+}
+
+/// The three NIST curves share one shape: a fallible big-endian import, a
+/// `to_bytes()` accessor for re-import, and `public()`.
+macro_rules! nist_software_curve {
+    ($curve:ty, $key:ty, $error:ty, $len:literal, $mask:literal) => {
+        impl sealed::Sealed for $curve {}
+
+        impl SoftwareCurve for $curve {
+            type Secret = [u8; $len];
+            type KeyError = $error;
+            type Provider = EphemeralOnly<ChaCha20Rng>;
+            const TOP_BYTE_MASK: u8 = $mask;
+
+            fn zero_secret() -> [u8; $len] {
+                [0; $len]
+            }
+
+            fn import(secret: &[u8; $len]) -> Result<$key, $error> {
+                <$key>::from_bytes(*secret)
+            }
+
+            fn duplicate(key: &$key) -> Result<$key, $error> {
+                <$key>::from_bytes(*key.to_bytes())
+            }
+
+            fn public(key: &$key) -> Self::PublicKey {
+                key.public()
+            }
+
+            fn provider(rng: ChaCha20Rng) -> Self::Provider {
+                EphemeralOnly::new(rng)
+            }
+        }
+    };
+}
+
+nist_software_curve!(P256, P256r1PrivateKey, hiss::curve::p256::Error, 32, 0xFF);
+nist_software_curve!(P384, P384r1PrivateKey, hiss::curve::p384::Error, 48, 0xFF);
+nist_software_curve!(P521, P521r1PrivateKey, hiss::curve::p521::Error, 66, 0x01);
+
+impl sealed::Sealed for X448 {}
+
+impl SoftwareCurve for X448 {
+    type Secret = [u8; 56];
+    type KeyError = ::core::convert::Infallible;
+    type Provider = EphemeralOnly<ChaCha20Rng>;
+    const TOP_BYTE_MASK: u8 = 0xFF;
+
+    fn zero_secret() -> [u8; 56] {
+        [0; 56]
+    }
+
+    fn import(secret: &[u8; 56]) -> Result<SoftwareX448PrivateKey, Self::KeyError> {
+        Ok(SoftwareX448PrivateKey::from_bytes(*secret))
+    }
+
+    fn duplicate(key: &SoftwareX448PrivateKey) -> Result<SoftwareX448PrivateKey, Self::KeyError> {
+        Ok(SoftwareX448PrivateKey::from_bytes(*key.as_bytes()))
+    }
+
+    fn public(key: &SoftwareX448PrivateKey) -> Self::PublicKey {
+        key.public_key()
+    }
+
+    fn provider(rng: ChaCha20Rng) -> Self::Provider {
+        EphemeralOnly::new(rng)
+    }
+}
+
+/// Why a [`SoftwareIdentity`] could not be built or opened.
+///
+/// `E` is the suite curve's [`SoftwareCurve::KeyError`]; it defaults to
+/// P-256's, so a bare `SoftwareIdentityError` still names the reference
+/// suite's error.
+#[derive(Debug, thiserror::Error)]
+pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
+    /// The bytes are not a valid private key on the suite's curve: on
+    /// P-256, P-384 and P-521, the scalar is zero or not below the group
+    /// order. Never raised on X448, which accepts every 56-byte string.
+    #[error("the scalar is not a valid private key for the suite's curve")]
+    InvalidScalar(#[source] E),
+}
+
+/// The crates.io-only default identity: a static key held in memory, on
+/// the suite's curve — P-256, P-384, P-521 or X448 (see [`SoftwareCurve`]).
+///
+/// The suite's curve fixes the key's type and encoding; its *cipher* and
+/// *hash* stay generic. hiss exposes no generic "import a private key from
+/// bytes" seam, so [`SoftwareCurve`] is a sealed table of the four concrete
+/// ones, and [`Identity::open`] must hand out a fresh owned key per
+/// handshake, which a non-`Clone` handle can only satisfy by re-import
+/// from the held key's own bytes. The key is held as hiss's own
+/// private-key type, which wipes itself on drop — never as a bare scalar.
+/// A backend for any other curve implements [`Identity`] directly.
 ///
 /// # The RNG is a seed source, not the handshake RNG
 ///
@@ -242,41 +383,63 @@ pub enum SoftwareIdentityError {
 /// `SysRng`), so the two lines above — or `rand`'s equivalent — are the
 /// whole of it. A seeded `R` belongs in tests, where the `testutil`
 /// fabric uses exactly that and is right to.
-pub struct SoftwareIdentity<S, R = ChaCha20Rng> {
-    scalar: [u8; 32],
-    public: P256r1PublicKey,
+pub struct SoftwareIdentity<S: Channel<Curve: SoftwareCurve>, R = ChaCha20Rng> {
+    /// hiss's private-key handle: wiped on drop, re-imported per `open()`.
+    key: KeyOf<S::Curve>,
+    public: <S::Curve as Curve>::PublicKey,
     rng: RefCell<R>,
     suite: ::core::marker::PhantomData<fn() -> S>,
 }
 
-impl<S, R> fmt::Debug for SoftwareIdentity<S, R> {
+impl<S: Channel<Curve: SoftwareCurve>, R> fmt::Debug for SoftwareIdentity<S, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The scalar is never printed.
+        // The key is never printed.
         f.debug_struct("SoftwareIdentity").finish_non_exhaustive()
     }
 }
 
+/// The error [`SoftwareIdentity`]'s constructors and `open()` return for a
+/// suite `S`.
+type ErrorOf<S> = SoftwareIdentityError<<<S as Channel>::Curve as SoftwareCurve>::KeyError>;
+
 impl<S, R> SoftwareIdentity<S, R>
 where
+    S: Channel<Curve: SoftwareCurve>,
     R: CryptoRng,
 {
-    /// Build an identity from the canonical big-endian encoding of a
-    /// secp256r1 private scalar, plus the CSPRNG sub-seeds are drawn from.
+    /// Build an identity from the canonical encoding of a private key on
+    /// the suite's curve ([`SoftwareCurve::Secret`]: the big-endian scalar
+    /// on P-256, P-384 and P-521, the raw 56 bytes on X448), plus the
+    /// CSPRNG sub-seeds are drawn from.
+    ///
+    /// Never retries: an encoding that is not a valid key — a zero scalar,
+    /// or one not below the group order on the NIST curves — is
+    /// [`SoftwareIdentityError::InvalidScalar`]. X448 accepts every 56-byte
+    /// string. The identity's own copy of `scalar` is wiped before this
+    /// returns; the key lives on only inside hiss's handle.
     ///
     /// **`rng` must be seeded from OS entropy in production** — it feeds
     /// every handshake ephemeral this identity produces, and a predictable
     /// one makes msg1's static field and timestamp readable by a passive
     /// observer (§5.3). See [the type's note](Self#r-must-be-seeded-from-os-entropy-in-production).
-    pub fn from_scalar(scalar: [u8; 32], rng: R) -> Result<Self, SoftwareIdentityError> {
-        let key =
-            P256r1PrivateKey::from_bytes(scalar).map_err(SoftwareIdentityError::InvalidScalar)?;
-        let public = key.public();
-        Ok(Self {
-            scalar,
+    pub fn from_scalar(
+        mut scalar: <S::Curve as SoftwareCurve>::Secret,
+        rng: R,
+    ) -> Result<Self, ErrorOf<S>> {
+        let key = <S::Curve as SoftwareCurve>::import(&scalar);
+        hiss::zeroize::zeroize_bytes(scalar.as_mut());
+        let key = key.map_err(SoftwareIdentityError::InvalidScalar)?;
+        Ok(Self::from_key(key, rng))
+    }
+
+    fn from_key(key: KeyOf<S::Curve>, rng: R) -> Self {
+        let public = <S::Curve as SoftwareCurve>::public(&key);
+        Self {
+            key,
             public,
             rng: RefCell::new(rng),
             suite: ::core::marker::PhantomData,
-        })
+        }
     }
 
     /// Generate a fresh static key from `rng`, and keep `rng` as the
@@ -288,6 +451,14 @@ where
     /// identity. See [the type's
     /// note](Self#r-must-be-seeded-from-os-entropy-in-production) for the
     /// two-line recipe and the argument behind it.
+    ///
+    /// Each attempt fills one [`SoftwareCurve::Secret`] from `rng` with a
+    /// single `fill_bytes` call — on P-521 the top byte is then masked to
+    /// its low bit, the order being 521 bits wide — and keeps it if it is a
+    /// valid key, retrying otherwise. The bytes are not otherwise
+    /// transformed, and X448 never retries. The loop runs until it
+    /// succeeds, so this never returns `Err`; the `Result` matches
+    /// [`from_scalar`](Self::from_scalar).
     ///
     /// # Example
     ///
@@ -319,36 +490,42 @@ where
     /// # Ok(())
     /// # }
     /// ```
-    pub fn generate(mut rng: R) -> Result<Self, SoftwareIdentityError> {
-        let mut scalar = [0u8; 32];
-        loop {
-            rng.fill_bytes(&mut scalar);
-            if P256r1PrivateKey::from_bytes(scalar).is_ok() {
-                break;
+    pub fn generate(mut rng: R) -> Result<Self, ErrorOf<S>> {
+        let mut secret = <S::Curve as SoftwareCurve>::zero_secret();
+        let key = loop {
+            rng.fill_bytes(secret.as_mut());
+            if let Some(top) = secret.as_mut().first_mut() {
+                *top &= <S::Curve as SoftwareCurve>::TOP_BYTE_MASK;
             }
-        }
-        Self::from_scalar(scalar, rng)
+            if let Ok(key) = <S::Curve as SoftwareCurve>::import(&secret) {
+                break key;
+            }
+        };
+        hiss::zeroize::zeroize_bytes(secret.as_mut());
+        Ok(Self::from_key(key, rng))
     }
 }
 
 impl<S, R> Identity for SoftwareIdentity<S, R>
 where
-    S: Handshake<Curve = P256>,
+    S: Handshake<Curve: SoftwareCurve>,
     R: CryptoRng,
 {
     type Suite = S;
-    type Provider = EphemeralOnly<ChaCha20Rng>;
-    type Error = SoftwareIdentityError;
+    type Provider = <S::Curve as SoftwareCurve>::Provider;
+    type Error = ErrorOf<S>;
 
-    fn public_static(&self) -> &P256r1PublicKey {
+    fn public_static(&self) -> &PublicKeyOf<Self> {
         &self.public
     }
 
-    fn open(&self) -> Result<(Self::Provider, P256r1PrivateKey), Self::Error> {
+    fn open(&self) -> Result<(Self::Provider, PrivateKeyOf<Self>), Self::Error> {
         let mut seed = [0u8; 32];
         self.rng.borrow_mut().fill_bytes(&mut seed);
-        let key = P256r1PrivateKey::from_bytes(self.scalar)
+        let rng = ChaCha20Rng::from_seed(seed);
+        hiss::zeroize::zeroize_array(&mut seed);
+        let key = <S::Curve as SoftwareCurve>::duplicate(&self.key)
             .map_err(SoftwareIdentityError::InvalidScalar)?;
-        Ok((EphemeralOnly::new(ChaCha20Rng::from_seed(seed)), key))
+        Ok((<S::Curve as SoftwareCurve>::provider(rng), key))
     }
 }

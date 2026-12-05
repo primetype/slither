@@ -86,13 +86,15 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::Duration;
 
-use hiss::curve::{Curve, DhCurve, p256::P256};
+use hiss::curve::{Curve, DhCurve};
 use hiss::provider::{CryptoKeyProvider, DhProvider};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use crate::identity::SoftwareCurve;
+use crate::packet::Channel;
 use crate::shell::wire::Wire;
 
 /// `ENETUNREACH` for this target — 101 on Linux and Android, 51 on the
@@ -966,7 +968,8 @@ impl DhCounter {
     }
 }
 
-/// Wraps a `DhProvider<P256>` and counts every `dh` call.
+/// Wraps a `DhProvider<C>` and counts every `dh` call — for every curve `C`
+/// the wrapped provider supports.
 ///
 /// **Exactly one increment per `DhProvider::dh` call, and nothing else
 /// counts** — key generation is not a DH. That has to be exact, because
@@ -986,14 +989,11 @@ impl<P> CountingProvider<P> {
     }
 }
 
-impl<P: CryptoKeyProvider<P256>> CryptoKeyProvider<P256> for CountingProvider<P> {
+impl<C: Curve, P: CryptoKeyProvider<C>> CryptoKeyProvider<C> for CountingProvider<P> {
     type Error = P::Error;
     type PrivateKey = P::PrivateKey;
 
-    fn public_key(
-        &self,
-        key: &Self::PrivateKey,
-    ) -> Result<<P256 as Curve>::PublicKey, Self::Error> {
+    fn public_key(&self, key: &Self::PrivateKey) -> Result<C::PublicKey, Self::Error> {
         self.inner.public_key(key)
     }
 
@@ -1006,12 +1006,12 @@ impl<P: CryptoKeyProvider<P256>> CryptoKeyProvider<P256> for CountingProvider<P>
     }
 }
 
-impl<P: DhProvider<P256>> DhProvider<P256> for CountingProvider<P> {
+impl<C: DhCurve, P: DhProvider<C>> DhProvider<C> for CountingProvider<P> {
     fn dh(
         &self,
         key: &Self::PrivateKey,
-        peer: &<P256 as Curve>::PublicKey,
-    ) -> Result<<P256 as DhCurve>::SharedSecret, Self::Error> {
+        peer: &C::PublicKey,
+    ) -> Result<C::SharedSecret, Self::Error> {
         self.dhs.set(self.dhs.get() + 1);
         self.inner.dh(key, peer)
     }
@@ -1036,17 +1036,17 @@ impl<P: DhProvider<P256>> DhProvider<P256> for CountingProvider<P> {
 /// path: add one and the tests stop compiling, which reddens the build and
 /// the test gate together. That is the cheapest available enforcement of
 /// the requirement an iOS Secure Enclave key exists to state.
-pub struct CountingIdentity<S = crate::packet::ReferenceSuite> {
+pub struct CountingIdentity<S: Channel<Curve: SoftwareCurve> = crate::packet::ReferenceSuite> {
     inner: crate::identity::SoftwareIdentity<S, ChaCha20Rng>,
     dhs: DhCounter,
 }
 
-impl<S> CountingIdentity<S> {
+impl<S: Channel<Curve: SoftwareCurve>> CountingIdentity<S> {
     /// A fresh identity whose static key and per-handshake sub-seeds are
     /// derived from `seed`, so a whole endpoint is replayable.
     pub fn seeded(seed: [u8; 32]) -> Self {
         let inner = crate::identity::SoftwareIdentity::generate(ChaCha20Rng::from_seed(seed))
-            .expect("a seeded ChaCha20 stream yields a valid P-256 scalar");
+            .expect("generate retries until the seeded stream yields a valid key");
         Self {
             inner,
             dhs: DhCounter::new(),
@@ -1067,26 +1067,18 @@ impl<S> CountingIdentity<S> {
 
 impl<S> crate::identity::Identity for CountingIdentity<S>
 where
-    S: crate::packet::Handshake<Curve = P256>,
+    S: crate::packet::Handshake<Curve: SoftwareCurve>,
 {
     type Suite = S;
-    type Provider = CountingProvider<hiss::provider::EphemeralOnly<ChaCha20Rng>>;
-    type Error = crate::identity::SoftwareIdentityError;
+    type Provider = CountingProvider<<S::Curve as SoftwareCurve>::Provider>;
+    type Error = crate::identity::SoftwareIdentityError<<S::Curve as SoftwareCurve>::KeyError>;
 
-    fn public_static(&self) -> &<P256 as Curve>::PublicKey {
-        self.inner.public_static()
+    fn public_static(&self) -> &crate::identity::PublicKeyOf<Self> {
+        crate::identity::Identity::public_static(&self.inner)
     }
 
-    fn open(
-        &self,
-    ) -> Result<
-        (
-            Self::Provider,
-            <Self::Provider as CryptoKeyProvider<P256>>::PrivateKey,
-        ),
-        Self::Error,
-    > {
-        let (provider, key) = self.inner.open()?;
+    fn open(&self) -> Result<(Self::Provider, crate::identity::PrivateKeyOf<Self>), Self::Error> {
+        let (provider, key) = crate::identity::Identity::open(&self.inner)?;
         Ok((self.dhs.provider(provider), key))
     }
 }
@@ -1509,8 +1501,8 @@ impl<P> fmt::Debug for CountingProvider<P> {
 }
 
 /// The DH count, and **not the identity**: the inner `SoftwareIdentity`
-/// holds a private scalar.
-impl<S> fmt::Debug for CountingIdentity<S> {
+/// holds a private key.
+impl<S: Channel<Curve: SoftwareCurve>> fmt::Debug for CountingIdentity<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CountingIdentity")
             .field("dhs", &self.dhs.get())
@@ -2012,24 +2004,28 @@ mod tests {
     /// nothing else counts.
     #[test]
     fn dh_counter_counts_only_dh() {
+        use hiss::curve::p256::P256;
         use hiss::provider::EphemeralOnly;
 
         let counter = DhCounter::new();
         let mut provider = counter.provider(EphemeralOnly::new(ChaCha20Rng::seed_from_u64(42)));
 
-        let ephemeral = provider.generate_ephemeral_key().expect("keygen");
+        let ephemeral =
+            CryptoKeyProvider::<P256>::generate_ephemeral_key(&mut provider).expect("keygen");
         assert_eq!(counter.get(), 0, "key generation is not a DH");
-        let static_key = provider.generate_static_key().expect("keygen");
+        let static_key =
+            CryptoKeyProvider::<P256>::generate_static_key(&mut provider).expect("keygen");
         assert_eq!(counter.get(), 0, "key generation is not a DH");
-        let peer = provider.public_key(&static_key).expect("public_key");
+        let peer =
+            CryptoKeyProvider::<P256>::public_key(&provider, &static_key).expect("public_key");
         assert_eq!(counter.get(), 0, "public_key is not a DH");
 
-        provider.dh(&ephemeral, &peer).expect("dh");
+        DhProvider::<P256>::dh(&provider, &ephemeral, &peer).expect("dh");
         assert_eq!(counter.get(), 1);
 
         // Clones observe the same count.
         let observer = counter.clone();
-        provider.dh(&static_key, &peer).expect("dh");
+        DhProvider::<P256>::dh(&provider, &static_key, &peer).expect("dh");
         assert_eq!(observer.get(), 2);
         assert_eq!(counter.get(), 2);
 
