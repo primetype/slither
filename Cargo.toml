@@ -448,3 +448,21 @@ required-features = ["test-util"]
 [[test]]
 name = "story_pairing"
 required-features = ["test-util"]
+
+# The curve-generic software identity (X448, P-384, P-521 beside the
+# reference P-256): §2.3's derived sizes and protocol names as literals,
+# §2.4's canonical encodings, RFC 7748 / RFC 5903 known answers, the P-256
+# regression pins, and the cross-curve length gate at 0 DH. Needs
+# `test-util`: the ephemeral pin and the length-gate tests drive endpoints
+# over `testutil::Network` and read `CountingIdentity`'s DH counter.
+[[test]]
+name = "spec_curves"
+required-features = ["test-util"]
+
+# S22 over the new curves on the paused clock: each establishes with
+# §6.1's ladder priced rung by rung, puts its literal INIT/RESP lengths on
+# the wire, carries a multi-datagram stream and datagrams, fails closed
+# against every other curve at 0 DH, and runs `channel_psk!`'s IKpsk1.
+[[test]]
+name = "story_curves"
+required-features = ["test-util"]
