@@ -15,12 +15,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release by cargo's MSRV-aware resolver, or gets its `rust-version` error if
   this release is required explicitly.
 
-- **hiss requirement raised from 0.4.1 to 0.4.3.** Consumer-visible as a
-  dependency requirement only: hiss 0.4.3 moves its `eccoxide` requirement
-  to `>=0.5.0, <0.5.1`, so a graph naming `eccoxide` 0.5.1 elsewhere fails
-  to resolve (hiss's changelog has the reason for the ceiling). `cryptoxide`
-  (`>=0.6.3, <0.7`) and `rand_core` (0.10) are unchanged, verified against
-  hiss 0.4.3's own manifest. No API or wire byte moves.
+- **Breaking: hiss requirement raised from 0.4.1 to 0.5.** `slither::hiss`
+  is a public re-export and hiss types appear in slither's API
+  (`SessionId`, `Psk`, the curve, cipher and hash markers, the key types,
+  the `DhProvider` seam), so a consumer that names `hiss` itself must move
+  to 0.5 with this release: two hiss minors in one graph are two unrelated
+  sets of types. hiss 0.5.0 adds P-384 and P-521 as DH curves and the
+  PQNoise handshakes over ML-KEM; slither uses none of them yet and none
+  of hiss's six breaking changes reaches slither's own code, which builds
+  unmodified. One of them is observable through the re-export only:
+  `DatagramRecv::decrypt_at` now reports a datagram claiming counter
+  `u64::MAX` as `DecryptionFailed` where 0.4 returned `NonceOverflow`;
+  slither drops a packet on either. Dependency ranges, verified against
+  hiss 0.5.0's own manifest: `cryptoxide` (`>=0.6.3, <0.7`) and
+  `rand_core` (0.10) are unchanged from 0.4.1; `eccoxide` is
+  `>=0.5.0, <0.5.1` (since hiss 0.4.3), so a graph naming `eccoxide` 0.5.1
+  elsewhere fails to resolve (hiss's changelog has the reason for the
+  ceiling). No slither API signature and no wire byte moves: the
+  golden-wire vectors are byte-identical.
 
 ### Fixed
 
