@@ -7,7 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`SoftwareIdentity` holds a static key on P-384, P-521 or X448 as well as
+  P-256.** The curve is the suite's: declare the suite with `channel!` (or
+  `channel_psk!`) over `hiss::noise::{P384, P521, X448}` and `generate` and
+  `from_scalar` work as they do on P-256. `from_scalar` takes the curve's
+  canonical private-key encoding — `[u8; 32]`, `[u8; 48]` or `[u8; 66]`
+  (big-endian scalars) on the NIST curves, the raw `[u8; 56]` on X448. The
+  new sealed trait `identity::SoftwareCurve` names that encoding (`Secret`,
+  buildable from stored bytes with `Secret::try_from(&bytes[..])`) and the
+  import error (`KeyError`). Handshake packet lengths follow SPEC §2.3:
+  178 / 98 bytes on X448, 260 / 139 on P-384, 332 / 175 on P-521, against the
+  reference suite's 196 / 107, so two endpoints on different curves drop each
+  other's packets at the length check. A handshake costs about 1.7× the
+  P-256 one on X448, 2.8× on P-521 and 3.3× on P-384 (M4 Max, release).
+  **These three curves are software-only**: hiss's Secure Enclave provider is
+  P-256. Any other curve, or a hardware key, still implements `Identity`
+  directly. No wire byte of a P-256 suite moves, and P-256 key generation is
+  byte-identical for a given RNG.
+
+  P-384 and P-521 need a hiss release that carries them.
+
+- **`testutil::CountingProvider` and `CountingIdentity` work on every curve
+  `SoftwareIdentity` does** (feature `test-util`), so the DH-cost assertions
+  run on any suite.
+
 ### Changed
+
+- **Breaking: `SoftwareIdentity<S, R>` bounds `S` on the type**, as
+  `S: Channel<Curve: SoftwareCurve>`; before, `S` was unbounded and only the
+  `Identity` impl asked for a P-256 suite. Code that names a concrete suite
+  compiles unchanged. Generic code that names `SoftwareIdentity<S>` or
+  `testutil::CountingIdentity<S>` — a field, an `impl`, a function
+  signature — must carry the same bound.
+
+- **Breaking: `SoftwareIdentityError` is generic over the curve's key
+  error**, `SoftwareIdentityError<E = hiss::curve::p256::Error>`. The bare
+  name still means the P-256 error, so P-256 code compiles unchanged; on
+  another curve name it as `<SoftwareIdentity<MySuite> as Identity>::Error`.
+  Its `Display` text no longer says "secp256r1".
+
+- **Breaking (`test-util`): a method call on a `CountingProvider` whose curve
+  cannot be inferred needs the curve named**, e.g.
+  `DhProvider::<P256>::dh(&provider, &key, &peer)`, because it now
+  implements the provider traits for every curve its inner provider does.
+
+- **`SoftwareIdentity` no longer keeps the private scalar as a plain array.**
+  It holds hiss's private-key type, which wipes itself on drop; the buffers
+  `from_scalar`, `generate` and `open` use on the way are wiped too.
+  Transient stack copies made while importing a key are not.
 
 - **MSRV raised from 1.96 to 1.97.** The `stable − 3` policy applied with
   stable at 1.100, in lockstep with hiss 0.4.3; nothing in slither needs a
@@ -47,9 +96,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asks. Both the accept path and the tie-break loser's install now use
   `Channel::INIT_PACKET_LEN` and `RESP_PACKET_LEN`. **The reference suite
   and every other P-256 suite are unaffected** — their lengths are the
-  constants that were used. Reaching the fault took a hand-written
-  `Identity` over another curve, because the shipped `SoftwareIdentity` is
-  P-256 only. No wire byte moves.
+  constants that were used. Before this release the shipped
+  `SoftwareIdentity` was P-256 only, so reaching the fault took a
+  hand-written `Identity` over another curve; with `SoftwareIdentity` now
+  holding X448 keys (above), this fix is what keeps that suite inside the
+  3× cap. No wire byte moves.
 
 - **`testutil::Capture` no longer misses an event whose callsite another
   thread reached first** (feature `test-util`). `tracing` caches a
