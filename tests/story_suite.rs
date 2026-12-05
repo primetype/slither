@@ -169,10 +169,11 @@ const PAYLOAD_LEN: usize = 8 << 10;
 
 /// A suite this file can build a fixture over.
 ///
-/// `Curve = P256` is not a preference: `testutil::CountingIdentity` wraps a
-/// `SoftwareIdentity` whose provider is `DhProvider<P256>`, which is
-/// exactly the bound its own `Identity` impl states. It is also precisely
-/// what makes the mismatch below a *same-curve* one. `'static` is
+/// `Curve = P256` is a choice, not a constraint: `testutil::CountingIdentity`
+/// carries any curve `SoftwareIdentity` does. Holding the curve at P-256 is
+/// what makes the mismatch below a *same-curve* one — both suites share
+/// every wire length and the mac1 key, so the mismatch can only die at the
+/// first AEAD open, never at the length gate or mac1. `'static` is
 /// `spawn_local`'s bound on the driver task, not a `Send` bound (§16.3).
 trait FixtureSuite: Handshake<Curve = P256> + 'static {}
 

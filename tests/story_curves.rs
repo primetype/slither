@@ -54,7 +54,9 @@
 //!
 //! Written by the test author from `STORIES.md` S22, SPEC §2.2–§2.4,
 //! §6.1–§6.2, the binding contract for the curve-generic software identity,
-//! and the public API at base `8f0b5a5` — blind to the implementation. At
+//! and the public API at base `b8e17e5` (built with the temporary
+//! local-hiss patch, which changes no slither source) — blind to the
+//! implementation. At
 //! that base `testutil::CountingIdentity` is P-256-only, so the non-P-256
 //! instantiations compile only once the implementation lands; every story
 //! body here also has a P-256 instantiation, which ran green at the base.
@@ -65,7 +67,7 @@ use std::time::Duration;
 
 use hiss::psk::Psk;
 use slither::config::Config;
-use slither::error::{AuthError, ConnectError};
+use slither::error::{AuthError, ConnectError, IntroError};
 use slither::identity::{Identity, PublicKeyOf};
 use slither::packet::{Channel, Handshake, ReferenceSuite};
 use slither::shell::{Connection, Endpoint, RecvStream, SendStream};
@@ -111,9 +113,27 @@ mod p256_pairing {
     }
 }
 
+mod p521_pairing {
+    slither::channel_psk! {
+        /// `IKpsk1` over `P521 / ChaChaPoly / Blake2b` — the pairing story on
+        /// a NIST curve other than the reference.
+        pub P521Pairing<hiss::noise::P521, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
+    }
+}
+
+mod p384_aes {
+    slither::channel! {
+        /// `P384 / AesGcm / Sha512` — the other cipher and the other hash on
+        /// a new curve.
+        pub P384AesSha512<hiss::noise::P384, hiss::noise::AesGcm, hiss::noise::Sha512>;
+    }
+}
+
 use p256_pairing::P256Pairing;
 use p384::P384Suite;
+use p384_aes::P384AesSha512;
 use p521::P521Suite;
+use p521_pairing::P521Pairing;
 use x448::X448Suite;
 use x448_pairing::X448Pairing;
 
@@ -301,6 +321,12 @@ where
     if w.sec1 {
         assert_eq!(a.pk.as_ref()[0], 0x04, "{label}: §2.4 SEC1 uncompressed");
     }
+    assert_ne!(
+        a.pk.as_ref(),
+        b.pk.as_ref(),
+        "{label}: fixture: the two nodes were seeded apart and must hold different \
+         statics — one key on both sides is a self-dial, not a handshake"
+    );
 
     let dial =
         a.ep.connect(b.addr, b.pk.clone())
@@ -537,17 +563,29 @@ establishes!(
 ///
 /// | Broken build | Caught by |
 /// |---|---|
-/// | A length gate that is not exact, or not per-suite, letting the packet reach the queue | `accept()` resolving at any point in the 90 s (the `select!` arm) |
+/// | A packet that reaches the queue past **both** pre-DH gates — the length gate **or** mac1 must drop it | `accept()` resolving at any point in the 90 s (the `select!` arm) |
 /// | A responder that answers what it cannot read — a reflector | the zero-datagram count from the responder |
 /// | Any DH spent on a cross-curve packet | `dhs == 0`, an equality over the whole run |
 /// | A dial that "succeeds" or errors with something other than giving up | `ConnectError::TimedOut` at `HANDSHAKE_GIVEUP` |
 /// | **The vacuous run** — nothing arrived, which satisfies every negative assertion for free | the 15..=20 initiations measured on the tap, every one addressed to the responder at the initiator's literal length |
 /// | An identity whose `open()` replays one ephemeral (a cloned RNG) — §5.5 requires a fresh ephemeral per retransmit | every initiation's ephemeral is distinct |
+/// | **A responder that never reads its socket** — the tap records *sends*, not arrivals, so the count above cannot see it | the positive control: a same-suite third node dials the same responder afterwards and its `Intro` surfaces, at 0 DH |
+///
+/// **What this story does not isolate: the length gate.** The decoy is a
+/// key of the *initiator's* curve, so the initiation's mac1 is keyed for the
+/// decoy, not for the responder: a responder with no length gate at all
+/// still drops every one of these packets at mac1 (a mutation run confirmed
+/// it — the `select!` arm stays silent). That is §2.2's *"at the length gate
+/// or at mac1"*, and it is what this story asserts. The tests that isolate
+/// the exact gate are `tests/spec_curves.rs`' `cross_curve_length_gate!`
+/// instantiations, which re-key mac1 for the responder's real static so
+/// that only the length is left to drop the packet.
 async fn fails_closed<IA, IB>(
     tap: &Tap,
     a: Node<IA>,
     decoy: PublicKeyOf<IA>,
-    b: Node<IB>,
+    // The responder, and the positive control's dialler over its suite.
+    (b, control): (Node<IB>, Node<IB>),
     a_shape: WireShape,
     b_init: usize,
     label: &str,
@@ -555,6 +593,7 @@ async fn fails_closed<IA, IB>(
     IA: Identity + 'static,
     IA::Suite: Handshake<Psk = ()>,
     IB: Identity + 'static,
+    IB::Suite: Handshake<Psk = ()>,
 {
     assert_ne!(
         a_shape.init, b_init,
@@ -622,6 +661,49 @@ async fn fails_closed<IA, IB>(
          0 DH",
         inits.len()
     );
+
+    // ── positive control: the responder was reading its socket ─────────
+    // A node over the RESPONDER's suite dials the same responder. Its
+    // initiation passes both pre-DH gates, so the `Intro` must surface —
+    // at 0 DH, which also says the 0 above was not a counter that never
+    // moves. A responder that never read its socket fails here.
+    let _control_dial = control
+        .ep
+        .connect(b.addr, b.pk.clone())
+        .expect("connect() on a NONE static is Ok");
+    let intro = tokio::time::timeout(PATIENCE, b.ep.accept())
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{label}: positive control: a same-suite initiation never reached the \
+                 responder's queue within {PATIENCE:?} — the negative assertions above \
+                 measured a responder that was not listening"
+            )
+        })
+        .expect("§16.2: accept() yields None only when the endpoint is closed");
+    assert_eq!(
+        intro.source(),
+        control.addr,
+        "{label}: positive control: not the control node's introduction"
+    );
+    assert_eq!(
+        b.dhs.get(),
+        0,
+        "{label}: positive control: §6.1 stage 0 — the Intro itself is 0 DH"
+    );
+    let claimed = intro
+        .read_identity()
+        .await
+        .expect("positive control: a same-suite msg1 is readable");
+    assert!(
+        claimed.claimed_static().as_ref() == control.pk.as_ref(),
+        "{label}: positive control: the claimed static is the control node's"
+    );
+    assert_eq!(
+        b.dhs.get(),
+        1,
+        "{label}: positive control: the counter is live — one `es`"
+    );
 }
 
 macro_rules! fails_closed {
@@ -635,6 +717,7 @@ macro_rules! fails_closed {
                 let decoy = CountingIdentity::<$A>::seeded([0xDE; 32]);
                 let decoy_pk = Identity::public_static(&decoy).clone();
                 let b: Node<CountingIdentity<$B>> = node!($B, net, 0xB4, addr(2, 4002));
+                let control: Node<CountingIdentity<$B>> = node!($B, net, 0xC4, addr(3, 4003));
                 let shape = WireShape {
                     pk: $pk,
                     init: $init,
@@ -642,7 +725,7 @@ macro_rules! fails_closed {
                     sec1: $sec1,
                 };
                 let label = concat!(stringify!($A), " -> ", stringify!($B));
-                fails_closed(&tap, a, decoy_pk, b, shape, $b_init, label).await;
+                fails_closed(&tap, a, decoy_pk, (b, control), shape, $b_init, label).await;
             })
             .await;
         }
@@ -913,4 +996,313 @@ psk_story!(
     init = 196,
     resp = 107,
     sec1 = true
+);
+
+/// §2.2 on P-521: the psk token puts no bytes on the wire, so the sizes are
+/// P-521's IK sizes; only the protocol name differs.
+#[test]
+fn p521_pairing_suite_renames_the_protocol_and_moves_no_wire_byte() {
+    assert_eq!(
+        <P521Pairing as Channel>::PROTOCOL_NAME,
+        "Noise_IKpsk1_P521_ChaChaPoly_BLAKE2b"
+    );
+    assert_eq!(<P521Pairing as Channel>::STATIC_PUBLIC_LEN, 133);
+    assert_eq!(<P521Pairing as Channel>::MSG1_LEN, 310);
+    assert_eq!(<P521Pairing as Channel>::MSG2_LEN, 149);
+    assert_eq!(<P521Pairing as Channel>::INIT_PACKET_LEN, 332);
+    assert_eq!(<P521Pairing as Channel>::RESP_PACKET_LEN, 175);
+}
+
+psk_story!(
+    p521_pairing_with_the_shared_key_establishes,
+    p521_pairing_with_a_wrong_key_is_refused_at_two_dh,
+    P521Pairing,
+    pk = 133,
+    init = 332,
+    resp = 175,
+    sec1 = true
+);
+
+// ══════════════════════════════════════════════════════════════════════
+// B. 6 — the other cipher and the other hash on a new curve
+// ══════════════════════════════════════════════════════════════════════
+
+/// `P384 / AesGcm / Sha512`: the protocol name the build produces, and the
+/// six §2.3 sizes — which depend on the curve alone (`TAG` = 16 for both
+/// AEADs, ruling 68; the hash moves no wire byte).
+#[test]
+fn p384_aes_sha512_suite_name_and_sizes_are_pinned() {
+    assert_eq!(
+        <P384AesSha512 as Channel>::PROTOCOL_NAME,
+        "Noise_IK_P384_AESGCM_SHA512"
+    );
+    assert_eq!(<P384AesSha512 as Channel>::STATIC_PUBLIC_LEN, 97);
+    assert_eq!(<P384AesSha512 as Channel>::AEAD_TAG_LEN, 16);
+    assert_eq!(<P384AesSha512 as Channel>::MSG1_LEN, 238);
+    assert_eq!(<P384AesSha512 as Channel>::MSG2_LEN, 113);
+    assert_eq!(<P384AesSha512 as Channel>::INIT_PACKET_LEN, 260);
+    assert_eq!(<P384AesSha512 as Channel>::RESP_PACKET_LEN, 139);
+}
+
+establishes!(
+    p384_aes_sha512_establishes_prices_the_ladder_and_carries_traffic,
+    P384AesSha512,
+    pk = 97,
+    init = 260,
+    resp = 139,
+    sec1 = true
+);
+
+/// **A same-curve mismatch on P-384: `AesGcm / Sha512` dialling
+/// `ChaChaPoly / Blake2b`.** Modelled on `tests/story_suite.rs`' P-256 AES
+/// sibling test. Same curve, so the initiation has the responder's length
+/// (260) and §4.1's mac1 key carries no suite: both pre-DH gates pass, the
+/// `Intro` surfaces at 0 DH, and the mismatch dies at msg1's first AEAD
+/// open, which `read_identity()` reports as `Malformed` at exactly 1 DH
+/// (the `es` paid before the open). Across the whole 90 s give-up window
+/// the dial resolves `TimedOut`, the responder sends nothing, and its spend
+/// stays at 1: one probe, one `es`.
+///
+/// Broken builds: an AEAD/hash binding loose enough to open a sibling's
+/// msg1 (`read_identity()` answers `Ok`); a suite-aware length gate or mac1
+/// (no `Intro`); an eager read (0 DH at `Intro` fails); a per-arrival spend
+/// (the final equality climbs with the 15–20 arrivals); a responder that
+/// answers (the zero-datagram count).
+#[tokio::test(start_paused = true)]
+async fn p384_aes_sha512_initiation_dies_at_a_chacha_blake2b_responders_probe() {
+    local(async {
+        let net = Network::seeded(0x22C0_0007);
+        let tap = net.tap();
+        let aes: Node<CountingIdentity<P384AesSha512>> =
+            node!(P384AesSha512, net, 0xA6, addr(1, 4101));
+        let chacha: Node<CountingIdentity<P384Suite>> = node!(P384Suite, net, 0xC6, addr(2, 4102));
+
+        let dialling = aes
+            .ep
+            .connect(chacha.addr, chacha.pk)
+            .expect("connect() on a NONE static is Ok");
+        settle().await;
+
+        let intro = tokio::time::timeout(PATIENCE, chacha.ep.accept())
+            .await
+            .expect(
+                "§2.2: a same-curve sibling's initiation passes the length gate and mac1 \
+                 and must reach the staged queue",
+            )
+            .expect("§16.2: accept() yields None only when the endpoint is closed");
+        assert_eq!(intro.source(), aes.addr);
+        let inits = packets_of(&tap, PKT_HANDSHAKE_INIT);
+        assert!(!inits.is_empty(), "fixture: no HandshakeInit on the fabric");
+        for init in &inits {
+            assert_eq!(init.bytes.len(), 260, "§2.3: P-384's INIT_PACKET_LEN");
+        }
+        assert_eq!(chacha.dhs.get(), 0, "§6.9: an unprobed Intro is 0 DH");
+
+        let verdict = tokio::time::timeout(PATIENCE, intro.read_identity())
+            .await
+            .expect("read_identity resolved");
+        assert!(
+            matches!(verdict, Err(IntroError::Malformed)),
+            "§2.2: a same-curve sibling's msg1 dies at the first AEAD open, reported \
+             `Malformed`; got {:?}",
+            verdict.as_ref().map(|_| "Ok(claimed)")
+        );
+        assert_eq!(
+            chacha.dhs.get(),
+            1,
+            "§6.9: the probe costs exactly its `es`"
+        );
+
+        let outcome = tokio::time::timeout(GIVEUP + SHELL_LATENESS_BOUND, dialling)
+            .await
+            .expect("§5.5 step 6: the dial had not resolved by HANDSHAKE_GIVEUP + lateness");
+        assert!(
+            matches!(outcome, Err(ConnectError::TimedOut)),
+            "§5.5 step 6 / §2.2: a mismatched-suite dial gives up with TimedOut. \
+             Got {outcome:?}"
+        );
+        let ladder = packets_of(&tap, PKT_HANDSHAKE_INIT).len();
+        assert!(
+            (15..=20).contains(&ladder),
+            "fixture: 15-20 initiations across HANDSHAKE_GIVEUP; observed {ladder}"
+        );
+        assert!(
+            sent_by(&tap, chacha.addr).is_empty(),
+            "§2.2: a mismatched-suite packet dies silently"
+        );
+        assert_eq!(
+            chacha.dhs.get(),
+            1,
+            "§6.9: one probe, one `es` — {ladder} arrivals, one probe"
+        );
+        let probe = chacha.ep.connect(aes.addr, aes.pk);
+        assert!(
+            probe.is_ok(),
+            "§2.2: nothing installs — got {:?}",
+            probe.err()
+        );
+    })
+    .await;
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// B. 7 — simultaneous open on a new curve (§6.6–§6.7, S4)
+// ══════════════════════════════════════════════════════════════════════
+
+/// Two nodes `connect()` to each other with no `.await` between the calls,
+/// so both pendings exist before either initiation is on the wire (ruling
+/// 90: the pending is minted synchronously), and each meets the other's
+/// msg1 with a pending of its own. Modelled on `tests/story_mobility.rs`'
+/// S4 story.
+///
+/// §6.7: *"the peer with the lexicographically smaller static public key is
+/// the winning initiator"*, compared over §2.4's canonical encoding as
+/// unsigned octet strings. The loser writes msg2 and installs as responder
+/// (§6.6), so the direction is asserted twice: **the only HandshakeResp on
+/// the wire comes from the larger static's address**, and a stream the
+/// smaller side opens carries the connection initiator's parity (§9.1)
+/// while one the larger side opens does not.
+///
+/// Run with both call orders (`first_is_a`), because a build that lets
+/// "whoever called `connect()` first" win passes under one of them.
+///
+/// Broken builds: a comparison run the wrong way round (the RESP source and
+/// both parity assertions invert); two half-connections (differing
+/// `SessionId`s, equal parities); mutually dark (the dials never resolve);
+/// the crossing initiation leaking to the application (`accept()`
+/// resolves); session keys that disagree (the stream and datagram round
+/// trips).
+async fn simultaneous_open<I>(tap: &Tap, a: Node<I>, b: Node<I>, first_is_a: bool, label: &str)
+where
+    I: Identity + 'static,
+    I::Suite: Handshake<Psk = ()>,
+{
+    assert_ne!(
+        a.pk.as_ref(),
+        b.pk.as_ref(),
+        "{label}: fixture: distinct statics"
+    );
+    let (da, db) = if first_is_a {
+        let da = a.ep.connect(b.addr, b.pk.clone()).expect("a dials b");
+        let db = b.ep.connect(a.addr, a.pk.clone()).expect("b dials a");
+        (da, db)
+    } else {
+        let db = b.ep.connect(a.addr, a.pk.clone()).expect("b dials a");
+        let da = a.ep.connect(b.addr, b.pk.clone()).expect("a dials b");
+        (da, db)
+    };
+    let (ra, rb) = tokio::join!(
+        tokio::time::timeout(PATIENCE, da),
+        tokio::time::timeout(PATIENCE, db)
+    );
+    let ca = ra
+        .expect("§6.6: a's dial resolved")
+        .expect("§6.6/§6.7: both dials resolve Ok");
+    let cb = rb
+        .expect("§6.6: b's dial resolved")
+        .expect("§6.6/§6.7: both dials resolve Ok");
+
+    // §6.7's ordering, computed here from the canonical octets.
+    let a_smaller = a.pk.as_ref() < b.pk.as_ref();
+    let (small, large, small_addr, large_addr) = if a_smaller {
+        (&ca, &cb, a.addr, b.addr)
+    } else {
+        (&cb, &ca, b.addr, a.addr)
+    };
+
+    // Exactly one connection: one session, one msg2, written by the loser.
+    assert_eq!(
+        ca.session_id(),
+        cb.session_id(),
+        "{label}: two half-connections — the sides hold different sessions"
+    );
+    let resps = packets_of(tap, PKT_HANDSHAKE_RESP);
+    assert_eq!(
+        resps.len(),
+        1,
+        "{label}: §6.6: exactly one msg2 — the tie-break loser's"
+    );
+    assert_eq!(
+        resps[0].src, large_addr,
+        "{label}: §6.7: the LARGER static loses and writes msg2; the smaller \
+         ({small_addr}) is the winning initiator"
+    );
+    for (side, ep) in [("a", &a.ep), ("b", &b.ep)] {
+        assert!(
+            tokio::time::timeout(PATIENCE, ep.accept()).await.is_err(),
+            "{label}: §6.6: the crossing initiation reached {side}'s application"
+        );
+    }
+    assert!(ca.remote_static().as_ref() == b.pk.as_ref());
+    assert!(cb.remote_static().as_ref() == a.pk.as_ref());
+
+    // Stream parity: the smaller static is the connection initiator (§9.1).
+    for (opener, peer, opener_is_small) in [(small, large, true), (large, small, false)] {
+        let bi = tokio::time::timeout(PATIENCE, opener.open_bi())
+            .await
+            .expect("open_bi resolved")
+            .expect("open_bi");
+        let id = bi.id().expect("an opened stream has an id");
+        assert_eq!(
+            id.initiated_by_connection_initiator(),
+            opener_is_small,
+            "{label}: §6.7/§9.1: stream parity says the {} static is the initiator",
+            if opener_is_small { "smaller" } else { "larger" }
+        );
+        let (mut tx, _rx) = bi.split();
+        write_all(&mut tx, b"\x5a", label).await;
+        let pbi = tokio::time::timeout(PATIENCE, peer.accept_bi())
+            .await
+            .expect("accept_bi resolved")
+            .expect("accept_bi");
+        assert_eq!(
+            pbi.id(),
+            Some(id),
+            "{label}: one stream, one id on both ends"
+        );
+        let (_ptx, mut prx) = pbi.split();
+        read_exact_eq(&mut prx, b"\x5a", label).await;
+    }
+
+    // A datagram round trip.
+    ca.send_datagram(b"ping").expect("send_datagram a->b");
+    let got = tokio::time::timeout(PATIENCE, cb.recv_datagram())
+        .await
+        .expect("recv_datagram resolved")
+        .expect("b's connection is live");
+    assert_eq!(got, b"ping");
+    cb.send_datagram(b"pong").expect("send_datagram b->a");
+    let got = tokio::time::timeout(PATIENCE, ca.recv_datagram())
+        .await
+        .expect("recv_datagram resolved")
+        .expect("a's connection is live");
+    assert_eq!(got, b"pong");
+}
+
+macro_rules! simultaneous_open {
+    ($name:ident, $S:ty) => {
+        #[tokio::test(start_paused = true)]
+        async fn $name() {
+            local(async {
+                for first_is_a in [true, false] {
+                    let net = Network::seeded(0x22C0_0008);
+                    let tap = net.tap();
+                    let a: Node<CountingIdentity<$S>> = node!($S, net, 0xA8, addr(1, 4201));
+                    let b: Node<CountingIdentity<$S>> = node!($S, net, 0xB8, addr(2, 4202));
+                    let label = format!("{} first_is_a={first_is_a}", stringify!($S));
+                    simultaneous_open(&tap, a, b, first_is_a, &label).await;
+                }
+            })
+            .await;
+        }
+    };
+}
+
+simultaneous_open!(
+    x448_simultaneous_open_converges_on_one_connection,
+    X448Suite
+);
+simultaneous_open!(
+    p521_simultaneous_open_converges_on_one_connection,
+    P521Suite
 );

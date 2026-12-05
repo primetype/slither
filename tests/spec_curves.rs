@@ -44,8 +44,11 @@
 //! # Authorship (working rule 6)
 //!
 //! Written by the test author from the binding contract, SPEC §2.2–§2.4,
-//! §4.1, §6.1 and the public API at base `8f0b5a5` — blind to the
-//! implementation. At that base `SoftwareIdentity` and
+//! §4.1, §6.1 and the public API at base `b8e17e5` — blind to the
+//! implementation. (The author's tree was `b8e17e5` plus the temporary
+//! `[patch.crates-io]` onto local hiss main; its `src/` is byte-identical
+//! to `b8e17e5`'s, and that patch commit is not in this branch's history.)
+//! At that base `SoftwareIdentity` and
 //! `testutil::CountingIdentity` are P-256-only, so every non-P-256
 //! instantiation of an identity test here compiles only once the
 //! implementation lands; the P-256 instantiations of the same bodies ran
@@ -516,7 +519,9 @@ macro_rules! software_identity_contract {
                     !dbg.contains(&format!("{scalar:?}")),
                     "Debug printed the scalar: {dbg}"
                 );
-                for w in 0..($N - 8) {
+                // Inclusive: the last window starts at byte N − 8. An
+                // exclusive range never looks at the scalar's final 8 bytes.
+                for w in 0..=($N - 8) {
                     let win = &lower[2 * w..2 * w + 16];
                     let win_up = &upper[2 * w..2 * w + 16];
                     assert!(
@@ -842,30 +847,33 @@ fn x448_from_scalar_accepts_every_56_byte_string() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// A. 5 — the P-256 regression pins (B1), computed at base 8f0b5a5
+// A. 5 — the P-256 regression pins (B1), computed at base b8e17e5
 // ══════════════════════════════════════════════════════════════════════
 //
 // The point of every literal below: the curve-generic refactor must not
 // change which bytes of the RNG stream become the P-256 static key, or the
 // first handshake ephemeral. These literals were produced by the P-256-only
-// `SoftwareIdentity` at base `8f0b5a5`, before any implementation work.
+// `SoftwareIdentity` of `b8e17e5` (the released-dependency baseline, where
+// `src/identity.rs` still bounds it `Handshake<Curve = P256>`), before any
+// implementation work — measured on that `src/` built against the
+// temporary local-hiss patch, which changes no slither source.
 
 /// The seed every A.5 pin is drawn from.
 const PIN_SEED: [u8; 32] = [0x5A; 32];
 
 /// B1: the static public key of
 /// `SoftwareIdentity::<ReferenceSuite>::generate(ChaCha20Rng::from_seed([0x5A; 32]))`
-/// at base 8f0b5a5.
+/// at base b8e17e5.
 const P256_GENERATE_PIN: &str = "041a9fb8e17a0222a6c9b89d1cf8adca8868b3e80d5020c0c526ac891dd101cfd1c11109fc312866aef469e639f223f23200c7dceb3e7ec0f6eb88393d17f318e8";
 
 /// B1: the public key of `from_scalar([0x01, 0x02, …, 0x20])` at base
-/// 8f0b5a5.
+/// b8e17e5.
 const P256_FROM_SCALAR_PIN: &str = "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354";
 
 /// B1: the ephemeral public key (msg1's first 65 bytes, packet bytes
 /// `[6, 71)`) of the first HandshakeInit an endpoint on
 /// `SoftwareIdentity::<ReferenceSuite>::generate(ChaCha20Rng::from_seed([0x5A; 32]))`
-/// emits, at base 8f0b5a5.
+/// emits, at base b8e17e5.
 const P256_FIRST_EPHEMERAL_PIN: &str = "04caf66a65752778ac744c4e0c05bd20fae5d8a719759cd6d1088730b57817714f1976370c1f1f6b480e585749d6c0742b2b9fb7211769d5add4da210edf01f53f";
 
 fn counting_scalar() -> [u8; 32] {
@@ -1191,3 +1199,170 @@ cross_curve_length_gate!(
     ReferenceSuite,
     196
 );
+
+// ══════════════════════════════════════════════════════════════════════
+// A. 2 (testutil) — CountingIdentity's seed reaches its static
+// ══════════════════════════════════════════════════════════════════════
+
+/// `CountingIdentity::<S>::seeded(seed)` is a `SoftwareIdentity` drawn from
+/// `seed`: two seeds give two statics, one seed twice gives one. Every
+/// cross-curve story above builds its responder and its decoy from
+/// different seeds and relies on the two keys differing.
+///
+/// Broken builds: a counting identity whose static is derived from a
+/// constant (every seed yields one key — the `assert_ne!` fires; a decoy
+/// dial would then name the responder's real key and the fail-closed
+/// stories would stop measuring a mismatch), or one that draws its static
+/// from OS entropy (the `assert_eq!` fires).
+macro_rules! counting_identity_seed_reaches_the_static {
+    ($name:ident, $S:ty) => {
+        #[test]
+        fn $name() {
+            let static_of = |b: u8| {
+                Identity::public_static(&CountingIdentity::<$S>::seeded([b; 32]))
+                    .as_ref()
+                    .to_vec()
+            };
+            assert_eq!(static_of(1), static_of(1), "one seed, one static");
+            assert_ne!(
+                static_of(1),
+                static_of(2),
+                "two seeds, one static: the seed does not reach the key"
+            );
+        }
+    };
+}
+
+counting_identity_seed_reaches_the_static!(
+    counting_identity_seed_reaches_the_static_p256,
+    ReferenceSuite
+);
+counting_identity_seed_reaches_the_static!(
+    counting_identity_seed_reaches_the_static_x448,
+    X448Suite
+);
+counting_identity_seed_reaches_the_static!(
+    counting_identity_seed_reaches_the_static_p384,
+    P384Suite
+);
+counting_identity_seed_reaches_the_static!(
+    counting_identity_seed_reaches_the_static_p521,
+    P521Suite
+);
+
+// ══════════════════════════════════════════════════════════════════════
+// A. 7b — a foreign-curve HandshakeResp dies at the length gate, at 0 DH
+// ══════════════════════════════════════════════════════════════════════
+
+/// A HandshakeResp-typed datagram whose receiver index names `init`'s
+/// sender index, `len` bytes long, from `recipient_static`'s point of view
+/// mac1-valid. Its msg2 is a deterministic non-zero filler: not a real
+/// msg2, but one the length gate and mac1 cannot tell from one.
+fn forged_resp(init: &[u8], len: usize, recipient_static: &[u8]) -> Vec<u8> {
+    let mut p = vec![0u8; len];
+    p[0] = 0x02; // §3.1: HandshakeResp
+    p[1] = 0x01; // §3.1: VERSION
+    p[2..6].copy_from_slice(&[0x5E, 0x4D, 0x3C, 0x2B]); // our (forged) sender index
+    p[6..10].copy_from_slice(&init[2..6]); // receiver index = the dial's sender index
+    ChaCha20Rng::from_seed([0x9F; 32]).fill_bytes(&mut p[10..len - 16]);
+    remac(p, recipient_static)
+}
+
+/// **An X448 dial is untouched by a P-521-length HandshakeResp that is
+/// otherwise as good as a forger can make it** — right type, right
+/// version, the dial's own sender index as receiver index, mac1 keyed for
+/// the initiator's static, sent from the address the dial targets. Only
+/// the length (175, P-521's `RESP_PACKET_LEN`, against X448's 98) is
+/// wrong, so §3.1's exact length gate is the only thing left to drop it:
+/// the dial stays pending and the initiator spends **0 DH** on it.
+///
+/// **Positive control** (working rule 9): the same injection at X448's own
+/// length, 98, is *processed* — it passes the length gate and mac1, the
+/// index lookup finds the pending, and the initiator runs msg2's `ee` and
+/// `se` before the AEAD open fails on the filler: **+2 DH**, measured.
+/// That is the observable that separates "dropped at the gate" from
+/// "never arrived": without it the negative half passes for free on a
+/// fabric whose raw socket does not reach the initiator. The dial
+/// survives the failed open too (§6.1: a forgery cannot kill a pending),
+/// measured below rather than assumed.
+///
+/// Broken build: a RESP gate that is not exact or not per-suite (e.g. the
+/// reference suite's 107, or a `>=`): the 175-byte packet reaches msg2
+/// processing and the DH count moves by 2 at the first assertion.
+#[tokio::test(start_paused = true)]
+async fn x448_dial_ignores_a_p521_length_handshake_resp_at_0_dh() {
+    local(async {
+        let net = Network::seeded(0x0A7B);
+        let tap = net.tap();
+        let a_addr = addr(1, 7101);
+        let raw_addr = addr(3, 7103);
+
+        let a_id = CountingIdentity::<X448Suite>::seeded([0xA9; 32]);
+        let a_dhs = a_id.counter();
+        let a_pk = Identity::public_static(&a_id).as_ref().to_vec();
+        let a_ep = Endpoint::builder()
+            .identity(a_id)
+            .wire(net.wire(a_addr))
+            .config(Config::new())
+            .rng_seed([0x9A; 32])
+            .build();
+        let raw = net.wire(raw_addr);
+        let target = *Identity::public_static(&CountingIdentity::<X448Suite>::seeded([0xDE; 32]));
+
+        let dial = a_ep.connect(raw_addr, target).expect("connect");
+        tokio::pin!(dial);
+        settle().await;
+        let inits = packets_from(&tap, 0x01, a_addr);
+        assert_eq!(inits.len(), 1, "fixture: one initiation, no retransmit yet");
+        assert_eq!(inits[0].bytes.len(), 178, "§2.3: X448's INIT_PACKET_LEN");
+        assert!(
+            tokio::time::timeout(Duration::ZERO, &mut dial)
+                .await
+                .is_err(),
+            "fixture: the dial is pending"
+        );
+        let before = a_dhs.get();
+
+        // ── the foreign-curve response ──────────────────────────────────
+        let foreign = forged_resp(&inits[0].bytes, 175, &a_pk);
+        raw.send_to(&foreign, a_addr).await.expect("raw send");
+        settle().await;
+        assert_eq!(
+            a_dhs.get(),
+            before,
+            "§2.2/§3.1: a 175-byte HandshakeResp at an X448 initiator (RESP 98) \
+             must die at the exact length gate, before any DH"
+        );
+        assert!(
+            tokio::time::timeout(Duration::ZERO, &mut dial)
+                .await
+                .is_err(),
+            "§2.2: a foreign-curve response must not resolve the dial"
+        );
+
+        // ── positive control: X448's own length is processed ────────────
+        let native = forged_resp(&inits[0].bytes, 98, &a_pk);
+        raw.send_to(&native, a_addr).await.expect("raw send");
+        settle().await;
+        assert_eq!(
+            a_dhs.get(),
+            before + 2,
+            "positive control: a 98-byte, mac1-valid response naming the dial's \
+             index reaches msg2 processing (`ee` + `se`) — if this did not move, \
+             the 0 DH above measured nothing"
+        );
+        assert!(
+            tokio::time::timeout(Duration::ZERO, &mut dial)
+                .await
+                .is_err(),
+            "§6.1: an unopenable msg2 is a silent drop; the dial stays pending"
+        );
+        assert!(
+            tap.snapshot()
+                .iter()
+                .all(|s| s.src != a_addr || s.bytes[0] == 0x01),
+            "the initiator answered a forged response"
+        );
+    })
+    .await;
+}

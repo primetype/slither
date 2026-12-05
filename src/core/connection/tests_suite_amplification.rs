@@ -19,12 +19,24 @@
 //! | X25519 | 32 | 130 | 74 | 390 |
 //! | X448 | 56 | 178 | 98 | 534 |
 //! | P-256 (reference) | 65 | 196 | 107 | 588 |
+//! | P-384 | 97 | 260 | 139 | 780 |
+//! | P-521 | 133 | 332 | 175 | 996 |
 //!
 //! So a responder that has just accepted an X25519 initiation has received
 //! 130 bytes from the anchor and sent it 74 (msg2, endpoint-side), and its
 //! budget must read `(74, 130)` — not the reference suite's `(107, 196)`,
 //! which would let it send up to 588 − 74 = 514 bytes against a received
 //! 130, a ratio of 3.95×.
+//!
+//! The two rows **longer** than the reference test the other direction.
+//! A build that clamps the budget at the reference suite's figures — a
+//! hidden `min(…, 588)`, or `RESP`/`INIT` read off `crate::constants` —
+//! is *safe* on X25519 and X448 (it only ever under-spends there) and so
+//! passes their upper bound for free; only on P-384 and P-521, whose caps
+//! of 780 and 996 lie above 588, does such a ceiling show, as a core that
+//! stops ~200–400 bytes short of its allowance and fails the lower half of
+//! the two-sided bound — and, if the counters themselves are the
+//! reference's, as `(107, 196)` where `(139, 260)` / `(175, 332)` belong.
 //!
 //! # The two arming paths
 //!
@@ -71,6 +83,20 @@ mod x448_suite {
     }
 }
 use x448_suite::XSuite as X448Suite;
+
+mod p384_suite {
+    crate::channel! {
+        pub(crate) PSuite<hiss::curve::p384::P384, hiss::noise::cipher::ChaChaPoly, hiss::noise::hash::Blake2b>;
+    }
+}
+use p384_suite::PSuite as P384Suite;
+
+mod p521_suite {
+    crate::channel! {
+        pub(crate) PSuite<hiss::curve::p521::P521, hiss::noise::cipher::ChaChaPoly, hiss::noise::hash::Blake2b>;
+    }
+}
+use p521_suite::PSuite as P521Suite;
 
 // ═══════════════════════════════════════════════════════════════════════
 // Fixture
@@ -177,6 +203,22 @@ const P256_EXPECT: Expect = Expect {
     cap: 588,
 };
 
+const P384_EXPECT: Expect = Expect {
+    msg1: 238,
+    msg2: 113,
+    init: 260,
+    resp: 139,
+    cap: 780,
+};
+
+const P521_EXPECT: Expect = Expect {
+    msg1: 310,
+    msg2: 149,
+    init: 332,
+    resp: 175,
+    cap: 996,
+};
+
 fn build<C>(now: Instant, path: Path, expect: &Expect) -> Connection<C>
 where
     C: Handshake<Psk = ()>,
@@ -244,8 +286,7 @@ fn drain_bytes<C: Handshake>(conn: &mut Connection<C>) -> (u64, usize) {
 /// Read **before** draining so the reading is the arming itself. Should a
 /// conforming build ever seal a `PATH_CHALLENGE` inside the constructor
 /// (§16.7 seals synchronously), `sent` would include it here — this file
-/// measured on its base commit that it does not, for any of the three
-/// suites (the reference control below reads exactly `(107, 196)`).
+/// measured on its base commit that it does not, for any of the suites (the reference control below reads exactly `(107, 196)`).
 fn state_pin<C>(path: Path, expect: &Expect, want: (u64, u64))
 where
     C: Handshake<Psk = ()>,
@@ -283,6 +324,29 @@ fn x448_accept_budget_is_armed_with_the_suites_own_lengths() {
 #[test]
 fn x448_tie_break_loser_budget_is_armed_with_the_suites_own_lengths() {
     state_pin::<X448Suite>(Path::TieBreakLoser, &X448_EXPECT, (98, 178));
+}
+
+// The two curves longer than the reference: a budget armed with the
+// reference suite's (107, 196) reads short on both counters here.
+
+#[test]
+fn p384_accept_budget_is_armed_with_the_suites_own_lengths() {
+    state_pin::<P384Suite>(Path::Accept, &P384_EXPECT, (139, 260));
+}
+
+#[test]
+fn p384_tie_break_loser_budget_is_armed_with_the_suites_own_lengths() {
+    state_pin::<P384Suite>(Path::TieBreakLoser, &P384_EXPECT, (139, 260));
+}
+
+#[test]
+fn p521_accept_budget_is_armed_with_the_suites_own_lengths() {
+    state_pin::<P521Suite>(Path::Accept, &P521_EXPECT, (175, 332));
+}
+
+#[test]
+fn p521_tie_break_loser_budget_is_armed_with_the_suites_own_lengths() {
+    state_pin::<P521Suite>(Path::TieBreakLoser, &P521_EXPECT, (175, 332));
 }
 
 /// Control: the reference suite is unaffected.
@@ -401,6 +465,33 @@ fn x448_tie_break_loser_never_sends_more_than_3x_the_initiation() {
     behavioural::<X448Suite>(Path::TieBreakLoser, &X448_EXPECT, 98, 534);
 }
 
+// P-384 and P-521: the caps lie ABOVE the reference's 588, so these are
+// the rows where the lower half of the bound does the work. A core with a
+// hidden ceiling at 588 (or one armed with the reference's 107/196) stops
+// at 588 − 139 = 449 / 588 − 175 = 413 bytes of fill, i.e. a total of
+// 588 against a floor of 780 − 64 = 716 / 996 − 64 = 932, and fails here;
+// X25519 and X448, whose caps are below 588, pass such a core for free.
+
+#[test]
+fn p384_accept_spends_its_3x_allowance_and_no_more() {
+    behavioural::<P384Suite>(Path::Accept, &P384_EXPECT, 139, 780);
+}
+
+#[test]
+fn p384_tie_break_loser_spends_its_3x_allowance_and_no_more() {
+    behavioural::<P384Suite>(Path::TieBreakLoser, &P384_EXPECT, 139, 780);
+}
+
+#[test]
+fn p521_accept_spends_its_3x_allowance_and_no_more() {
+    behavioural::<P521Suite>(Path::Accept, &P521_EXPECT, 175, 996);
+}
+
+#[test]
+fn p521_tie_break_loser_spends_its_3x_allowance_and_no_more() {
+    behavioural::<P521Suite>(Path::TieBreakLoser, &P521_EXPECT, 175, 996);
+}
+
 /// Control: the reference suite's cap is 588 and it is met.
 #[test]
 fn reference_accept_never_sends_more_than_3x_the_initiation() {
@@ -422,6 +513,8 @@ fn the_literal_table_is_section_2_3_arithmetic() {
         (32u64, &X25519_EXPECT),
         (56, &X448_EXPECT),
         (65, &P256_EXPECT),
+        (97, &P384_EXPECT),
+        (133, &P521_EXPECT),
     ] {
         let msg1 = pk + (pk + 16) + (12 + 16);
         let msg2 = pk + 16;
