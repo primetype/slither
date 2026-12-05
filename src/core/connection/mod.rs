@@ -148,6 +148,8 @@ mod tests_reassembly_credit;
 mod tests_ack_cadence;
 #[cfg(test)]
 mod tests_park;
+#[cfg(test)]
+mod tests_suite_amplification;
 //
 // **Integrator — `testfix.rs` has aged out again, and it is the reason 13
 // lib tests are red on this commit.** `parse_frames`' fallback arm panics
