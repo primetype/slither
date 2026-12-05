@@ -38,8 +38,9 @@
 //! # Known answers are copied, never typed from memory
 //!
 //! Every RFC vector below is copied from the vendored copy hiss pins it in
-//! (hiss commit `746bc3f`, the `[patch.crates-io]` checkout this tree
-//! builds against), with `file:line` cited at the constant.
+//! (hiss commit `746bc3f`, the local checkout the author's tree was
+//! patched onto before hiss 0.5.0 was published; an ancestor of that
+//! release), with `file:line` cited at the constant.
 //!
 //! # Authorship (working rule 6)
 //!

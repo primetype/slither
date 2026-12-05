@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directly. No wire byte of a P-256 suite moves, and P-256 key generation is
   byte-identical for a given RNG.
 
-  P-384 and P-521 need a hiss release that carries them.
+  P-384 and P-521 arrive with hiss 0.5.0, the requirement raised under
+  Changed below.
 
 - **`testutil::CountingProvider` and `CountingIdentity` work on every curve
   `SoftwareIdentity` does** (feature `test-util`), so the DH-cost assertions
@@ -70,9 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `DhProvider` seam), so a consumer that names `hiss` itself must move
   to 0.5 with this release: two hiss minors in one graph are two unrelated
   sets of types. hiss 0.5.0 adds P-384 and P-521 as DH curves and the
-  PQNoise handshakes over ML-KEM; slither uses none of them yet and none
-  of hiss's six breaking changes reaches slither's own code, which builds
-  unmodified. One of them is observable through the re-export only:
+  PQNoise handshakes over ML-KEM; slither's software identity uses the
+  curves (under Added above) and nothing of PQNoise yet. None of hiss's six
+  breaking changes reaches slither's own code: the commit that raised the
+  requirement changed no source line. One of them is observable through the re-export only:
   `DatagramRecv::decrypt_at` now reports a datagram claiming counter
   `u64::MAX` as `DecryptionFailed` where 0.4 returned `NonceOverflow`;
   slither drops a packet on either. Dependency ranges, verified against
