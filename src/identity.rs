@@ -12,7 +12,7 @@
 //!
 //! # Why [`Identity::open`] is a factory
 //!
-//! Three facts about hiss 0.3.2 force it:
+//! Three facts about hiss force it:
 //!
 //! 1. Every handshake instance **consumes a provider by value** —
 //!    `IK::initiator(provider, …)` and `IK::responder(provider, …)`.
@@ -174,24 +174,105 @@ type KeyOf<C> = <<C as SoftwareCurve>::Provider as CryptoKeyProvider<C>>::Privat
 ///
 /// **Sealed**: implemented for [`hiss::noise::P256`],
 /// [`hiss::noise::P384`], [`hiss::noise::P521`] and [`hiss::noise::X448`],
-/// and nothing else. hiss exposes no generic "import a private key from
-/// bytes" seam, so each curve's import is spelled out concretely here. A
-/// suite on any other curve — or a key that must never leave hardware —
-/// gets its identity by implementing [`Identity`] directly.
+/// and nothing else — X25519 in particular is not implemented here. hiss
+/// exposes no generic "import a private key from bytes" seam, so each
+/// curve's import is spelled out concretely here. A suite on any other
+/// curve — or a key that must never leave hardware — gets its identity by
+/// implementing [`Identity`] directly.
 ///
-/// Only the two associated types are API; the remaining items are an
-/// implementation detail of [`SoftwareIdentity`].
+/// | Curve | `Secret` | Encoding | Zero accepted | `INIT` / `RESP` packet bytes |
+/// |-------|----------|----------|---------------|------------------------------|
+/// | P-256 | `[u8; 32]` | big-endian scalar in `[1, n-1]` | no | 196 / 107 |
+/// | P-384 | `[u8; 48]` | big-endian scalar in `[1, n-1]` | no | 260 / 139 |
+/// | P-521 | `[u8; 66]` | big-endian scalar in `[1, n-1]` | no | 332 / 175 |
+/// | X448  | `[u8; 56]` | raw RFC 7748 scalar bytes, clamped by hiss at use | yes — any 56 bytes, all-zero included | 178 / 98 |
+///
+/// The packet lengths are the suite's `INIT_PACKET_LEN` and
+/// `RESP_PACKET_LEN` (§2.3); the curve's public-key size is what moves them.
+///
+/// **Only P-256 has a hardware-key path in hiss** — the Apple Secure
+/// Enclave provider (`hiss::provider::apple::AppleSecureEnclave`)
+/// implements the provider traits for P-256 alone. A P-384, P-521 or X448
+/// static is therefore software-only: it lives in this process's memory,
+/// held by hiss's private-key type.
+///
+/// Only the two associated types are API. The remaining items are
+/// `#[doc(hidden)]`: being on a public trait they are callable, but they are
+/// an implementation detail of [`SoftwareIdentity`] and carry no stability
+/// promise.
+///
+/// # Loading a stored key
+///
+/// [`Secret`](Self::Secret) is `TryFrom<&[u8]>` (the error is
+/// `core::array::TryFromSliceError`, raised on a length mismatch), so code
+/// generic over the curve builds one from stored bytes with
+/// `Secret::try_from(&bytes[..])`, then hands it to
+/// [`SoftwareIdentity::from_scalar`]:
+///
+/// ```
+/// use slither::identity::{SoftwareCurve, SoftwareIdentity};
+/// use slither::packet::Channel;
+///
+/// use rand_chacha::ChaCha20Rng;
+/// use rand_chacha::rand_core::SeedableRng;
+///
+/// mod p256 {
+///     slither::channel! {
+///         pub Suite<hiss::noise::P256, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
+///     }
+/// }
+/// mod x448 {
+///     slither::channel! {
+///         pub Suite<hiss::noise::X448, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
+///     }
+/// }
+///
+/// /// One loader for every software curve.
+/// fn load<S: Channel<Curve: SoftwareCurve>>(
+///     bytes: &[u8],
+///     rng: ChaCha20Rng,
+/// ) -> Result<SoftwareIdentity<S>, Box<dyn std::error::Error>> {
+///     let secret = <S::Curve as SoftwareCurve>::Secret::try_from(bytes)?;
+///     Ok(SoftwareIdentity::<S>::from_scalar(secret, rng)?)
+/// }
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let rng = || ChaCha20Rng::from_seed([7; 32]);
+///
+/// // A stored P-256 key is the 32-byte big-endian scalar…
+/// let mut p256_key = [0u8; 32];
+/// p256_key[31] = 1;
+/// load::<p256::Suite>(&p256_key, rng())?;
+///
+/// // …an X448 key is 56 raw bytes.
+/// load::<x448::Suite>(&[0x5a; 56], rng())?;
+///
+/// // The wrong length is refused by `try_from`, and a zero scalar by the
+/// // NIST curves' import.
+/// assert!(load::<p256::Suite>(&[1; 56], rng()).is_err());
+/// assert!(load::<p256::Suite>(&[0; 32], rng()).is_err());
+/// # Ok(())
+/// # }
+/// ```
 pub trait SoftwareCurve: DhCurve<PublicKey: AsRef<[u8]>> + sealed::Sealed + Sized {
     /// The canonical private-key encoding
     /// [`SoftwareIdentity::from_scalar`] takes: `[u8; 32]` for P-256,
     /// `[u8; 48]` for P-384 and `[u8; 66]` for P-521 (each the big-endian
-    /// scalar), and `[u8; 56]` for X448.
-    type Secret: AsRef<[u8]> + AsMut<[u8]>;
+    /// scalar, zero rejected), and `[u8; 56]` for X448 (the raw RFC 7748
+    /// bytes, every value accepted).
+    ///
+    /// Build one from stored bytes with `Secret::try_from(&bytes[..])`; it
+    /// fails, with `core::array::TryFromSliceError`, exactly when the length
+    /// is wrong.
+    type Secret: AsRef<[u8]>
+        + AsMut<[u8]>
+        + for<'a> TryFrom<&'a [u8], Error = ::core::array::TryFromSliceError>;
 
     /// Why an encoding is not a valid private key on this curve:
-    /// [`hiss::curve::p256::Error`], [`hiss::curve::p384::Error`] or
-    /// [`hiss::curve::p521::Error`], and [`Infallible`](::core::convert::Infallible)
-    /// for X448, where every 56-byte string is a key.
+    /// `hiss::curve::p256::Error`, `hiss::curve::p384::Error` or
+    /// `hiss::curve::p521::Error` on the NIST curves (see
+    /// [`hiss::curve::p256::Error`]), and `core::convert::Infallible` for
+    /// X448, where every 56-byte string is a key.
     type KeyError: ::core::error::Error + Send + Sync + 'static;
 
     #[doc(hidden)]
@@ -293,9 +374,13 @@ impl SoftwareCurve for X448 {
 
 /// Why a [`SoftwareIdentity`] could not be built or opened.
 ///
-/// `E` is the suite curve's [`SoftwareCurve::KeyError`]; it defaults to
-/// P-256's, so a bare `SoftwareIdentityError` still names the reference
-/// suite's error.
+/// `E` is the suite curve's [`SoftwareCurve::KeyError`]. The default type
+/// parameter is P-256's error (`hiss::curve::p256::Error`), so a bare
+/// `SoftwareIdentityError` names the error of a P-256 suite — and only of
+/// one. On a suite over another curve, name the error as
+/// `<SoftwareIdentity<MySuite> as Identity>::Error` rather than spelling
+/// `E` out. On X448, `E` is `core::convert::Infallible` (rustdoc renders it
+/// `!`), so the one variant is uninhabited and nothing here can fail.
 #[derive(Debug, thiserror::Error)]
 pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
     /// The bytes are not a valid private key on the suite's curve: on
@@ -316,6 +401,10 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
 /// from the held key's own bytes. The key is held as hiss's own
 /// private-key type, which wipes itself on drop — never as a bare scalar.
 /// A backend for any other curve implements [`Identity`] directly.
+///
+/// Generic code that names `SoftwareIdentity<S>` carries the same bound
+/// the type does: `S: Channel<Curve: SoftwareCurve>` — and
+/// `S: Handshake<Curve: SoftwareCurve>` to use it as an [`Identity`].
 ///
 /// # The RNG is a seed source, not the handshake RNG
 ///
@@ -415,8 +504,19 @@ where
     /// Never retries: an encoding that is not a valid key — a zero scalar,
     /// or one not below the group order on the NIST curves — is
     /// [`SoftwareIdentityError::InvalidScalar`]. X448 accepts every 56-byte
-    /// string. The identity's own copy of `scalar` is wiped before this
-    /// returns; the key lives on only inside hiss's handle.
+    /// string.
+    ///
+    /// **What is wiped, and what is not.** `Secret` is a byte array, and
+    /// arrays are `Copy`: passing one here copies it, so the caller's value
+    /// is untouched and is the caller's to wipe. This function wipes its
+    /// own parameter after the import, on success and on failure alike.
+    /// The import itself hands hiss a by-value copy of the bytes, which
+    /// hiss moves into its private-key type; that type wipes its storage
+    /// on drop, but the transient copies a by-value move may leave in a
+    /// stack frame on the way are not wiped by anyone. The same holds on
+    /// every [`open`](Identity::open): it re-imports the held key from a
+    /// by-value copy of its bytes to mint the handshake's owned key, itself
+    /// a hiss private-key value and wiped on drop like the held one.
     ///
     /// **`rng` must be seeded from OS entropy in production** — it feeds
     /// every handshake ephemeral this identity produces, and a predictable

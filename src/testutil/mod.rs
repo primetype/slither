@@ -1444,7 +1444,7 @@ fn derive_seed(seed: u64, salt: u8) -> [u8; 32] {
 //    or a `Cell::get`.
 // 2. **Key material.** [`CountingProvider`] wraps a *key provider* and
 //    [`CountingIdentity`] wraps a `SoftwareIdentity`, i.e. a private
-//    scalar. Neither is printed. (`SoftwareIdentity`'s own `Debug` already
+//    key. Neither is printed. (`SoftwareIdentity`'s own `Debug` already
 //    refuses; the point of writing these by hand is not to depend on
 //    that.)
 // 3. **Generics.** A derive on `CountingProvider<P>`/`CountingIdentity<S>`

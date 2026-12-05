@@ -97,12 +97,14 @@ tower = ["dep:tower-service"]
 # (`Transport::into_datagram_with_epoch` → `DatagramSend`/`DatagramRecv`) for
 # every Data packet: the send half owns the monotonic counter that slither puts
 # in its packet header, the recv half is stateless so replay rejection is
-# slither's duty. Also supplies `P256`, the P-256 key types, the
-# `DhProvider<P256>` seam (so a hardware static could drive it — an iOS Secure
-# Enclave key is the story that forbids `Send` on the actor path), the software
-# `EphemeralOnly` provider, and `SessionId`. `default-features = false` keeps
-# hiss to the P-256 surface slither names — the `x25519-cryptoxide` default backs
-# a curve slither never touches.
+# slither's duty. Also supplies the curves and private-key types slither's
+# software identity names — P-256, P-384, P-521 and X448 — the `DhProvider<C>`
+# seam (so a hardware static could drive it — an iOS Secure Enclave key, P-256
+# only, is the story that forbids `Send` on the actor path), the software
+# `EphemeralOnly` provider, and `SessionId`. hiss exports every curve whatever
+# its features; `default-features = false` only drops the `x25519-cryptoxide`
+# default, which picks cryptoxide as X25519's backend (eccoxide otherwise) — a
+# curve slither's own code does not use.
 hiss = { version = "0.5", default-features = false }
 
 # Keyed BLAKE2b for mac1 ONLY (the day-one DoS gate: the raw primitive that keys a
@@ -210,14 +212,15 @@ tokio = { version = "1", features = ["test-util", "rt", "macros", "time", "net",
 
 # NOT a new crate either — `hiss` is already a dependency above, and this adds
 # no crate to the graph: `x25519-cryptoxide` is a feature of `hiss` that turns
-# on a feature of `cryptoxide`, which is itself already a dependency. Under the
-# library's `default-features = false`, hiss offers slither exactly ONE curve, so
-# SPEC.md §2.3's per-suite size derivation (`MSG1_LEN = PK + (PK + TAG) + …`)
-# would be a compile-shape claim no test ever executes — on the one slice whose
-# whole job is to freeze those sizes. With this, a second suite over X25519 can
-# be declared in the test profile, whose `PK` differs from P-256's, and the four
-# derivations checked against a second data point. No runtime dependency, no
-# version change, no wire byte.
+# on a feature of `cryptoxide`, which is itself already a dependency. The
+# feature does NOT gate a curve: hiss exports X25519 (and every other curve)
+# unconditionally, and the feature only selects cryptoxide over eccoxide as
+# X25519's backend — byte-identical output either way. What stays true is the
+# reason for a second suite: SPEC.md §2.3's per-suite size derivation
+# (`MSG1_LEN = PK + (PK + TAG) + …`) is only executed, not just compiled, when
+# the tests declare a suite whose `PK` differs from P-256's, and they do — over
+# X25519 here, and over X448, P-384 and P-521 in the curve tests. No runtime
+# dependency, no version change, no wire byte.
 hiss = { version = "0.5", features = ["x25519-cryptoxide"] }
 
 # Slice 8, S33 only. NOT the library dependency — that is `tower-service`, the
