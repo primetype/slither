@@ -53,7 +53,7 @@
 //! Deliberate. `cargo deny check` is a release gate and `Cargo.lock` is not
 //! committed, so every CI run re-resolves the whole graph from the index —
 //! criterion's ~40-crate dev tree would be that much more surface for a
-//! semver-compatible break to land in, and it must also hold the 1.96 MSRV
+//! semver-compatible break to land in, and it must also hold the 1.97 MSRV
 //! under `--all-targets`. What criterion buys over the harness below is
 //! outlier analysis and regression tracking; what is wanted here is a
 //! throughput figure with its spread. That trade is worth revisiting the day

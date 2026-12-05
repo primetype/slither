@@ -129,13 +129,13 @@ jobs:
   msrv:
     # Pinned to the declared MSRV (Cargo.toml `rust-version`). Policy:
     # a recent stable, floored at `stable - 3`; bump both in lockstep.
-    name: MSRV (1.96)
+    name: MSRV (1.97)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.96"
+          toolchain: "1.97"
       - uses: Swatinem/rust-cache@v2
       - name: cargo check on the declared MSRV (all features)
         run: cargo check --all-features --all-targets

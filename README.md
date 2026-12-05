@@ -4,7 +4,7 @@
 
 <img src="docs/courier-banner.svg" alt="Slither — encrypted UDP transport. Sealed datagrams, ordered streams, and connections that change address mid-journey." width="900">
 
-**v0.2.0** · MSRV **1.96** (edition 2024) · `MIT OR Apache-2.0` ·
+**v0.2.0** · MSRV **1.97** (edition 2024) · `MIT OR Apache-2.0` ·
 `#![forbid(unsafe_code)]` · wire **ratified and frozen** ([`SPEC.md`](SPEC.md))
 · 1 100+ tests · Linux and macOS in CI · **not independently audited** —
 see [`SECURITY.md`](SECURITY.md).

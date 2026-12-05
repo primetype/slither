@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **MSRV raised from 1.96 to 1.97.** The `stable − 3` policy applied with
+  stable at 1.100, in lockstep with hiss 0.4.3; nothing in slither needs a
+  1.97 language feature. A consumer on 1.96 is held at the previous slither
+  release by cargo's MSRV-aware resolver, or gets its `rust-version` error if
+  this release is required explicitly.
+
+- **hiss requirement raised from 0.4.1 to 0.4.3.** Consumer-visible as a
+  dependency requirement only: hiss 0.4.3 moves its `eccoxide` requirement
+  to `>=0.5.0, <0.5.1`, so a graph naming `eccoxide` 0.5.1 elsewhere fails
+  to resolve (hiss's changelog has the reason for the ceiling). `cryptoxide`
+  (`>=0.6.3, <0.7`) and `rand_core` (0.10) are unchanged, verified against
+  hiss 0.4.3's own manifest. No API or wire byte moves.
+
+## [0.4.0] - 2026-08-31
+
 ### Added
 
 - **Endpoint-wide established-session liveness profiles.**

@@ -37,7 +37,7 @@
 //! Same reasoning as `benches/throughput.rs`, unchanged: `cargo deny check` is
 //! a release gate and `Cargo.lock` is not committed, so every run re-resolves
 //! the graph from the index — criterion's ~40-crate dev tree is that much more
-//! surface for a semver-compatible break, and it must hold the 1.96 MSRV under
+//! surface for a semver-compatible break, and it must hold the 1.97 MSRV under
 //! `--all-targets` too. This file reports p50 with its spread and adds no
 //! dependency at all: it uses `SoftwareIdentity` rather than
 //! `testutil::CountingIdentity` precisely so it needs no `required-features`

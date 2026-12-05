@@ -134,7 +134,7 @@ async fn within<F: Future>(fut: F, what: &str) -> F::Output {
     }
 }
 
-/// A `Context` over [`Waker::noop`] — stable within the 1.96 MSRV, so the
+/// A `Context` over [`Waker::noop`] — stable within the 1.97 MSRV, so the
 /// ruling-58 pin needs no dev-dependency.
 ///
 /// A no-op waker is the right instrument precisely *because* it drops

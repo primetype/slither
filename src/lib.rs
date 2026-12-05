@@ -116,7 +116,7 @@
 //!
 //! `rand_core` must be the **0.10** line hiss names — [`hiss::rand_core`]
 //! re-exports it. Two `rand_core` majors in one graph produce an
-//! unsatisfiable `CryptoRng` bound, not a version error. MSRV **1.96**.
+//! unsatisfiable `CryptoRng` bound, not a version error. MSRV **1.97**.
 //!
 //! # Features
 //!
