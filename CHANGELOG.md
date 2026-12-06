@@ -56,8 +56,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`SoftwareIdentity` no longer keeps the private scalar as a plain array.**
   It holds hiss's private-key type, which wipes itself on drop; the buffers
-  `from_scalar`, `generate` and `open` use on the way are wiped too.
-  Transient stack copies made while importing a key are not.
+  `from_scalar` and `generate` use on the way, and the sub-seed `open`
+  draws, are wiped too. Transient stack copies made while importing a key
+  are not; `open` imports nothing (see the shared-key entry).
+
+- **Breaking: `SoftwareIdentity`'s handshake provider and key are slither types.**
+  `<SoftwareIdentity<S, R> as Identity>::Provider` is now
+  `identity::SoftwareProvider`, where it was hiss's
+  `EphemeralOnly<ChaCha20Rng>`, and the key `open()` returns
+  (`PrivateKeyOf<SoftwareIdentity<S, R>>`) is now `identity::SoftwareKey<C>`,
+  where it was hiss's private-key type for the curve. The generator inside is
+  unchanged and seeded exactly as before, so no ephemeral and no wire byte
+  moves; what it wraps is no longer API, so a hardened generator can replace
+  it later without a signature change. Code that names these through
+  `Identity` (`<I as Identity>::Provider`, `PrivateKeyOf<I>`) compiles
+  unchanged. Code that wrote the hiss types out, cloned the provider, called
+  the hiss key's own methods on a key from `open()`, or used that provider
+  with hiss's async or signing traits does not: the provider is not `Clone`,
+  because two copies would draw the same ephemerals, and implements only
+  `CryptoKeyProvider` and `DhProvider`. `testutil::CountingIdentity` follows
+  (feature `test-util`). The `#[doc(hidden)]` items of `SoftwareCurve` changed
+  with it.
+
+- **`SoftwareIdentity` holds its static key once and shares it.** `open()`
+  used to re-import the static key from its own bytes for every handshake;
+  it now hands each handshake a handle to the one key the identity holds.
+  The key is wiped once, when the identity and every handshake holding it
+  are gone, so a dropped identity's key stays in memory until its unfinished
+  handshakes complete or are dropped. A parked introduction is smaller for
+  it (728 bytes against 776 on P-256). Each handshake's ephemeral key now
+  sits in a small heap allocation of its own, on both sides.
+
+- **`SoftwareIdentity` documents what a copied process does to it.** A
+  process restored from a memory snapshot, forked or cloned repeats every
+  handshake secret, so a recorded session can be replayed to it, and slither
+  cannot detect it; the identity's generator must be seeded from the
+  operating system at every start, never from a stored seed alone.
+  Documentation only.
 
 - **MSRV raised from 1.96 to 1.97.** The `stable − 3` policy applied with
   stable at 1.100, in lockstep with hiss 0.4.3; nothing in slither needs a

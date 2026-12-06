@@ -1070,7 +1070,7 @@ where
     S: crate::packet::Handshake<Curve: SoftwareCurve>,
 {
     type Suite = S;
-    type Provider = CountingProvider<<S::Curve as SoftwareCurve>::Provider>;
+    type Provider = CountingProvider<crate::identity::SoftwareProvider>;
     type Error = crate::identity::SoftwareIdentityError<<S::Curve as SoftwareCurve>::KeyError>;
 
     fn public_static(&self) -> &crate::identity::PublicKeyOf<Self> {

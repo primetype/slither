@@ -31,7 +31,8 @@
 //! Nothing here asks for key *bytes*. That is the whole point: an iOS
 //! Secure Enclave identity returns a retained `SecKey` handle — a refcount
 //! bump, not a copy — so S21's "key material is non-exportable" survives
-//! the seam intact.
+//! the seam intact. [`SoftwareIdentity`] does the same in software: each
+//! handshake's key is a handle to the one key it holds.
 //!
 //! # No `Send`, deliberately
 //!
@@ -65,6 +66,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::sync::Arc;
 
 use hiss::curve::p256::{P256, P256r1PrivateKey};
 use hiss::curve::p384::{P384, P384r1PrivateKey};
@@ -167,9 +169,6 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// The private-key handle a [`SoftwareCurve`]'s provider mints.
-type KeyOf<C> = <<C as SoftwareCurve>::Provider as CryptoKeyProvider<C>>::PrivateKey;
-
 /// A curve [`SoftwareIdentity`] can hold a static key on.
 ///
 /// **Sealed**: implemented for [`hiss::noise::P256`],
@@ -196,10 +195,10 @@ type KeyOf<C> = <<C as SoftwareCurve>::Provider as CryptoKeyProvider<C>>::Privat
 /// static is therefore software-only: it lives in this process's memory,
 /// held by hiss's private-key type.
 ///
-/// Only the two associated types are API. The remaining items are
-/// `#[doc(hidden)]`: being on a public trait they are callable, but they are
-/// an implementation detail of [`SoftwareIdentity`] and carry no stability
-/// promise.
+/// Only the associated types `Secret` and `KeyError` are API. The remaining
+/// items are `#[doc(hidden)]`: being on a public trait they are callable,
+/// but they are an implementation detail of [`SoftwareIdentity`] and carry
+/// no stability promise.
 ///
 /// # Loading a stored key
 ///
@@ -275,8 +274,13 @@ pub trait SoftwareCurve: DhCurve<PublicKey: AsRef<[u8]>> + sealed::Sealed + Size
     /// X448, where every 56-byte string is a key.
     type KeyError: ::core::error::Error + Send + Sync + 'static;
 
+    /// hiss's private-key type for this curve; wipes itself on drop.
+    ///
+    /// `Sync` as well as `Send`: a [`SoftwareKey`] shares it behind an
+    /// `Arc`, which is `Send` only over a `Send + Sync` value, and hiss
+    /// requires every provider's private key to be `Send`.
     #[doc(hidden)]
-    type Provider: DhProvider<Self>;
+    type Key: Send + Sync;
 
     /// ANDed into the first (most significant) byte of every
     /// [`generate`](SoftwareIdentity::generate) draw: `0x01` on P-521,
@@ -290,22 +294,34 @@ pub trait SoftwareCurve: DhCurve<PublicKey: AsRef<[u8]>> + sealed::Sealed + Size
 
     /// Import an encoding. Copies it: the caller wipes its own buffer.
     #[doc(hidden)]
-    fn import(secret: &Self::Secret) -> Result<KeyOf<Self>, Self::KeyError>;
-
-    /// A second owned handle on the same key, re-imported from the key's
-    /// own bytes — the keys are deliberately not `Clone`.
-    #[doc(hidden)]
-    fn duplicate(key: &KeyOf<Self>) -> Result<KeyOf<Self>, Self::KeyError>;
+    fn import(secret: &Self::Secret) -> Result<Self::Key, Self::KeyError>;
 
     #[doc(hidden)]
-    fn public(key: &KeyOf<Self>) -> Self::PublicKey;
+    fn public(key: &Self::Key) -> Self::PublicKey;
 
+    /// A fresh ephemeral key from the provider's per-handshake generator.
     #[doc(hidden)]
-    fn provider(rng: ChaCha20Rng) -> Self::Provider;
+    fn generate_ephemeral(
+        provider: &mut SoftwareProvider,
+    ) -> Result<Self::Key, <Self as Curve>::Error>;
+
+    /// A fresh static key from the provider's per-handshake generator.
+    #[doc(hidden)]
+    fn generate_static(
+        provider: &mut SoftwareProvider,
+    ) -> Result<Self::Key, <Self as Curve>::Error>;
+
+    /// Diffie–Hellman between `key` and `peer`.
+    #[doc(hidden)]
+    fn dh(
+        provider: &SoftwareProvider,
+        key: &Self::Key,
+        peer: &Self::PublicKey,
+    ) -> Result<Self::SharedSecret, <Self as Curve>::Error>;
 }
 
-/// The three NIST curves share one shape: a fallible big-endian import, a
-/// `to_bytes()` accessor for re-import, and `public()`.
+/// The three NIST curves share one shape: a fallible big-endian import and
+/// `public()`.
 macro_rules! nist_software_curve {
     ($curve:ty, $key:ty, $error:ty, $len:literal, $mask:literal) => {
         impl sealed::Sealed for $curve {}
@@ -313,7 +329,7 @@ macro_rules! nist_software_curve {
         impl SoftwareCurve for $curve {
             type Secret = [u8; $len];
             type KeyError = $error;
-            type Provider = EphemeralOnly<ChaCha20Rng>;
+            type Key = $key;
             const TOP_BYTE_MASK: u8 = $mask;
 
             fn zero_secret() -> [u8; $len] {
@@ -324,16 +340,28 @@ macro_rules! nist_software_curve {
                 <$key>::from_bytes(*secret)
             }
 
-            fn duplicate(key: &$key) -> Result<$key, $error> {
-                <$key>::from_bytes(*key.to_bytes())
-            }
-
             fn public(key: &$key) -> Self::PublicKey {
                 key.public()
             }
 
-            fn provider(rng: ChaCha20Rng) -> Self::Provider {
-                EphemeralOnly::new(rng)
+            fn generate_ephemeral(
+                provider: &mut SoftwareProvider,
+            ) -> Result<$key, <$curve as Curve>::Error> {
+                CryptoKeyProvider::<$curve>::generate_ephemeral_key(&mut provider.inner)
+            }
+
+            fn generate_static(
+                provider: &mut SoftwareProvider,
+            ) -> Result<$key, <$curve as Curve>::Error> {
+                CryptoKeyProvider::<$curve>::generate_static_key(&mut provider.inner)
+            }
+
+            fn dh(
+                provider: &SoftwareProvider,
+                key: &$key,
+                peer: &Self::PublicKey,
+            ) -> Result<Self::SharedSecret, <$curve as Curve>::Error> {
+                DhProvider::<$curve>::dh(&provider.inner, key, peer)
             }
         }
     };
@@ -348,7 +376,7 @@ impl sealed::Sealed for X448 {}
 impl SoftwareCurve for X448 {
     type Secret = [u8; 56];
     type KeyError = ::core::convert::Infallible;
-    type Provider = EphemeralOnly<ChaCha20Rng>;
+    type Key = SoftwareX448PrivateKey;
     const TOP_BYTE_MASK: u8 = 0xFF;
 
     fn zero_secret() -> [u8; 56] {
@@ -359,20 +387,139 @@ impl SoftwareCurve for X448 {
         Ok(SoftwareX448PrivateKey::from_bytes(*secret))
     }
 
-    fn duplicate(key: &SoftwareX448PrivateKey) -> Result<SoftwareX448PrivateKey, Self::KeyError> {
-        Ok(SoftwareX448PrivateKey::from_bytes(*key.as_bytes()))
-    }
-
     fn public(key: &SoftwareX448PrivateKey) -> Self::PublicKey {
         key.public_key()
     }
 
-    fn provider(rng: ChaCha20Rng) -> Self::Provider {
-        EphemeralOnly::new(rng)
+    fn generate_ephemeral(
+        provider: &mut SoftwareProvider,
+    ) -> Result<SoftwareX448PrivateKey, <X448 as Curve>::Error> {
+        CryptoKeyProvider::<X448>::generate_ephemeral_key(&mut provider.inner)
+    }
+
+    fn generate_static(
+        provider: &mut SoftwareProvider,
+    ) -> Result<SoftwareX448PrivateKey, <X448 as Curve>::Error> {
+        CryptoKeyProvider::<X448>::generate_static_key(&mut provider.inner)
+    }
+
+    fn dh(
+        provider: &SoftwareProvider,
+        key: &SoftwareX448PrivateKey,
+        peer: &Self::PublicKey,
+    ) -> Result<Self::SharedSecret, <X448 as Curve>::Error> {
+        DhProvider::<X448>::dh(&provider.inner, key, peer)
     }
 }
 
-/// Why a [`SoftwareIdentity`] could not be built or opened.
+// ═══════════════════════════════════════════════════════════════════════
+// The provider and key a software handshake runs on
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The provider every [`SoftwareIdentity`] handshake runs on: the
+/// per-handshake generator, behind a type slither owns.
+///
+/// [`Identity::open`] mints one per handshake, seeded from a fresh
+/// sub-seed it draws from the identity's `R` (see [`SoftwareIdentity`]);
+/// nothing else constructs one. It implements `CryptoKeyProvider` and
+/// `DhProvider` for every [`SoftwareCurve`], and its private key is a
+/// [`SoftwareKey`].
+///
+/// **Not `Clone`, deliberately.** Two copies of one provider would draw
+/// the same ephemerals, and §5.5 requires a completely fresh ephemeral on
+/// every retransmit. What the provider wraps is not API: the generator
+/// inside may be replaced without a change to this type's signature.
+pub struct SoftwareProvider {
+    inner: EphemeralOnly<ChaCha20Rng>,
+}
+
+impl SoftwareProvider {
+    /// The single construction point of the per-handshake generator.
+    /// Seeds the generator with `*seed`, then wipes `seed` in place.
+    fn from_sub_seed(seed: &mut [u8; 32]) -> Self {
+        let provider = Self {
+            inner: EphemeralOnly::new(ChaCha20Rng::from_seed(*seed)),
+        };
+        hiss::zeroize::zeroize_array(seed);
+        provider
+    }
+}
+
+impl fmt::Debug for SoftwareProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The generator's state is never printed.
+        f.debug_struct("SoftwareProvider").finish_non_exhaustive()
+    }
+}
+
+impl<C: SoftwareCurve> CryptoKeyProvider<C> for SoftwareProvider {
+    type Error = <C as Curve>::Error;
+    type PrivateKey = SoftwareKey<C>;
+
+    fn public_key(&self, key: &SoftwareKey<C>) -> Result<C::PublicKey, Self::Error> {
+        Ok(C::public(key.get()))
+    }
+
+    fn generate_static_key(&mut self) -> Result<SoftwareKey<C>, Self::Error> {
+        C::generate_static(self).map(SoftwareKey::owned)
+    }
+
+    fn generate_ephemeral_key(&mut self) -> Result<SoftwareKey<C>, Self::Error> {
+        C::generate_ephemeral(self).map(SoftwareKey::owned)
+    }
+}
+
+impl<C: SoftwareCurve> DhProvider<C> for SoftwareProvider {
+    fn dh(
+        &self,
+        key: &SoftwareKey<C>,
+        peer: &C::PublicKey,
+    ) -> Result<C::SharedSecret, Self::Error> {
+        C::dh(self, key.get(), peer)
+    }
+}
+
+/// A private key on curve `C`, as a [`SoftwareProvider`] handshake holds
+/// it: the identity's static, shared with the identity and every other
+/// unfinished handshake, or a handshake's own ephemeral.
+///
+/// **Not `Clone`**: each handle is handed out by [`Identity::open`] or
+/// minted by the provider, never copied by the caller.
+///
+/// The key behind it is hiss's own private-key type, which wipes itself
+/// on drop. A static is therefore wiped **once**, when the identity and
+/// every handshake holding it are gone: a dropped identity's key stays in
+/// memory until its unfinished handshakes complete or are dropped. Nothing
+/// exposes whether a given handle is the last.
+pub struct SoftwareKey<C: SoftwareCurve>(Arc<C::Key>);
+
+impl<C: SoftwareCurve> SoftwareKey<C> {
+    /// A handle that is the key's only owner.
+    fn owned(key: C::Key) -> Self {
+        Self(Arc::new(key))
+    }
+
+    /// A further handle on a key someone else holds too.
+    fn shared(owner: &Arc<C::Key>) -> Self {
+        Self(Arc::clone(owner))
+    }
+
+    fn get(&self) -> &C::Key {
+        &self.0
+    }
+}
+
+impl<C: SoftwareCurve> fmt::Debug for SoftwareKey<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The key is never printed.
+        f.debug_struct("SoftwareKey").finish_non_exhaustive()
+    }
+}
+
+/// Why a [`SoftwareIdentity`] could not be built.
+///
+/// `open()` names this type as its error because `Identity` requires one;
+/// it never returns it.
 ///
 /// `E` is the suite curve's [`SoftwareCurve::KeyError`]. The default type
 /// parameter is P-256's error (`hiss::curve::p256::Error`), so a bare
@@ -396,10 +543,10 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
 /// The suite's curve fixes the key's type and encoding; its *cipher* and
 /// *hash* stay generic. hiss exposes no generic "import a private key from
 /// bytes" seam, so [`SoftwareCurve`] is a sealed table of the four concrete
-/// ones, and [`Identity::open`] must hand out a fresh owned key per
-/// handshake, which a non-`Clone` handle can only satisfy by re-import
-/// from the held key's own bytes. The key is held as hiss's own
-/// private-key type, which wipes itself on drop — never as a bare scalar.
+/// ones. [`Identity::open`] hands each handshake a [`SoftwareKey`] handle
+/// to the one key the identity holds. The key is hiss's own private-key
+/// type, wiped on drop once the identity and every handshake holding it
+/// are gone — never a bare scalar.
 /// A backend for any other curve implements [`Identity`] directly.
 ///
 /// Generic code that names `SoftwareIdentity<S>` carries the same bound
@@ -408,8 +555,8 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
 ///
 /// # The RNG is a seed source, not the handshake RNG
 ///
-/// `open()` draws a **fresh 32-byte sub-seed** from `R` and builds the
-/// handshake's `EphemeralOnly` around a `ChaCha20Rng` seeded with it.
+/// `open()` draws a **fresh 32-byte sub-seed** from `R` and seeds the
+/// handshake's [`SoftwareProvider`] with it.
 /// Cloning `R` into each handshake would be a catastrophe rather than a
 /// convenience: two clones of a seeded RNG produce the *same* ephemeral,
 /// and §5.5 requires a completely fresh ephemeral on every retransmit.
@@ -472,9 +619,30 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
 /// `SysRng`), so the two lines above — or `rand`'s equivalent — are the
 /// whole of it. A seeded `R` belongs in tests, where the `testutil`
 /// fabric uses exactly that and is right to.
+///
+/// # Seed it at every start, and never from a stored seed alone
+///
+/// Seed `R` from the operating system **every time the process starts**.
+/// A stored seed may be mixed in, but it is never the only input: an `R`
+/// built from a stored seed alone draws the same sub-seeds on every start,
+/// and so repeats every handshake secret it produced the time before.
+///
+/// Copying a running process does the same thing without any stored seed.
+/// A process image restored from a memory snapshot, a forked process, or a
+/// cloned virtual machine or container carries `R` in the state it had when
+/// it was copied, so every copy draws the same sub-seeds and repeats every
+/// handshake secret: the same ephemeral keys, in both roles. A session
+/// recorded with one copy can then be replayed to another, and that copy
+/// accepts it as new.
+///
+/// **slither cannot detect this.** Nothing tells a process that it was
+/// restored, forked or cloned, and a repeated secret looks exactly like a
+/// fresh one. Meeting this requirement is the job of the code that builds
+/// the identity.
 pub struct SoftwareIdentity<S: Channel<Curve: SoftwareCurve>, R = ChaCha20Rng> {
-    /// hiss's private-key handle: wiped on drop, re-imported per `open()`.
-    key: KeyOf<S::Curve>,
+    /// The static key, held once; every `open()` hands out a handle to it.
+    /// hiss's private-key type, wiped on drop when the last handle goes.
+    key: Arc<<S::Curve as SoftwareCurve>::Key>,
     public: <S::Curve as Curve>::PublicKey,
     rng: RefCell<R>,
     suite: ::core::marker::PhantomData<fn() -> S>,
@@ -513,10 +681,9 @@ where
     /// The import itself hands hiss a by-value copy of the bytes, which
     /// hiss moves into its private-key type; that type wipes its storage
     /// on drop, but the transient copies a by-value move may leave in a
-    /// stack frame on the way are not wiped by anyone. The same holds on
-    /// every [`open`](Identity::open): it re-imports the held key from a
-    /// by-value copy of its bytes to mint the handshake's owned key, itself
-    /// a hiss private-key value and wiped on drop like the held one.
+    /// stack frame on the way are not wiped by anyone. [`open`](Identity::open)
+    /// copies no key bytes: it hands each handshake a handle to the key
+    /// imported here.
     ///
     /// **`rng` must be seeded from OS entropy in production** — it feeds
     /// every handshake ephemeral this identity produces, and a predictable
@@ -532,10 +699,10 @@ where
         Ok(Self::from_key(key, rng))
     }
 
-    fn from_key(key: KeyOf<S::Curve>, rng: R) -> Self {
+    fn from_key(key: <S::Curve as SoftwareCurve>::Key, rng: R) -> Self {
         let public = <S::Curve as SoftwareCurve>::public(&key);
         Self {
-            key,
+            key: Arc::new(key),
             public,
             rng: RefCell::new(rng),
             suite: ::core::marker::PhantomData,
@@ -612,7 +779,7 @@ where
     R: CryptoRng,
 {
     type Suite = S;
-    type Provider = <S::Curve as SoftwareCurve>::Provider;
+    type Provider = SoftwareProvider;
     type Error = ErrorOf<S>;
 
     fn public_static(&self) -> &PublicKeyOf<Self> {
@@ -622,10 +789,7 @@ where
     fn open(&self) -> Result<(Self::Provider, PrivateKeyOf<Self>), Self::Error> {
         let mut seed = [0u8; 32];
         self.rng.borrow_mut().fill_bytes(&mut seed);
-        let rng = ChaCha20Rng::from_seed(seed);
-        hiss::zeroize::zeroize_array(&mut seed);
-        let key = <S::Curve as SoftwareCurve>::duplicate(&self.key)
-            .map_err(SoftwareIdentityError::InvalidScalar)?;
-        Ok((<S::Curve as SoftwareCurve>::provider(rng), key))
+        let provider = SoftwareProvider::from_sub_seed(&mut seed);
+        Ok((provider, SoftwareKey::shared(&self.key)))
     }
 }
