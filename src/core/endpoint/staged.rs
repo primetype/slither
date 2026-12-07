@@ -267,12 +267,20 @@ impl<I: Identity> Endpoint<I> {
         let claimed = self.read_identity_as(id, "read_identity")?;
 
         if !was_parked {
+            // Ruling 74's early return — the eager-demoted `Claimed` entry
+            // included: its static now reaches the application, so it is
+            // READ (contract D2, DECIDED 7.3).
+            self.intros.mark_read(id);
             return Ok(claimed);
         }
         // §6.5's probed set: the pending outbound remotes **only**. A LIVE
         // or NONE claim is answered here, which is §6.5's "LIVE- and
         // NONE-state claims are parked or demoted to the staged path".
         let Some(dial) = self.pending_outbound_remote(claimed.as_ref()) else {
+            // The success arm: READ (contract D2). Not set before the
+            // interception test above, which removes the entry and tells
+            // the application nothing.
+            self.intros.mark_read(id);
             return Ok(claimed);
         };
         self.intercept_parked_intro(now, id, dial);
@@ -532,6 +540,9 @@ impl<I: Identity> Endpoint<I> {
                 ChainState::Proven {
                     peer, timestamp, ..
                 } => {
+                    // Already READ by the authenticate() that proved it —
+                    // a chain becomes `Proven` nowhere else (contract D2).
+                    debug_assert!(entry.is_read(), "a Proven chain is READ");
                     return Ok((peer.clone(), *timestamp));
                 }
                 ChainState::Claimed { .. } => {}
@@ -634,6 +645,11 @@ impl<I: Identity> Endpoint<I> {
             None => {}
         }
 
+        // The static reaches the application: READ (contract D2, DECIDED
+        // 7.3). Set here as well as in `read_identity()` because ruling 75
+        // lets this verb drive the `es` itself from `Parked`, and a
+        // `Proven` entry the bit missed would be a walk candidate (W5 a0).
+        self.intros.mark_read(id);
         Ok((claimed, timestamp))
     }
 

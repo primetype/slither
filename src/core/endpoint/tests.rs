@@ -52,6 +52,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use super::intro_queue::SourceKey;
 use super::*;
 
 use crate::config::{Config, WallClock};
@@ -2758,4 +2759,174 @@ fn rejecting_an_older_handle_after_accepting_the_newer_keeps_the_commit() {
     local.ep.reject(at, id0);
     assert_eq!(local.greatest(&p), Some(t2), "the committed record stands");
     assert_eq!(local.ep.guard_outstanding(&p), 0);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Park order, the READ bit and the walk's queries — implementer's own unit
+// tests (re-home walk contract D1-D3; PROVISIONAL Q11(a), DECIDED 7.3 /
+// PROVISIONAL Q2r, Q13(c)(d), Q10(b)). No behaviour change in slice 1.3:
+// these read the new state directly.
+// ═══════════════════════════════════════════════════════════════════════
+
+fn park_order(ep: &Ep, id: IntroId) -> u64 {
+    ep.ep.intros.get(id).expect("present").park_order()
+}
+
+fn is_read(ep: &Ep, id: IntroId) -> bool {
+    ep.ep.intros.get(id).expect("present").is_read()
+}
+
+/// D1: park order is taken at a new park **and** at every in-place refresh,
+/// and frozen at consume — so it can invert `IntroId` order.
+///
+/// **Mutation caught:** park order as `IntroId` order (or not advanced on a
+/// refresh): `#a`, parked first and refreshed last, would rank oldest.
+#[test]
+fn park_order_follows_the_bytes_held_not_the_intro_id() {
+    let now = t0();
+    let mut local = Ep::new(now, SEED_X, 0x44, v4(4, 4), WALL_WINNER);
+    let mut peer = third_party(now);
+    let m1 = real_msg1(&mut peer, now, &local);
+    let a = local.feed(now, peer.addr, &m1).one_intro().0;
+    let b = local
+        .feed(now, v4(3, 9), &forged_init(&local, 7, 0xAB))
+        .one_intro()
+        .0;
+    assert!(a < b && park_order(&local, a) < park_order(&local, b));
+
+    let later = now + past_retransmit();
+    let m2 = next_retransmit_init(&mut peer, later);
+    let d = local.feed(later, peer.addr, &m2);
+    assert!(
+        d.intros().is_empty(),
+        "§6.3: refreshed in place, no surfacing"
+    );
+    assert!(
+        park_order(&local, a) > park_order(&local, b),
+        "D1: the refresh re-takes park order; IntroId order is unchanged"
+    );
+
+    let before = park_order(&local, a);
+    local.ep.read_identity(later, a).expect("readable");
+    let _ = local.drain();
+    assert_eq!(park_order(&local, a), before, "D1: frozen at consume");
+}
+
+/// D2: READ is set by `read_identity()`'s success and by `authenticate()`
+/// — including ruling 75's drive from `Parked` — and not by a park or by
+/// §6.5's eager demotion, which consumes the entry but tells the
+/// application nothing.
+///
+/// **Mutation caught:** READ as `consumed` (the demoted entry would be READ
+/// at park), and READ set only in `read_identity()` (the ruling-75 chain
+/// would be a `Proven` UNREAD entry, contract W5 a0 / C-R5).
+#[test]
+fn the_read_bit_marks_what_the_application_was_told() {
+    let now = t0();
+    // Demotion: an init from a dialled (hint) address is eagerly read.
+    let (mut local, peer) = tie_pair(now);
+    let mut other = third_party(now);
+    let msg1 = real_msg1(&mut other, now, &local);
+    local.dial(now, peer.addr, &peer.public_static);
+    let demoted = local.feed(now, peer.addr, &msg1).one_intro().0;
+    assert!(
+        local.ep.intros.get(demoted).expect("present").consumed,
+        "§6.5 step 3 consumes at park"
+    );
+    assert!(!is_read(&local, demoted), "D2: consumed but UNREAD (Q2r)");
+    local.ep.read_identity(now, demoted).expect("cached claim");
+    assert!(
+        is_read(&local, demoted),
+        "D2: ruling 74's early return reads"
+    );
+
+    // Ruling 75: authenticate() straight from Parked.
+    let mut local = Ep::new(now, SEED_X, 0x44, v4(4, 4), WALL_WINNER);
+    let mut p = third_party(now);
+    let m = real_msg1(&mut p, now, &local);
+    let id = local.feed(now, p.addr, &m).one_intro().0;
+    assert!(!is_read(&local, id), "D2: false at park");
+    local.ep.authenticate(now, id, ()).expect("authenticates");
+    assert!(is_read(&local, id), "D2: authenticate() reads");
+
+    // And the plain read.
+    let mut local = Ep::new(now, SEED_X, 0x44, v4(4, 4), WALL_WINNER);
+    let mut p = third_party(now);
+    let m = real_msg1(&mut p, now, &local);
+    let id = local.feed(now, p.addr, &m).one_intro().0;
+    local.ep.read_identity(now, id).expect("readable");
+    assert!(is_read(&local, id), "D2: read_identity() reads");
+}
+
+/// D3: the walk's two queries over the two-handle flow, plus one unread
+/// newer entry and one unread older entry from the same source key.
+#[test]
+fn the_walks_queries_select_by_read_bit_park_order_and_static() {
+    let now = t0();
+    let (mut local, peer, id0, id1) = two_handles_for_one_peer(now);
+    let p = peer.canonical().to_vec();
+    let (t1, t2) = (peer.nth_timestamp(1), peer.nth_timestamp(2));
+    let (s0, s1) = (park_order(&local, id0), park_order(&local, id1));
+    assert!(s0 < s1);
+    let q = &local.ep.intros;
+
+    // (a) READ Proven claiming P.
+    assert_eq!(q.read_proven_claiming(&p, id0, s0, t1), vec![id1]);
+    assert_eq!(
+        q.read_proven_claiming(&p, id1, s1, t2),
+        Vec::<IntroId>::new()
+    );
+    assert_eq!(
+        q.read_proven_claiming(&p, id1, s1, Timestamp::new(0, 0)),
+        vec![id0],
+        "Q13(d): an older-parked entry counts by its greater timestamp"
+    );
+    assert!(
+        q.read_proven_claiming(b"another static", id0, s0, t1)
+            .is_empty()
+    );
+    // Neither handle is merely Claimed.
+    assert!(q.read_claimed_claiming(&p, id0, s0).is_empty());
+
+    // (b) UNREAD from the source key, newer than a park order.
+    let at = now + past_retransmit();
+    let same_key = SocketAddr::new(peer.addr.ip(), peer.addr.port() ^ 0x0F00);
+    let newer = local
+        .feed(at, same_key, &forged_init(&local, 9, 0xCD))
+        .one_intro()
+        .0;
+    let elsewhere = local
+        .feed(at, v4(9, 9), &forged_init(&local, 10, 0xCE))
+        .one_intro()
+        .0;
+    let q = &local.ep.intros;
+    let key = SourceKey::of(peer.addr);
+    assert_eq!(q.unread_newer_from(key, id0, s0, 4), vec![newer]);
+    assert_eq!(q.unread_newer_from(key, id0, s0, 0), Vec::<IntroId>::new());
+    assert_eq!(
+        q.unread_newer_from(key, newer, s0, 4),
+        Vec::<IntroId>::new()
+    );
+    assert_eq!(
+        q.unread_newer_from(SourceKey::of(v4(9, 9)), id0, 0, 4),
+        vec![elsewhere],
+        "another source key's entries only"
+    );
+
+    // (a) READ Claimed: `newer` is rubbish and fails its `es`, so read a
+    // second genuine retransmit, from a third port of the same key (the
+    // second port's unread `newer` would be refreshed in place, §6.3).
+    let mut peer = peer;
+    let later = at + past_retransmit();
+    let m3 = next_retransmit_init(&mut peer, later);
+    let third_port = SocketAddr::new(peer.addr.ip(), peer.addr.port() ^ 0x00F0);
+    let id2 = local.feed(later, third_port, &m3).one_intro().0;
+    local.ep.read_identity(later, id2).expect("readable");
+    let _ = local.drain();
+    let q = &local.ep.intros;
+    assert_eq!(q.read_claimed_claiming(&p, id1, s1), vec![id2]);
+    assert!(
+        q.unread_newer_from(key, id1, s1, 4) == vec![newer],
+        "a READ entry is never a candidate"
+    );
 }
