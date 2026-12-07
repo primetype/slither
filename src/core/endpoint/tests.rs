@@ -2930,3 +2930,263 @@ fn the_walks_queries_select_by_read_bit_park_order_and_static() {
         "a READ entry is never a candidate"
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// The §6.4 re-home walk — implementer's own unit tests (re-home walk
+// contract Part 1, slice 1.4). Not the acceptance tests: those are the
+// independent author's `src/core/rehome_tests.rs` (contract 8.0, working
+// rule 6). Labels: DECIDED 7.1/7.3, PROVISIONAL Q4/Q9/Q10/Q13 as marked.
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A peer whose first initiation was authenticated (READ, `Proven`) and
+/// whose retransmit then parked as a new UNREAD entry from the same source.
+fn a_proven_chain_and_its_retransmit(now: Instant) -> (Ep, Ep, IntroId, Vec<u8>, Vec<u8>) {
+    let mut local = Ep::new(now, SEED_X, 0x44, v4(4, 4), WALL_WINNER);
+    let mut peer = third_party(now);
+    let m1 = real_msg1(&mut peer, now, &local);
+    let c = local.feed(now, peer.addr, &m1).one_intro().0;
+    local.ep.authenticate(now, c, ()).expect("authenticates");
+    let _ = local.drain();
+    let later = now + past_retransmit();
+    let m2 = next_retransmit_init(&mut peer, later);
+    (local, peer, c, m1, m2)
+}
+
+/// W5/W6/W8: a newer UNREAD retransmit that proves the peer is answered in
+/// place of the inspected chain — its current index, its source, its
+/// timestamp as the basis — and the peer installs.
+///
+/// **Mutation caught:** a fall-back-only accept (abeb28d's behaviour, M2):
+/// the RESP answers the superseded index, which the peer has retired.
+#[test]
+fn walk_a_newer_unread_retransmit_is_answered_in_place_of_the_chain() {
+    let now = t0();
+    let (mut local, mut peer, c, m1, m2) = a_proven_chain_and_its_retransmit(now);
+    let later = now + past_retransmit();
+    let x = local.feed(later, peer.addr, &m2).one_intro().0;
+    let p = peer.canonical().to_vec();
+    let t2 = peer.nth_timestamp(2);
+
+    local.reset_dh();
+    let (conn, _) = local.ep.accept(later, c).expect("re-homed");
+    let d = local.drain();
+    assert_eq!(local.dh(), 4, "W13: es + ss on the candidate, ee + se");
+    let (to, resp) = d.one_transmit();
+    assert_eq!(to, peer.addr, "W8: anchored at the candidate's source");
+    assert_eq!(
+        resp_indices(&resp).1,
+        init_sender_index(&m2),
+        "W8: X's index"
+    );
+    assert_ne!(init_sender_index(&m1), init_sender_index(&m2));
+    assert_eq!(local.basis(&p), Some(Some(t2)), "W8: basis Some(t_X)");
+    assert_eq!(local.greatest(&p), Some(t2), "W8: X's record committed");
+    assert_eq!(local.ep.guard_outstanding(&p), 0, "W8: c's record reverted");
+    assert!(!local.present(c) && !local.present(x), "both entries end");
+    let _ = conn;
+
+    let d = peer.feed(later, local.addr, &resp);
+    assert_eq!(d.installs().len(), 1, "the peer installs the re-homed RESP");
+}
+
+/// W5c + W9 (DECIDED 7.1): one newer mac1-valid rubbish datagram from the
+/// chain's source key is removed and the approved chain is answered, as at
+/// abeb28d.
+///
+/// **Mutation caught:** "Stale, as ratified" on exhaustion (the option 7.1
+/// rejected), and a walk that leaves the malformed candidate parked.
+#[test]
+fn walk_rubbish_is_removed_and_the_chain_is_answered() {
+    let now = t0();
+    let (mut local, peer, c, m1, _m2) = a_proven_chain_and_its_retransmit(now);
+    let later = now + Duration::from_millis(50);
+    let rubbish_src = SocketAddr::new(peer.addr.ip(), peer.addr.port() ^ 0x0F00);
+    // A valid ephemeral and a corrupted encrypted static: `es` runs (1 DH)
+    // and hiss refuses the static's AEAD. (A `forged_init` filler point is
+    // refused before any DH — 0, not W13's 1; reported, not pinned here.)
+    let mut stranger = Ep::new(now, 0x6D, 0x56, v4(5, 5), WALL_LOSER);
+    let mut garbage = real_msg1(&mut stranger, now, &local);
+    garbage[crate::constants::INIT_HEADER_LEN + 70] ^= 0xFF;
+    let (preimage, tag) = garbage.split_at_mut(INIT_PACKET_LEN - MAC1_LEN);
+    tag.copy_from_slice(&local.mac1_key().tag(preimage));
+    let r = local.feed(later, rubbish_src, &garbage).one_intro().0;
+
+    local.reset_dh();
+    local.ep.accept(later, c).expect("fall-back");
+    let d = local.drain();
+    assert_eq!(local.dh(), 3, "W13: 1 (es, then hiss refuses) + 2");
+    let (to, resp) = d.one_transmit();
+    assert_eq!(to, peer.addr);
+    assert_eq!(resp_indices(&resp).1, init_sender_index(&m1), "W9: c's own");
+    assert!(!local.present(r), "W5c: the malformed candidate is removed");
+    // The fixture's peer has already retransmitted (its m2 was never fed
+    // here), so this answer is 7.1's named residual — Ok but dead — and the
+    // peer's installing it is not what this test pins.
+    let _ = peer;
+}
+
+/// W5d (PROVISIONAL Q4(b), Q9(b)): a NAT neighbour's initiation — another
+/// static, same source key — costs its `es` and is left exactly as found.
+///
+/// **Mutation caught:** a walk that removes, consumes or reads a candidate
+/// claiming another static (Q4(a)), or runs its `ss` (Q9(a): 2 DH).
+#[test]
+fn walk_a_neighbours_initiation_is_skipped_and_left_parked() {
+    let now = t0();
+    let (mut local, peer, c, m1, _m2) = a_proven_chain_and_its_retransmit(now);
+    let later = now + Duration::from_millis(50);
+    let mut neighbour = Ep::new(
+        now,
+        0x6C,
+        0x55,
+        SocketAddr::new(peer.addr.ip(), 7),
+        Timestamp::new(T_BASE_SECS, 1),
+    );
+    let nm = real_msg1(&mut neighbour, now, &local);
+    let n = local.feed(later, neighbour.addr, &nm).one_intro().0;
+    let before = park_order(&local, n);
+
+    local.reset_dh();
+    local.ep.accept(later, c).expect("fall-back");
+    let d = local.drain();
+    assert_eq!(local.dh(), 3, "W13: 1 (es, other static) + 2");
+    assert_eq!(resp_indices(&d.one_transmit().1).1, init_sender_index(&m1));
+    let entry = local.ep.intros.get(n).expect("W5d: left parked");
+    assert!(matches!(entry.state, super::staged::ChainState::Parked) && !entry.consumed);
+    assert!(!entry.is_read());
+    assert_eq!(entry.park_order(), before);
+    let claimed = local.ep.read_identity(later, n).expect("still readable");
+    assert_eq!(claimed.as_ref(), neighbour.canonical());
+}
+
+/// W5f: a replay of the chain's own msg1 from another port of its source
+/// key proves the peer but fails the guard: removed, and the chain answered.
+///
+/// **Mutation caught:** a walk that skips the guard (it would answer the
+/// replay, whose index is the chain's own, at the wrong source).
+#[test]
+fn walk_a_replayed_candidate_fails_the_guard_and_is_removed() {
+    let now = t0();
+    let (mut local, peer, c, m1, _m2) = a_proven_chain_and_its_retransmit(now);
+    let later = now + Duration::from_millis(50);
+    let replay_src = SocketAddr::new(peer.addr.ip(), peer.addr.port() ^ 0x0F00);
+    let r = local.feed(later, replay_src, &m1).one_intro().0;
+    let p = peer.canonical().to_vec();
+
+    local.reset_dh();
+    local.ep.accept(later, c).expect("fall-back");
+    let d = local.drain();
+    assert_eq!(local.dh(), 4, "W13: 2 (same static) + 2");
+    let (to, _) = d.one_transmit();
+    assert_eq!(to, peer.addr, "W9: c's source, not the replay's");
+    assert!(!local.present(r), "W5f: removed");
+    assert_eq!(local.greatest(&p), Some(peer.nth_timestamp(1)));
+    assert_eq!(local.ep.guard_outstanding(&p), 0);
+}
+
+/// W2 (DECIDED 7.3): a READ `Proven` newer handle makes the older one
+/// `Stale` at 0 DH, touches nothing of the newer, and reverts the older's
+/// record only.
+#[test]
+fn walk_a_read_proven_newer_handle_makes_the_older_stale_at_zero_dh() {
+    let now = t0();
+    let (mut local, peer, id0, id1) = two_handles_for_one_peer(now);
+    let p = peer.canonical().to_vec();
+    let at = now + past_retransmit();
+    local.reset_dh();
+    assert_eq!(local.ep.accept(at, id0).err(), Some(AcceptError::Stale));
+    assert!(local.drain().is_silent());
+    assert_eq!(local.dh(), 0);
+    assert!(!local.present(id0) && local.present(id1));
+    assert_eq!(local.greatest(&p), Some(peer.nth_timestamp(2)));
+    assert_eq!(
+        local.ep.guard_outstanding(&p),
+        1,
+        "G1/W12: only #0 reverted"
+    );
+    local.ep.accept(at, id1).expect("the newer handle accepts");
+}
+
+/// W2, PROVISIONAL Q13(a): a READ `Claimed` newer entry counts only after a
+/// read-only verification — genuine: `Stale` at 2 DH, the entry untouched.
+///
+/// **Mutation caught:** a W2 that ignores Claimed entries (answers the
+/// superseded chain), or one that consumes the verified entry's mid-state.
+#[test]
+fn walk_a_verified_read_claimed_newer_handle_makes_the_older_stale() {
+    let now = t0();
+    let (mut local, peer, c, _m1, m2) = a_proven_chain_and_its_retransmit(now);
+    let later = now + past_retransmit();
+    let y = local.feed(later, peer.addr, &m2).one_intro().0;
+    local.ep.read_identity(later, y).expect("readable");
+    let _ = local.drain();
+
+    local.reset_dh();
+    assert_eq!(local.ep.accept(later, c).err(), Some(AcceptError::Stale));
+    assert!(local.drain().is_silent());
+    assert_eq!(local.dh(), 2, "W13: a fresh es + ss");
+    let entry = local.ep.intros.get(y).expect("Y untouched");
+    assert!(matches!(entry.state, super::staged::ChainState::Claimed { .. }) && entry.is_read());
+    local.reset_dh();
+    local
+        .ep
+        .authenticate(later, y, ())
+        .expect("Y's own mid-state");
+    assert_eq!(local.dh(), 1, "Y's cached es was not spent by W2");
+    local.ep.accept(later, y).expect("the newer handle accepts");
+}
+
+/// W2, PROVISIONAL Q13(a): a READ entry that only CLAIMS the peer (a forged
+/// tail) fails verification, is not counted, and the chain is answered.
+///
+/// **Mutation caught:** counting a READ `Claimed` entry unverified — one
+/// datagram naming the peer's public static would deny the accept.
+#[test]
+fn walk_a_read_claim_that_fails_verification_cannot_deny_the_accept() {
+    let now = t0();
+    let (mut local, peer, c, m1, m2) = a_proven_chain_and_its_retransmit(now);
+    let later = now + past_retransmit();
+    let forger = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 99)), 5);
+    let y = local
+        .feed(later, forger, &forge_tail(&m2, &local))
+        .one_intro()
+        .0;
+    let claimed = local.ep.read_identity(later, y).expect("claims P");
+    assert_eq!(claimed.as_ref(), peer.canonical());
+    let _ = local.drain();
+
+    local.reset_dh();
+    local.ep.accept(later, c).expect("not denied");
+    let d = local.drain();
+    assert_eq!(local.dh(), 4, "W13: 2 (verification) + 2");
+    assert_eq!(resp_indices(&d.one_transmit().1).1, init_sender_index(&m1));
+    assert!(local.present(y), "W2 never removes a READ entry");
+}
+
+/// W3/W13, PROVISIONAL Q10(b): the walk examines at most four entries per
+/// call, so five READ forged claims of the peer cost 4 × 2 + 2 = 10 DH and
+/// the fifth is never verified.
+///
+/// **Mutation caught:** an unbounded W2, or a limit wired to the
+/// per-source cap (the five sit on five source keys).
+#[test]
+fn walk_the_per_call_ceiling_is_ten_dh() {
+    let now = t0();
+    let (mut local, peer, c, m1, m2) = a_proven_chain_and_its_retransmit(now);
+    let later = now + past_retransmit();
+    for a in 0..5u8 {
+        let src = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 1, a)), 5);
+        let y = local
+            .feed(later, src, &forge_tail(&m2, &local))
+            .one_intro()
+            .0;
+        local.ep.read_identity(later, y).expect("claims P");
+        let _ = local.drain();
+    }
+    local.reset_dh();
+    local.ep.accept(later, c).expect("not denied");
+    let d = local.drain();
+    assert_eq!(local.dh(), 10, "W13: the per-call ceiling");
+    assert_eq!(resp_indices(&d.one_transmit().1).1, init_sender_index(&m1));
+    let _ = peer;
+}
