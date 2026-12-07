@@ -32,9 +32,31 @@
 //! drops with the chain; a pre-existing entry reverts)"*, and the revert
 //! applies "whether the rejection is a dropped chain or an `accept()` that
 //! returns `AcceptError::Stale`". So `authenticate()` hands the chain a
-//! [`GuardUndo`], and every path that ends the chain without accepting runs
-//! it. This is the single most consequential line in the guard: the failure
-//! is silent, permanent, and blocks a real peer's next genuine initiation.
+//! [`ProvisionalRecord`], and every path that ends the chain without
+//! accepting reverts it. This is the single most consequential line in the
+//! guard: the failure is silent, permanent, and blocks a real peer's next
+//! genuine initiation.
+//!
+//! # Several chains for one static (**PROVISIONAL Q12(a)**)
+//!
+//! The revert used to restore the **absolute** previous value. With one
+//! chain in flight per static that is the same thing as removing the
+//! chain's own record; with two it is not — rejecting the older chain wrote
+//! back a value from before the newer chain's record, **erasing** a record
+//! still held by a live chain, and rejecting the newer one could restore
+//! the record of a chain already rejected. The guard now keeps, per static,
+//! the greatest **committed** record and the set of **outstanding**
+//! provisional ones, and answers
+//!
+//! > `greatest(key) = max(committed ∪ outstanding)`
+//!
+//! A provisional record is outstanding from [`record`](TimestampGuard::record)
+//! until its [`commit`](TimestampGuard::commit) or
+//! [`revert`](TimestampGuard::revert); a committed one leaves only by
+//! orphan aging or LRU eviction, as before. With one chain per static this
+//! is exactly the old behaviour. (The re-home walk's contract, Part 3, G1.
+//! The rejected alternative — "revert only if the current value is still
+//! mine" — restores a reverted chain's record in the two-chain case.)
 //!
 //! # Pinning
 //!
@@ -97,18 +119,41 @@ pub(crate) enum PinKind {
     KeyHolder,
 }
 
+/// One provisional record still outstanding on a [`GuardEntry`].
+/// **PROVISIONAL Q12(a).**
+#[derive(Debug, Clone)]
+pub(crate) struct Outstanding {
+    /// The [`ProvisionalRecord`] this belongs to.
+    id: u64,
+    /// The recorded candidate.
+    timestamp: Timestamp,
+    /// [`GuardEntry::last_admitted`] as it was just before this record.
+    prev_recency: Instant,
+    /// [`GuardEntry::recency_writer`] as it was just before this record.
+    prev_writer: Option<u64>,
+}
+
 /// One static's guard state.
 #[derive(Debug, Clone)]
 pub(crate) struct GuardEntry {
-    /// The greatest initiation timestamp recorded for this static.
+    /// The greatest **committed** initiation timestamp for this static: a
+    /// record `accept()` made permanent, or one of the tie-break's
+    /// permanent-on-the-spot writes.
     ///
-    /// `None` means **an entry that exists only to hold a pin**: its record
-    /// was reverted by mitigation (i) while something else still pinned it,
-    /// so the entry cannot be removed but must not keep the value. §17.1
-    /// says the record "drops with the chain", not merely that an unpinned
-    /// entry is deleted — so this case has to be representable, or a
-    /// second pin turns authenticate-then-drop back into an orphan mint.
-    pub(crate) greatest: Option<Timestamp>,
+    /// `None` together with an empty [`outstanding`](GuardEntry::outstanding)
+    /// means **an entry that exists only to hold a pin** (or an
+    /// exemption): its record was reverted by mitigation (i) while
+    /// something else still pinned it, so the entry cannot be removed but
+    /// must not keep the value. §17.1 says the record "drops with the
+    /// chain", not merely that an unpinned entry is deleted — so this case
+    /// has to be representable, or a second pin turns
+    /// authenticate-then-drop back into an orphan mint.
+    pub(crate) committed: Option<Timestamp>,
+    /// The provisional records still outstanding — one per chain that has
+    /// authenticated this static and been neither accepted nor ended.
+    /// **PROVISIONAL Q12(a).** At most one element in every flow but
+    /// several handles for one peer.
+    pub(crate) outstanding: Vec<Outstanding>,
     /// Live connections + in-flight pendings + staged mid-states.
     ///
     /// **All** pins, of either [`PinKind`]: this is the count §17.1's
@@ -141,6 +186,16 @@ pub(crate) struct GuardEntry {
     /// does. Mitigation (iii) is untouched — only
     /// [`orphaned_at`](GuardEntry::orphaned_at) moved.
     pub(crate) last_admitted: Instant,
+    /// The record whose [`record`](TimestampGuard::record) last wrote
+    /// [`last_admitted`](GuardEntry::last_admitted), so a revert can tell
+    /// whether the recency it would restore is still its own to restore.
+    ///
+    /// Contract G4: **a revert never moves `last_admitted` later**, and in
+    /// the single-chain case restores the pre-record recency exactly as
+    /// before. A revert of a record that is no longer the latest writer
+    /// leaves the recency where it is (PROVISIONAL Q22 — Appendix B's
+    /// "byte-identical" is not met in that multi-chain case).
+    pub(crate) recency_writer: Option<u64>,
     /// When this entry became an **orphan** — the instant its last
     /// **key-holder** pin was released ([`PinKind`], ruling 77). `None`
     /// while a key-holder pin is held.
@@ -169,6 +224,21 @@ pub(crate) struct GuardEntry {
 }
 
 impl GuardEntry {
+    /// The greatest record for this static: **contract G1**,
+    /// `max(committed ∪ outstanding)`. `None` for a pin-only entry.
+    fn greatest(&self) -> Option<Timestamp> {
+        let outstanding = self.outstanding.iter().map(|o| o.timestamp).max();
+        self.committed.max(outstanding)
+    }
+
+    /// Contract G3: an entry with no committed record, no outstanding
+    /// provisional record, no pin and no exemption protects nothing and is
+    /// removed — the generalisation of the two removal rules that used to
+    /// live separately in `revert` and `unpin`.
+    fn is_empty(&self) -> bool {
+        self.pins == 0 && self.greatest().is_none() && self.exempt_until.is_none()
+    }
+
     fn pinned(&self, now: Instant) -> bool {
         self.pins > 0 || self.exempt_until.is_some_and(|until| !until.is_due(now))
     }
@@ -226,28 +296,46 @@ pub(crate) struct ChainPin {
     pub(crate) kind: PinKind,
 }
 
-/// What `authenticate()` must be able to undo. §17.1 mitigation (i).
+/// A provisional §17.1 record, outstanding until it is
+/// [committed](TimestampGuard::commit) or
+/// [reverted](TimestampGuard::revert). §17.1 mitigation (i);
+/// **PROVISIONAL Q12(a)** for its shape.
 ///
-/// `previous` is `None` when no entry existed before the write, in which
-/// case the revert removes the entry outright.
-#[derive(Debug, Clone)]
-pub(crate) struct GuardUndo {
+/// Not `Clone`, and `#[must_use]`: under contract G1 a handle dropped
+/// without either call would leave its record outstanding — counted in
+/// [`greatest`](TimestampGuard::greatest) — for the entry's whole life.
+/// Every site that ends a chain says which of the two it means. (The lint
+/// does not reach a handle dropped *inside* a removed `IntroEntry`, which
+/// is why every chain-removal site also debug-asserts that its entry holds
+/// none.)
+#[derive(Debug)]
+#[must_use = "a provisional guard record must be committed or reverted"]
+pub(crate) struct ProvisionalRecord {
     key: Vec<u8>,
-    /// Outer `None` = no entry existed before the record. Inner `None` =
-    /// an entry existed holding no record (a pin-only entry).
-    previous: Option<(Option<Timestamp>, Instant)>,
+    /// Unique for the guard's life, so a handle whose entry was aged or
+    /// evicted and later re-created can never match the new entry.
+    id: u64,
 }
 
 /// §17.1's guard.
 #[derive(Debug, Default)]
 pub(crate) struct TimestampGuard {
     entries: HashMap<Vec<u8>, GuardEntry>,
+    /// The next [`ProvisionalRecord::id`].
+    next_record: u64,
 }
 
 impl TimestampGuard {
-    /// The recorded greatest timestamp for a static, if any.
+    /// The recorded greatest timestamp for a static, if any — committed or
+    /// still provisional (contract G1).
     pub(crate) fn greatest(&self, key: &[u8]) -> Option<Timestamp> {
-        self.entries.get(key).and_then(|e| e.greatest)
+        self.entries.get(key).and_then(GuardEntry::greatest)
+    }
+
+    /// How many provisional records are outstanding for a static. `0` for
+    /// an absent entry. Test-only reading (contract G7).
+    pub(crate) fn outstanding(&self, key: &[u8]) -> usize {
+        self.entries.get(key).map_or(0, |e| e.outstanding.len())
     }
 
     /// The live pin count for a static: connections + pendings +
@@ -260,31 +348,58 @@ impl TimestampGuard {
     /// true where nothing is recorded.
     pub(crate) fn admits(&self, key: &[u8], candidate: Timestamp) -> bool {
         match self.entries.get(key) {
-            Some(entry) => entry.greatest.is_none_or(|g| candidate > g),
+            Some(entry) => entry.greatest().is_none_or(|g| candidate > g),
             None => true,
         }
     }
 
     /// Record a candidate that [`admits`](Self::admits) accepted, returning
-    /// the undo the chain must carry until `accept()` makes it permanent.
+    /// the provisional handle the caller must later
+    /// [`commit`](Self::commit) or [`revert`](Self::revert).
     ///
     /// Refreshes LRU recency, because this is a *successful* record.
-    pub(crate) fn record(&mut self, key: &[u8], candidate: Timestamp, now: Instant) -> GuardUndo {
-        let previous = self.entries.get(key).map(|e| (e.greatest, e.last_admitted));
+    ///
+    /// A candidate below the current greatest (the tie-break's re-record of
+    /// a timestamp a chain already holds provisionally) cannot lower it:
+    /// [`greatest`](Self::greatest) is a maximum (contract G1).
+    pub(crate) fn record(
+        &mut self,
+        key: &[u8],
+        candidate: Timestamp,
+        now: Instant,
+    ) -> ProvisionalRecord {
+        let id = self.next_record;
+        self.next_record += 1;
         match self.entries.get_mut(key) {
             Some(entry) => {
-                entry.greatest = Some(candidate);
+                entry.outstanding.push(Outstanding {
+                    id,
+                    timestamp: candidate,
+                    prev_recency: entry.last_admitted,
+                    prev_writer: entry.recency_writer,
+                });
                 entry.last_admitted = now;
+                entry.recency_writer = Some(id);
             }
             None => {
                 self.entries.insert(
                     key.to_vec(),
                     GuardEntry {
-                        greatest: Some(candidate),
+                        committed: None,
+                        outstanding: vec![Outstanding {
+                            id,
+                            timestamp: candidate,
+                            // Nothing preceded it: a revert that finds the
+                            // entry still pinned leaves the recency at this
+                            // record's own instant, as the absolute undo did.
+                            prev_recency: now,
+                            prev_writer: None,
+                        }],
                         pins: 0,
                         keyholder_pins: 0,
                         exempt_until: None,
                         last_admitted: now,
+                        recency_writer: Some(id),
                         // Born unpinned, so it is an orphan from this
                         // instant (ruling 73).
                         orphaned_at: Some(now),
@@ -293,47 +408,57 @@ impl TimestampGuard {
             }
         }
         self.evict_if_over_cap(now);
-        GuardUndo {
+        ProvisionalRecord {
             key: key.to_vec(),
-            previous,
+            id,
         }
+    }
+
+    /// Make a provisional record permanent: `accept()`'s install, §6.7's
+    /// winner-side record, or a tie-break write that is permanent on the
+    /// spot.
+    ///
+    /// A handle whose entry has since been aged or evicted is a no-op — the
+    /// same outcome as the old "drop the undo", which made nothing
+    /// permanent that the entry no longer held.
+    pub(crate) fn commit(&mut self, record: ProvisionalRecord) {
+        let Some(entry) = self.entries.get_mut(&record.key) else {
+            return;
+        };
+        let Some(at) = entry.outstanding.iter().position(|o| o.id == record.id) else {
+            return;
+        };
+        let o = entry.outstanding.swap_remove(at);
+        entry.committed = entry.committed.max(Some(o.timestamp));
     }
 
     /// Undo a provisional record. §17.1 mitigation (i).
     ///
-    /// A pre-existing entry is restored — **greatest and recency both**,
-    /// since the recency refresh was part of the record being undone. An
-    /// entry the record created is removed, unless something has pinned it
-    /// meanwhile, in which case only the value is rolled back to nothing
-    /// recordable and the entry is left for its pin to release.
-    pub(crate) fn revert(&mut self, undo: GuardUndo) {
-        match undo.previous {
-            Some((greatest, last_admitted)) => {
-                if let Some(entry) = self.entries.get_mut(&undo.key) {
-                    entry.greatest = greatest;
-                    entry.last_admitted = last_admitted;
-                }
-            }
-            None => {
-                let still_pinned = self
-                    .entries
-                    .get(&undo.key)
-                    .is_some_and(|entry| entry.pins > 0);
-                if still_pinned {
-                    // The entry cannot be removed — something else pins it —
-                    // but §17.1's "its record drops with the chain" is about
-                    // the RECORD, so the value goes even though the entry
-                    // stays. Without this, a second pin (another chain for
-                    // the same static, or a concurrent dial) makes the
-                    // authenticate-then-drop flood mint orphans after all,
-                    // which is the exact attack mitigation (i) forbids.
-                    if let Some(entry) = self.entries.get_mut(&undo.key) {
-                        entry.greatest = None;
-                    }
-                } else {
-                    self.entries.remove(&undo.key);
-                }
-            }
+    /// **Only this record goes** (contract G1): every committed record and
+    /// every other outstanding one stays, so rejecting one of several
+    /// handles for a peer cannot erase another's record nor resurrect a
+    /// reverted one. Recency is restored when this record is still the last
+    /// to have written it, which is the single-chain case exactly (contract
+    /// G4). The entry is removed when nothing is left in it (contract G3);
+    /// otherwise — something else still pins it — it stays, with this
+    /// record's value gone. Without that, a second pin (another chain for
+    /// the same static, or a concurrent dial) makes the
+    /// authenticate-then-drop flood mint orphans after all, which is the
+    /// exact attack mitigation (i) forbids.
+    pub(crate) fn revert(&mut self, record: ProvisionalRecord) {
+        let Some(entry) = self.entries.get_mut(&record.key) else {
+            return;
+        };
+        let Some(at) = entry.outstanding.iter().position(|o| o.id == record.id) else {
+            return;
+        };
+        let o = entry.outstanding.swap_remove(at);
+        if entry.recency_writer == Some(o.id) {
+            entry.last_admitted = o.prev_recency;
+            entry.recency_writer = o.prev_writer;
+        }
+        if entry.is_empty() {
+            self.entries.remove(&record.key);
         }
     }
 
@@ -409,7 +534,9 @@ impl TimestampGuard {
         // A pin-only entry (record already reverted) has nothing left to
         // protect once its last pin goes, and leaving it would be an orphan
         // with no record — pure bookkeeping the LRU would then have to age.
-        if entry.pins == 0 && entry.greatest.is_none() && entry.exempt_until.is_none() {
+        // Contract G3: "no record" means no committed record and no
+        // outstanding provisional one.
+        if entry.is_empty() {
             self.entries.remove(key);
             return;
         }
@@ -524,5 +651,164 @@ impl TimestampGuard {
                 None => break,
             }
         }
+    }
+}
+
+/// The implementer's own unit tests for the guard-undo fix (contract Part 3,
+/// **PROVISIONAL Q12(a)**). The story- and core-level tests of the fix
+/// (C-G1, C-G1(b), C-G2) are the blind test author's; these pin the
+/// primitive's invariant G1, its removal rule G3 and its recency rule G4
+/// directly, where the endpoint cannot reach (recency is private).
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{PinKind, TimestampGuard};
+    use crate::core::Timestamp;
+
+    const P: &[u8] = b"peer-static";
+
+    fn ts(n: u32) -> Timestamp {
+        Timestamp::new(1_700_000_000, n)
+    }
+
+    fn recency(guard: &TimestampGuard) -> Instant {
+        guard.entries[P].last_admitted
+    }
+
+    /// G1, two outstanding records, older reverted first. The absolute undo
+    /// wrote back `None` here (the older record's "no entry before"), erasing
+    /// the newer chain's record while that chain still pinned the entry.
+    #[test]
+    fn reverting_the_older_of_two_outstanding_records_keeps_the_newer() {
+        let now = Instant::now();
+        let mut g = TimestampGuard::default();
+        let r1 = g.record(P, ts(1), now);
+        assert!(g.pin(P, PinKind::KeyHolder));
+        let r2 = g.record(P, ts(2), now);
+        assert!(g.pin(P, PinKind::KeyHolder));
+        assert_eq!(g.outstanding(P), 2);
+
+        g.unpin(P, PinKind::KeyHolder, now);
+        g.revert(r1);
+        assert_eq!(g.greatest(P), Some(ts(2)), "the newer record survives");
+        assert_eq!(g.outstanding(P), 1);
+
+        g.unpin(P, PinKind::KeyHolder, now);
+        g.revert(r2);
+        assert_eq!(g.greatest(P), None);
+        assert!(g.entries.is_empty(), "G3: nothing left, entry removed");
+    }
+
+    /// G1 with a committed record beneath (the live-connection case): no
+    /// order of reverts may leave a reverted chain's value behind, nor lose
+    /// the committed one.
+    #[test]
+    fn reverts_in_either_order_fall_back_to_the_committed_record() {
+        for newer_first in [false, true] {
+            let now = Instant::now();
+            let mut g = TimestampGuard::default();
+            let r0 = g.record(P, ts(0), now);
+            g.commit(r0);
+            assert!(g.pin(P, PinKind::KeyHolder), "the live connection's pin");
+            let r1 = g.record(P, ts(1), now);
+            let r2 = g.record(P, ts(2), now);
+            assert_eq!(g.greatest(P), Some(ts(2)));
+            let (first, second) = if newer_first { (r2, r1) } else { (r1, r2) };
+            g.revert(first);
+            assert_eq!(
+                g.greatest(P),
+                Some(if newer_first { ts(1) } else { ts(2) }),
+                "only the reverted record goes (newer_first = {newer_first})"
+            );
+            g.revert(second);
+            assert_eq!(
+                g.greatest(P),
+                Some(ts(0)),
+                "no orphan of a reverted chain (newer_first = {newer_first})"
+            );
+            assert_eq!(g.outstanding(P), 0);
+        }
+    }
+
+    /// A commit makes its record permanent against every later revert of a
+    /// sibling, and a revert cannot pull `greatest` below a commit.
+    #[test]
+    fn a_committed_record_survives_a_siblings_revert() {
+        let now = Instant::now();
+        let mut g = TimestampGuard::default();
+        let r1 = g.record(P, ts(1), now);
+        let r2 = g.record(P, ts(2), now);
+        g.commit(r2);
+        g.revert(r1);
+        assert_eq!(g.greatest(P), Some(ts(2)));
+        assert_eq!(g.outstanding(P), 0);
+        assert!(!g.entries.is_empty(), "a committed record keeps its entry");
+    }
+
+    /// The tie-break's re-record of a timestamp below the current greatest
+    /// cannot lower it (the absolute-write shape set `greatest` to it).
+    #[test]
+    fn a_lower_record_does_not_lower_greatest() {
+        let now = Instant::now();
+        let mut g = TimestampGuard::default();
+        let _r2 = g.record(P, ts(2), now);
+        let r1 = g.record(P, ts(1), now);
+        g.commit(r1);
+        assert_eq!(g.greatest(P), Some(ts(2)));
+        assert!(!g.admits(P, ts(2)), "the outstanding t2 still guards");
+        // `_r2` deliberately left outstanding: this test ends with it.
+    }
+
+    /// G4: in the single-chain case a revert restores the pre-record
+    /// recency exactly; in the multi-chain case it never moves it later.
+    #[test]
+    fn a_revert_restores_recency_exactly_alone_and_never_later_otherwise() {
+        let p0 = Instant::now();
+        let n1 = p0 + Duration::from_secs(1);
+        let n2 = p0 + Duration::from_secs(2);
+        let mut g = TimestampGuard::default();
+        let r0 = g.record(P, ts(0), p0);
+        g.commit(r0);
+        assert!(g.pin(P, PinKind::KeyHolder));
+
+        let r1 = g.record(P, ts(1), n1);
+        assert_eq!(recency(&g), n1);
+        g.revert(r1);
+        assert_eq!(recency(&g), p0, "single chain: exact restore");
+
+        // Last-in, first-out: exact all the way down.
+        let r1 = g.record(P, ts(1), n1);
+        let r2 = g.record(P, ts(2), n2);
+        g.revert(r2);
+        assert_eq!(recency(&g), n1);
+        g.revert(r1);
+        assert_eq!(recency(&g), p0);
+
+        // Older first: the older record no longer owns the recency, so it
+        // leaves it; the newer then restores to the older's instant, which
+        // is not later than it was (PROVISIONAL Q22).
+        let r1 = g.record(P, ts(1), n1);
+        let r2 = g.record(P, ts(2), n2);
+        g.revert(r1);
+        assert_eq!(recency(&g), n2);
+        g.revert(r2);
+        assert_eq!(recency(&g), n1);
+        assert!(recency(&g) <= n2);
+    }
+
+    /// A handle whose entry was evicted and re-created never touches the new
+    /// entry: ids are unique for the guard's life.
+    #[test]
+    fn a_stale_handle_does_not_touch_a_recreated_entry() {
+        let now = Instant::now();
+        let mut g = TimestampGuard::default();
+        let stale = g.record(P, ts(5), now);
+        g.entries.clear();
+        let fresh = g.record(P, ts(1), now);
+        g.revert(stale);
+        assert_eq!(g.greatest(P), Some(ts(1)));
+        g.commit(fresh);
+        assert_eq!(g.greatest(P), Some(ts(1)));
     }
 }

@@ -365,7 +365,7 @@ impl<I: Identity> Endpoint<I> {
             src,
             sender_index,
             state,
-            guard_undo,
+            guard_record,
             guard_pin,
             ..
         } = entry;
@@ -380,7 +380,7 @@ impl<I: Identity> Endpoint<I> {
         // the only writer, and a chain that reached it is `Proven`, which
         // the caller's `was_parked` test excluded.
         debug_assert!(
-            guard_undo.is_none(),
+            guard_record.is_none(),
             "§17.1: a chain intercepted at stage 1 has no provisional record"
         );
 
@@ -389,7 +389,7 @@ impl<I: Identity> Endpoint<I> {
         // that address is by construction *not* the one we dialled, since
         // a source that matched would have been caught by the hint check.
         self.internal_tiebreak(now, src, sender_index, dial, claimed, *mid);
-        self.release_chain_guard_state(now, guard_undo, guard_pin);
+        self.release_chain_guard_state(now, guard_record, guard_pin);
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -533,7 +533,8 @@ impl<I: Identity> Endpoint<I> {
 
         // The record is a **full admission** (§17.1's third write site) and
         // is permanent from this instant: there is no chain to hand a
-        // `GuardUndo` to and no `accept()` to make it permanent later.
+        // provisional record to and no `accept()` to make it permanent
+        // later — `record_tiebreak_timestamp` commits it on the spot.
         self.record_tiebreak_timestamp(now, conn, &peer_static, timestamp);
 
         // §6.7: "we cancel our pending now — post-`ss`, on the
@@ -640,8 +641,11 @@ impl<I: Identity> Endpoint<I> {
     /// side, which authenticates the loser's initiation post-`ss`, drops
     /// it, and records its timestamp anyway" — and §6.4's ordering clause
     /// names it as the single deliberate exception to mitigation (i)'s
-    /// revert-on-`Stale`. So the [`GuardUndo`] is dropped rather than
-    /// carried: there is nothing left to undo it with.
+    /// revert-on-`Stale`. So the [`ProvisionalRecord`] is **committed on
+    /// the spot** rather than carried: there is nothing left to undo it
+    /// with. Explicitly (contract G2): under the guard's
+    /// committed-plus-outstanding shape a dropped handle would leave the
+    /// record outstanding forever.
     ///
     /// # Two things it must also do, neither of which is a write
     ///
@@ -667,7 +671,7 @@ impl<I: Identity> Endpoint<I> {
     /// `TS_GUARD_ORPHAN_TTL` the record §6.7's single-use bound rests on.
     /// `authenticate()` runs the same fix-up for the same reason.
     ///
-    /// [`GuardUndo`]: super::guard::GuardUndo
+    /// [`ProvisionalRecord`]: super::guard::ProvisionalRecord
     pub(super) fn record_tiebreak_timestamp(
         &mut self,
         now: Instant,
@@ -675,8 +679,9 @@ impl<I: Identity> Endpoint<I> {
         peer_static: &[u8],
         timestamp: Timestamp,
     ) {
-        // Permanent: the undo is deliberately not carried.
-        let _ = self.guard.record(peer_static, timestamp, now);
+        // Permanent: committed on the spot (contract G2).
+        let record = self.guard.record(peer_static, timestamp, now);
+        self.guard.commit(record);
         self.statics.arm_guard_exemption(peer_static);
         if let Some(pending) = self.pendings.get_mut(&conn)
             && !pending.guard_pinned

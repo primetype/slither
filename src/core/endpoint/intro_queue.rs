@@ -54,7 +54,7 @@ use crate::constants;
 use crate::core::Deadline;
 use crate::identity::Identity;
 
-use super::guard::{ChainPin, GuardUndo};
+use super::guard::{ChainPin, ProvisionalRecord};
 use super::staged::{ChainState, IntroId};
 
 /// §6.3's per-source cap key: the source **IP**, or its /64 for IPv6.
@@ -106,7 +106,11 @@ pub(crate) struct IntroEntry<I: Identity> {
     /// and **never** evicted by either cap.
     pub(crate) consumed: bool,
     /// §17.1's provisional guard write, if `authenticate()` has run.
-    pub(crate) guard_undo: Option<GuardUndo>,
+    ///
+    /// Must be committed or reverted — **never dropped with the entry**
+    /// (contract G2): every chain-removal site takes it out first and
+    /// debug-asserts [`guard_settled`](Self::guard_settled).
+    pub(crate) guard_record: Option<ProvisionalRecord>,
     /// The static this chain currently pins in the guard, if any, and what
     /// that pin proves (ruling 77). The kind is carried here rather than
     /// re-derived from [`state`](IntroEntry::state) at release, which a
@@ -119,6 +123,15 @@ pub(crate) struct IntroEntry<I: Identity> {
 }
 
 impl<I: Identity> IntroEntry<I> {
+    /// Whether this entry's provisional guard record, if it ever had one,
+    /// has been committed or reverted. Every chain-removal site
+    /// debug-asserts it before the entry is dropped (contract G2): the
+    /// `#[must_use]` on [`ProvisionalRecord`] does not reach a handle
+    /// dropped inside a removed entry.
+    pub(crate) fn guard_settled(&self) -> bool {
+        self.guard_record.is_none()
+    }
+
     /// Ruling 69's age key — **last refresh, never original park time**.
     ///
     /// The one place age is defined. Expiry, the global evict-oldest and
@@ -370,7 +383,7 @@ impl<I: Identity> IntroQueue<I> {
                 msg1: msg1.to_vec(),
                 state: ChainState::Parked,
                 consumed: false,
-                guard_undo: None,
+                guard_record: None,
                 guard_pin: None,
                 refreshed_at: now,
             },

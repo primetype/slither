@@ -387,7 +387,7 @@ impl<I: Identity> Endpoint<I> {
                 debug_assert!(
                     discarded
                         .as_ref()
-                        .is_none_or(|e| e.guard_pin.is_none() && e.guard_undo.is_none()),
+                        .is_none_or(|e| e.guard_pin.is_none() && e.guard_settled()),
                     "a parked chain holds no guard state"
                 );
                 Err(IntroError::Malformed)
@@ -413,10 +413,12 @@ impl<I: Identity> Endpoint<I> {
     ///
     /// # The write is provisional
     ///
-    /// A successful record hands the chain a `GuardUndo` and is undone by
+    /// A successful record hands the chain a
+    /// [`ProvisionalRecord`](super::guard::ProvisionalRecord), reverted by
     /// every path that ends the chain without accepting it — §17.1
     /// mitigation (i), which is explicit that this covers a dropped chain
-    /// and an `accept()` returning `Stale` alike.
+    /// and an `accept()` returning `Stale` alike — and committed by the
+    /// install and by §6.7's winner-side record.
     pub(crate) fn authenticate(
         &mut self,
         now: Instant,
@@ -547,7 +549,7 @@ impl<I: Identity> Endpoint<I> {
             self.discard_chain(now, id);
             return Err(AuthError::Replay);
         }
-        let undo = self.guard.record(&key, timestamp, now);
+        let record = self.guard.record(&key, timestamp, now);
 
         // The record may have created the entry the pin could not, so take
         // the mid-state's pin now if `read_identity` found nothing to pin.
@@ -569,7 +571,7 @@ impl<I: Identity> Endpoint<I> {
 
         if self.intros.get(id).is_none() {
             debug_assert!(false, "the chain cannot vanish mid-verb");
-            self.guard.revert(undo);
+            self.guard.revert(record);
             return Err(AuthError::Expired);
         }
         let entry = self
@@ -581,7 +583,7 @@ impl<I: Identity> Endpoint<I> {
             peer: claimed.clone(),
             timestamp,
         };
-        entry.guard_undo = Some(undo);
+        entry.guard_record = Some(record);
         match &mut entry.guard_pin {
             // Promoted above: the chain is `Proven`, so its pin is a
             // key-holder's and must be released as one (ruling 77).
@@ -798,11 +800,19 @@ impl<I: Identity> Endpoint<I> {
         );
 
         // The provisional write becomes permanent and the mid-state's pin
-        // becomes the connection's: drop both handles WITHOUT reverting or
-        // unpinning. `Retired` releases the pin at teardown (§16.4).
+        // becomes the connection's: COMMIT the record, and drop the pin
+        // handle WITHOUT unpinning. `Retired` releases the pin at teardown
+        // (§16.4). The commit is explicit (contract G2): under G1 a record
+        // merely dropped would stay outstanding, never committed.
         if let Some(mut entry) = self.intros.remove(id) {
-            entry.guard_undo = None;
+            if let Some(record) = entry.guard_record.take() {
+                self.guard.commit(record);
+            }
             entry.guard_pin = None;
+            debug_assert!(
+                entry.guard_settled(),
+                "contract G2: a removed chain's provisional record is committed or reverted"
+            );
         }
 
         self.emit(EndpointOutput::Transmit(Transmit { to: anchor, data }));
@@ -842,7 +852,7 @@ impl<I: Identity> Endpoint<I> {
     /// Remove a chain and undo everything it provisionally held.
     fn discard_chain(&mut self, now: Instant, id: IntroId) {
         if let Some(entry) = self.intros.remove(id) {
-            self.release_chain_guard_state(now, entry.guard_undo, entry.guard_pin);
+            self.release_removed_chain(now, entry);
         }
     }
 
@@ -901,9 +911,10 @@ impl<I: Identity> Endpoint<I> {
     /// so "a later replay of that same initiation" cannot enjoy "the
     /// vacuous guard pass it would otherwise enjoy against an endpoint
     /// that has admitted nothing from this peer". `authenticate()` already
-    /// wrote the candidate's timestamp; **keeping** it — dropping the
-    /// `GuardUndo` unused — *is* the winner-side record. Writing it again
-    /// would be the same value at the same instant.
+    /// wrote the candidate's timestamp; **keeping** it — committing the
+    /// chain's provisional record rather than reverting it — *is* the
+    /// winner-side record. Writing it again would be the same value at the
+    /// same instant.
     ///
     /// The chain's **pin** still goes: §17.1 pins an entry while "a staged
     /// mid-state exists for its static", and this call is where that
@@ -929,20 +940,30 @@ impl<I: Identity> Endpoint<I> {
         // written at this same key — so this is idempotent against that
         // write, and what it adds is §17.1's `HANDSHAKE_GIVEUP` extension
         // and the pin `mint_pending` could not take.
-        debug_assert_eq!(
-            self.guard.greatest(peer_key),
-            Some(timestamp),
+        //
+        // `>=`, not `==`: with several chains authenticated for one static
+        // (PROVISIONAL Q12(a), contract G1) another chain's newer record may
+        // stand above this one, and `greatest` is their maximum.
+        debug_assert!(
+            self.guard.greatest(peer_key) >= Some(timestamp),
             "§17.1: `authenticate()` recorded this candidate before `accept()` ran"
         );
         self.record_tiebreak_timestamp(now, dial, peer_key, timestamp);
 
-        if let Some(entry) = self.intros.remove(id) {
-            if let Some(pin) = entry.guard_pin {
+        if let Some(mut entry) = self.intros.remove(id) {
+            if let Some(pin) = entry.guard_pin.take() {
                 self.guard.unpin(&pin.key, pin.kind, now);
             }
-            // **Not** reverted. §6.4: "No other `Stale` leaves a record
-            // behind" — this is the other one.
-            drop(entry.guard_undo);
+            // **Not** reverted: committed. §6.4: "No other `Stale` leaves a
+            // record behind" — this is the other one. Explicit, because
+            // under contract G1 a dropped record stays outstanding.
+            if let Some(record) = entry.guard_record.take() {
+                self.guard.commit(record);
+            }
+            debug_assert!(
+                entry.guard_settled(),
+                "contract G2: a removed chain's provisional record is committed or reverted"
+            );
         }
     }
 }

@@ -255,6 +255,18 @@ impl<I: Identity> Endpoint<I> {
         self.guard.pins(peer_static)
     }
 
+    /// The number of §17.1 provisional records outstanding for a peer
+    /// static — one per chain that authenticated it and has been neither
+    /// accepted nor ended. `0` for an absent entry.
+    ///
+    /// **Contract G7 (PROVISIONAL Q12(a)).** Test-only reading, no
+    /// behaviour. Like [`guard_pins`](Self::guard_pins) it exists because
+    /// the quantity is otherwise unobservable: a record left outstanding
+    /// below another, greater one changes no [`greatest`](Self::greatest).
+    pub(crate) fn guard_outstanding(&self, peer_static: &[u8]) -> usize {
+        self.guard.outstanding(peer_static)
+    }
+
     /// §17.4's `replacement_basis` for a peer static.
     ///
     /// `None` — this endpoint holds no connection for that static.
@@ -879,7 +891,7 @@ impl<I: Identity> Endpoint<I> {
         // or a real peer is left blocked by a record they never got to use.
         // Before (3), because it releases guard pins that (3) then ages.
         for expired in self.intros.expire(now) {
-            self.release_chain_guard_state(now, expired.guard_undo, expired.guard_pin);
+            self.release_removed_chain(now, expired);
         }
 
         // (3) §17.1 mitigation (ii).
@@ -1012,10 +1024,15 @@ impl<I: Identity> Endpoint<I> {
     /// created, and leave precisely the orphan mitigation (i) exists to
     /// prevent — silently, and only for the authenticate-then-reject path
     /// that is the whole point of the mitigation.
+    ///
+    /// **[Contract G3]** Under the guard's committed-plus-outstanding
+    /// shape (PROVISIONAL Q12(a)) this order stops being load-bearing —
+    /// `revert` itself removes an entry left with nothing in it — and is
+    /// kept anyway.
     fn release_chain_guard_state(
         &mut self,
         now: Instant,
-        undo: Option<guard::GuardUndo>,
+        record: Option<guard::ProvisionalRecord>,
         pin: Option<guard::ChainPin>,
     ) {
         if let Some(pin) = pin {
@@ -1025,9 +1042,23 @@ impl<I: Identity> Endpoint<I> {
             // no timer.
             self.guard.unpin(&pin.key, pin.kind, now);
         }
-        if let Some(undo) = undo {
-            self.guard.revert(undo);
+        if let Some(record) = record {
+            self.guard.revert(record);
         }
+    }
+
+    /// [`release_chain_guard_state`](Self::release_chain_guard_state) for
+    /// a chain already removed from the queue, taking both handles out of
+    /// it so the entry is dropped holding no provisional record (contract
+    /// G2's debug assertion at every chain-removal site).
+    fn release_removed_chain(&mut self, now: Instant, mut entry: IntroEntry<I>) {
+        let record = entry.guard_record.take();
+        let pin = entry.guard_pin.take();
+        self.release_chain_guard_state(now, record, pin);
+        debug_assert!(
+            entry.guard_settled(),
+            "contract G2: a removed chain's provisional record is committed or reverted"
+        );
     }
 
     /// **[RATIFIED 2026/08/18 — ruling 261]** Dispose of an entry §6.3's
@@ -1079,6 +1110,6 @@ impl<I: Identity> Endpoint<I> {
         // neither a provisional guard write nor a pin — but release both
         // anyway rather than assert, because a leak here is a permanent,
         // silent denial for a real peer.
-        self.release_chain_guard_state(now, evicted.guard_undo, evicted.guard_pin);
+        self.release_removed_chain(now, evicted);
     }
 }

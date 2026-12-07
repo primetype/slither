@@ -1470,7 +1470,7 @@ fn losing_the_internal_tie_break_pins_the_record_against_orphan_aging() {
 ///
 /// Appendix B's parenthetical says "≈ 1024 authenticate-then-drop statics".
 /// **That flood creates no entries at all** — §17.1 mitigation (i) hands
-/// every unaccepted chain a `GuardUndo` and `TimestampGuard::revert` removes
+/// every unaccepted chain a `ProvisionalRecord` and `TimestampGuard::revert` removes
 /// an entry the record created, which `revert`'s own comment names as the
 /// point ("makes the authenticate-then-drop flood mint orphans after all,
 /// which is the exact attack mitigation (i) forbids"). Measured, not assumed:
@@ -1578,11 +1578,12 @@ fn the_post_mortem_pin_survives_orphan_aging_and_a_full_lru_flush() {
     let ts = peer.nth_timestamp(1);
     let fill_from = aged + Duration::from_millis(1);
     for i in 0..TS_GUARD_ORPHAN_CAP {
-        local.ep.guard.record(
+        let record = local.ep.guard.record(
             &filler_static(i),
             ts,
             fill_from + Duration::from_millis(i as u64),
         );
+        local.ep.guard.commit(record);
     }
 
     // The cap's low side: exactly TS_GUARD_ORPHAN_CAP unpinned entries is not
@@ -1593,11 +1594,12 @@ fn the_post_mortem_pin_survives_orphan_aging_and_a_full_lru_flush() {
     );
 
     // One more: the tier is over cap and the flush must run.
-    local.ep.guard.record(
+    let record = local.ep.guard.record(
         &filler_static(TS_GUARD_ORPHAN_CAP),
         ts,
         fill_from + Duration::from_millis(TS_GUARD_ORPHAN_CAP as u64),
     );
+    local.ep.guard.commit(record);
     assert!(
         local.ep.guard.greatest(&filler_static(0)).is_none(),
         "the flush did not happen — nothing below is a test of surviving it"
@@ -2677,4 +2679,86 @@ fn the_accept_path_arming_is_traced_under_roam_without_the_challenge() {
             "the field `{name}` looks like the challenge itself ({value}).              §7.3's budget is lifted by echoing that value: a log that              carries it hands the validation to anyone who can read the log"
         );
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// The guard-undo fix — implementer's own unit tests (re-home walk contract,
+// Part 3, PROVISIONAL Q12(a)). The blind author's C-G1/C-G1(b)/C-G2 live in
+// `src/core/rehome_tests.rs`; these drive the same defect through the
+// endpoint so this file's suite goes red on the absolute undo by itself.
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Two handles for one peer: `#0` read, then the peer's retransmit parks
+/// as `#1` (the consumed `#0` can no longer be refreshed, §6.3), and both
+/// are authenticated. Returns `(local, peer, id0, id1)` with `#0` holding
+/// the peer's first timestamp and `#1` its second.
+fn two_handles_for_one_peer(now: Instant) -> (Ep, Ep, IntroId, IntroId) {
+    let mut local = Ep::new(now, SEED_X, 0x44, v4(4, 4), WALL_WINNER);
+    let mut peer = third_party(now);
+    let m1 = real_msg1(&mut peer, now, &local);
+    let id0 = local.feed(now, peer.addr, &m1).one_intro().0;
+    local.ep.read_identity(now, id0).expect("readable");
+    let _ = local.drain();
+    let later = now + past_retransmit();
+    let m2 = next_retransmit_init(&mut peer, later);
+    let id1 = local.feed(later, peer.addr, &m2).one_intro().0;
+    assert_ne!(id0, id1, "a consumed entry is never refreshed (§6.3)");
+    for id in [id0, id1] {
+        local
+            .ep
+            .authenticate(later, id, &())
+            .expect("authenticates");
+        let _ = local.drain();
+    }
+    (local, peer, id0, id1)
+}
+
+/// PROVISIONAL Q12(a), contract G0/G1 through the endpoint, empty guard.
+///
+/// **Mutation caught:** the absolute undo. Rejecting the older handle wrote
+/// back "no record" under the newer handle's pin, erasing `t2` — after
+/// which a replay of the newer initiation passes the guard vacuously.
+#[test]
+fn rejecting_the_older_of_two_handles_keeps_the_newer_handles_record() {
+    let now = t0();
+    let (mut local, peer, id0, id1) = two_handles_for_one_peer(now);
+    let (t1, t2) = (peer.nth_timestamp(1), peer.nth_timestamp(2));
+    let p = peer.canonical().to_vec();
+    assert_eq!(local.greatest(&p), Some(t2));
+    assert_eq!(local.ep.guard_outstanding(&p), 2);
+    assert!(t1 < t2);
+
+    let at = now + past_retransmit();
+    local.ep.reject(at, id0);
+    assert_eq!(local.greatest(&p), Some(t2), "G1: only #0's record goes");
+    assert_eq!(local.ep.guard_outstanding(&p), 1);
+
+    local.ep.reject(at, id1);
+    assert_eq!(local.greatest(&p), None, "nothing committed, nothing left");
+    assert_eq!(local.ep.guard_outstanding(&p), 0);
+    assert_eq!(local.ep.guard_pins(&p), 0);
+}
+
+/// The other order, and an accept: accepting the newer handle commits its
+/// record; rejecting the older one afterwards cannot pull `greatest` back
+/// below it (the absolute undo restored `None` here, the record of a state
+/// before either chain, while a live connection held `t2`).
+#[test]
+fn rejecting_an_older_handle_after_accepting_the_newer_keeps_the_commit() {
+    let now = t0();
+    let (mut local, peer, id0, id1) = two_handles_for_one_peer(now);
+    let t2 = peer.nth_timestamp(2);
+    let p = peer.canonical().to_vec();
+    let at = now + past_retransmit();
+
+    let _ = local.ep.accept(at, id1).expect("a fresh static accepts");
+    let _ = local.drain();
+    assert_eq!(
+        local.ep.guard_outstanding(&p),
+        1,
+        "#0's is still outstanding"
+    );
+    local.ep.reject(at, id0);
+    assert_eq!(local.greatest(&p), Some(t2), "the committed record stands");
+    assert_eq!(local.ep.guard_outstanding(&p), 0);
 }
