@@ -1247,13 +1247,20 @@ impl<I: Identity> Endpoint<I> {
             None => {}
             // §6.4's §16.1 guard, and the whole of §5.4's LIVE row.
             //
-            // The candidate is **admitted** — it reached here only through
-            // `authenticate()`, so it proved the same static with a
-            // verifying tail tag and passed §17.1's guard. Ruling 177 makes
-            // that load-bearing: the refusals that reach *no* admission —
-            // nothing parked, and a re-home walk that exhausts — mark
-            // nothing, so an attacker able to park only mac1-valid rubbish
-            // cannot provoke a probe with no key material at all.
+            // The candidate is **admitted** — the approved chain reached
+            // here through `authenticate()`, and a re-homed candidate
+            // through the walk's same three checks, so either proved the
+            // same static with a verifying tail tag and passed §17.1's
+            // guard. Ruling 177 makes that load-bearing: the mark requires
+            // an admitted candidate, so an attacker able to park only
+            // mac1-valid rubbish cannot provoke a probe with no key
+            // material at all. DECIDED 7.1 (re-home walk contract W9, C15)
+            // amends 177's *return value* for an exhausted walk — no longer
+            // Stale: it falls back to the approved chain — and keeps its
+            // *rule*: on the fall-back the admitted candidate is that chain,
+            // so the mark taken here is the one the fast path would have
+            // taken without the rubbish. A refusal that reaches no admission
+            // at all (nothing parked) still marks nothing.
             Some((StaticState::Live, live, basis)) => match basis {
                 // *"only if that connection's replacement basis is `Some(t)`
                 // and the candidate's timestamp is **strictly greater** than

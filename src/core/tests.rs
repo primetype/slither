@@ -755,8 +755,9 @@ fn reject_at_proven_costs_two_dh_and_installs_nothing() {
 ///
 /// Named for the **fast path** deliberately: §6.1 (1054–1056) adds the
 /// admitted candidate's `es` + `ss` on top of the 4 for a re-homed
-/// `accept()` (§6.4, slice 7), so slice 7 adds a second test rather than
-/// editing this one.
+/// `accept()` (§6.4's re-home walk). That cost is pinned by its own test,
+/// `rehome_tests::c_w1_one_newer_genuine_candidate_is_admitted` (re-home
+/// walk contract C-W1), rather than by editing this one.
 #[test]
 fn accept_fast_path_costs_four_dh() {
     let t = t0();
