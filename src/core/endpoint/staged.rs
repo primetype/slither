@@ -9,7 +9,7 @@
 //! |---|---|---|---|
 //! | parked | **0** | — | the raw msg1 bytes and nothing else |
 //! | [`ChainState::Claimed`] | **1** | `es` | hiss's suspended mid-state, plus the *claimed* static |
-//! | [`ChainState::Proven`] | **2** | `ss` | the read-through responder state, the proven static, the timestamp |
+//! | [`ChainState::Proven`] | **2** | `ss` | the read-through responder state and the chain's PSK, the proven static, the timestamp |
 //! | accepted | **4** | `ee`, `se` | — the chain is gone; a session exists |
 //!
 //! # The responder machine is built lazily, at `read_identity()`
@@ -68,6 +68,36 @@ pub(crate) type MidState<I> =
 pub(crate) type ResponderRead<I> =
     <<I as Identity>::Suite as Handshake>::ResponderRead<<I as Identity>::Provider>;
 
+/// What a [`ChainState::Proven`] chain keeps behind its one box: hiss's
+/// read-through responder state, and the PSK the application supplied at
+/// `authenticate()`.
+///
+/// # Why the PSK is kept (**PROVISIONAL Q8(a)**; re-home walk contract, Part 4)
+///
+/// §6.4's re-home walk runs `complete()` on newer candidates for the same
+/// peer, and on a psk suite `complete()` needs the PSK. `Handshake::Psk` has
+/// no bounds — no `Clone`, no `Default` — so code generic over the identity
+/// cannot conjure one, and a borrow cannot be stored: the chain keeps the
+/// value it was authenticated with. This is ruling 280's per-peer selection
+/// carried on the chain the application authenticated — the reasoning
+/// ruling 280 gave `internal_tiebreak` — and **not** the endpoint-held PSK
+/// ruling 280 rejected: the value lives exactly as long as the chain.
+///
+/// It sits **inside** the existing box so the inline [`ChainState`] does not
+/// grow (a separate `Box<Psk>` would add 8 bytes even for `Psk = ()`).
+pub(crate) struct ProvenState<I: Identity> {
+    /// hiss's read-through responder state; `write_message_2` consumes it
+    /// and pays the remaining `ee`, `se`.
+    pub(crate) read: ResponderRead<I>,
+    /// The PSK `authenticate()` proved this chain with. Unused until the
+    /// re-home walk (slice 1.4); dropped with the chain.
+    #[allow(
+        dead_code,
+        reason = "read by the re-home walk (slice 1.4); remove this allow there"
+    )]
+    pub(crate) psk: crate::identity::PskOf<I>,
+}
+
 /// hiss's post-msg1 initiator state, awaiting msg2.
 pub(crate) type InitiatorSent<I> =
     <<I as Identity>::Suite as Handshake>::InitiatorSent<<I as Identity>::Provider>;
@@ -90,9 +120,9 @@ pub(crate) enum ChainState<I: Identity> {
     /// **2 DH** (`+ss`). Possession is proven and the initiation timestamp
     /// is decrypted.
     Proven {
-        /// hiss's read-through responder state; `write_message_2` consumes
-        /// it and pays the remaining `ee`, `se`.
-        state: Box<ResponderRead<I>>,
+        /// hiss's read-through responder state and the chain's PSK
+        /// ([`ProvenState`], PROVISIONAL Q8(a)), behind the one box.
+        state: Box<ProvenState<I>>,
         /// The **proven** peer static.
         peer: PublicKeyOf<I>,
         /// §5.2's initiation timestamp, as decrypted by the `ss`.
@@ -419,11 +449,18 @@ impl<I: Identity> Endpoint<I> {
     /// mitigation (i), which is explicit that this covers a dropped chain
     /// and an `accept()` returning `Stale` alike — and committed by the
     /// install and by §6.7's winner-side record.
+    ///
+    /// # The PSK is taken by value (**PROVISIONAL Q8(a)**)
+    ///
+    /// Lent to `complete()`, then kept on the `Proven` chain
+    /// ([`ProvenState`]) for §6.4's re-home walk. Every failure arm drops it
+    /// with the chain; so does the idempotent repeat on an already-`Proven`
+    /// chain, which keeps the PSK it was first proven with.
     pub(crate) fn authenticate(
         &mut self,
         now: Instant,
         id: IntroId,
-        psk: &crate::identity::PskOf<I>,
+        psk: crate::identity::PskOf<I>,
     ) -> Result<(PublicKeyOf<I>, Timestamp), AuthError> {
         if matches!(
             self.intros.get(id).map(|entry| &entry.state),
@@ -509,7 +546,7 @@ impl<I: Identity> Endpoint<I> {
             }
         };
 
-        let Ok((payload, read)) = <I::Suite as Handshake>::complete(*mid, psk) else {
+        let Ok((payload, read)) = <I::Suite as Handshake>::complete(*mid, &psk) else {
             // §6.1: a tail-tag failure is `HandshakeFailed`. It is a
             // security signal and carries no detail, deliberately.
             //
@@ -579,7 +616,7 @@ impl<I: Identity> Endpoint<I> {
             .get_mut(id)
             .expect("presence checked immediately above");
         entry.state = ChainState::Proven {
-            state: Box::new(read),
+            state: Box::new(ProvenState { read, psk }),
             peer: claimed.clone(),
             timestamp,
         };
@@ -744,7 +781,9 @@ impl<I: Identity> Endpoint<I> {
                 .get_mut(id)
                 .expect("the chain was present at the top of this verb");
             match ::core::mem::replace(&mut entry.state, ChainState::Poisoned) {
-                ChainState::Proven { state, .. } => state,
+                // The PSK stays behind for the re-home walk (slice 1.4);
+                // until then it is dropped here with the rest of the box.
+                ChainState::Proven { state, .. } => state.read,
                 other => {
                     entry.state = other;
                     return Err(AcceptError::Stale);
@@ -752,7 +791,7 @@ impl<I: Identity> Endpoint<I> {
             }
         };
 
-        let Ok((msg2, transport)) = <I::Suite as Handshake>::write_msg2(*read) else {
+        let Ok((msg2, transport)) = <I::Suite as Handshake>::write_msg2(read) else {
             self.discard_chain(now, id);
             return Err(AcceptError::Stale);
         };

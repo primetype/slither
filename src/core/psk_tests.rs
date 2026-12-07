@@ -287,7 +287,7 @@ fn wrong_psk_fails_at_authenticate() {
     b.ep.read_identity(t, id).expect("readable");
     let _ = b.drain();
 
-    let outcome = b.ep.authenticate(t, id, &shared_psk());
+    let outcome = b.ep.authenticate(t, id, shared_psk());
     let d = b.drain();
 
     assert!(
@@ -329,7 +329,7 @@ fn the_psk_is_mixed_at_complete_not_at_intro() {
     // Stage 2, same wrong key, now fatal.
     assert!(
         matches!(
-            b.ep.authenticate(t, id, &shared_psk()),
+            b.ep.authenticate(t, id, shared_psk()),
             Err(AuthError::HandshakeFailed)
         ),
         "the PSK was not mixed at `complete()` at all"
@@ -355,7 +355,7 @@ fn a_matching_psk_establishes_at_the_ordinary_four_dh() {
     assert_eq!(b.dhs.get(), 1, "§6.1 row 2");
 
     let (peer, _ts) =
-        b.ep.authenticate(t, id, &shared_psk())
+        b.ep.authenticate(t, id, shared_psk())
             .expect("a matching PSK proves possession");
     let _ = b.drain();
     assert_eq!(b.dhs.get(), 2, "§6.1 row 3");

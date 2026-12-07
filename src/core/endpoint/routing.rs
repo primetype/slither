@@ -971,7 +971,7 @@ mod tests {
         let resp = {
             let drained = b.feed(t, a.addr, &msg1);
             let (id, _src) = drained.intros[0];
-            b.ep.authenticate(t, id, &())
+            b.ep.authenticate(t, id, ())
                 .expect("a real msg1 authenticates");
             let (_conn, _c) = b.ep.accept(t, id).expect("B has no row for A");
             b.drain().transmits[0].data.clone()
@@ -1046,7 +1046,7 @@ mod tests {
             "§6.5: `read_identity()` on a demoted entry is **0 incremental DH**"
         );
 
-        a.ep.authenticate(t, id, &())
+        a.ep.authenticate(t, id, ())
             .expect("a real msg1 authenticates");
         assert_eq!(a.dhs.get(), 2, "§6.1: `authenticate()` is 2 DH cumulative");
         a.ep.accept(t, id).expect("C's static is NONE");
@@ -1213,7 +1213,7 @@ mod tests {
         let replay = large.feed(t, small.addr, &crossing);
         if let Some((id, _)) = replay.intros.first() {
             assert!(
-                matches!(large.ep.authenticate(t, *id, &()), Err(AuthError::Replay)),
+                matches!(large.ep.authenticate(t, *id, ()), Err(AuthError::Replay)),
                 "§17.1: the same initiation is no longer strictly greater"
             );
         }
@@ -1337,7 +1337,7 @@ mod tests {
                  (local_wins = {local_wins})"
             );
             assert!(
-                matches!(local.ep.authenticate(t, id, &()), Err(AuthError::Expired)),
+                matches!(local.ep.authenticate(t, id, ()), Err(AuthError::Expired)),
                 "and the staged verbs say so"
             );
         }
@@ -1372,7 +1372,7 @@ mod tests {
 
         let claimed = small.ep.read_identity(t, id).expect("readable");
         assert_eq!(claimed.as_ref(), large.canonical());
-        let (_peer, timestamp) = small.ep.authenticate(t, id, &()).expect("authenticates");
+        let (_peer, timestamp) = small.ep.authenticate(t, id, ()).expect("authenticates");
 
         let (dial, _) = small.dial(t, large.addr, &large.pk);
         let refused = small.ep.accept(t, id);
@@ -1449,7 +1449,7 @@ mod tests {
             let (id, _src) = drained.intros[0];
             third
                 .ep
-                .authenticate(t, id, &())
+                .authenticate(t, id, ())
                 .expect("a real msg1 authenticates");
             let (_conn, _c) = third.ep.accept(t, id).expect("third has no row for large");
             third.drain().transmits[0].data.clone()
@@ -1463,7 +1463,7 @@ mod tests {
         // The captured initiation surfaces, authenticates, and is refused.
         let drained = large.feed(t, addr(8, 4010), &captured);
         let (id2, _) = drained.intros[0];
-        let (_pk, captured_ts) = large.ep.authenticate(t, id2, &()).expect("authenticates");
+        let (_pk, captured_ts) = large.ep.authenticate(t, id2, ()).expect("authenticates");
         assert_eq!(
             large.ep.greatest(third.canonical()),
             Some(captured_ts),
@@ -1515,7 +1515,7 @@ mod tests {
         let (id3, _) = again.intros[0];
         large
             .ep
-            .authenticate(t, id3, &())
+            .authenticate(t, id3, ())
             .expect("the same bytes authenticate a second time");
         assert_eq!(
             large.ep.greatest(third.canonical()),
@@ -1568,7 +1568,7 @@ mod tests {
         let from_small = lone_msg1(&mut small, t, &large);
         let drained = large.feed(t, addr(9, 4009), &from_small);
         let (id, _src) = drained.intros[0];
-        large.ep.authenticate(t, id, &()).expect("authenticates");
+        large.ep.authenticate(t, id, ()).expect("authenticates");
 
         let (dial, _) = large.dial(t, small.addr, &small.pk);
         let accepted = large.ep.accept(t, id);
@@ -1653,7 +1653,7 @@ mod tests {
             let drained = a.feed(t, b.addr, &msg1);
             let (id, _src) = drained.intros[0];
             a.ep.read_identity(t, id).expect("readable");
-            a.ep.authenticate(t, id, &()).expect("authenticates");
+            a.ep.authenticate(t, id, ()).expect("authenticates");
             let (a_dial, dial_out) = a.dial(t, b.addr, &b.pk);
             let accepted = a.ep.accept(t, id);
             let after_accept = a.drain();
@@ -1809,7 +1809,7 @@ mod tests {
         let drained = small.feed(t, large.addr, &msg1);
         let (id, _src) = drained.intros[0];
         small.ep.read_identity(t, id).expect("readable");
-        small.ep.authenticate(t, id, &()).expect("authenticates");
+        small.ep.authenticate(t, id, ()).expect("authenticates");
         let (_a_dial, dial_out) = small.dial(t, large.addr, &large.pk);
         let refused = small.ep.accept(t, id);
         assert!(
