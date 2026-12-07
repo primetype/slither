@@ -64,6 +64,17 @@ mod tests;
 #[cfg(test)]
 mod psk_tests;
 
+// ── INTEGRATION ────────────────────────────────────────────────────────
+// The re-home walk's core-level acceptance tests (contract Part 8.3) are
+// the independent test author's file, `src/core/rehome_tests.rs`, which
+// does not exist in the implementer's tree. A live `mod` naming a missing
+// file is a compile error (ruling 211's amendment of working rule 6), so
+// the declaration lands commented out; the integrator uncomments it when
+// the file arrives (contract Part 8.0).
+//
+// #[cfg(test)]
+// mod rehome_tests;
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 

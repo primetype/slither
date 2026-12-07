@@ -99,7 +99,10 @@ use super::tables::StaticState;
 /// failure is ours and transient at 0 DH, a **hiss** failure is the peer's
 /// bytes and definitive at 1 DH. §6.5 states neither, and collapsing them
 /// would make our locked enclave cost the peer its introduction.
-enum EagerRead<I: Identity> {
+///
+/// §6.4's re-home walk reads its candidates' claims through the same call
+/// (re-home walk contract D5), so the walk's `es` is this code.
+pub(super) enum EagerRead<I: Identity> {
     /// The claim was read. 1 DH (`es`) is spent and the mid-state holds
     /// the unpaid `ss`.
     Read {
@@ -144,7 +147,7 @@ impl<I: Identity> Endpoint<I> {
 
         // §6.5 step 3 — the eager path. 1 DH (`es`), spent before we know
         // whose static this claims, which is what buys the answer.
-        match self.eager_read(msg1) {
+        match self.eager_read(msg1, "handle_datagram") {
             // Ruling 72: the fault is *ours* and may well be transient, so
             // the peer's initiation is not destroyed by it. Parking is the
             // conservative fallback — the packet is intact, we merely
@@ -210,13 +213,18 @@ impl<I: Identity> Endpoint<I> {
     /// reasons (ruling 72), minus the queue: there is no chain here yet,
     /// so nothing is discarded and nothing is left parked — the caller
     /// decides what to do with each verdict.
-    fn eager_read(&mut self, msg1: &[u8]) -> EagerRead<I> {
+    ///
+    /// `verb` names the application-facing verb for §18.2's `slither::io`
+    /// row (ruling 79): `"handle_datagram"` for §6.5's eager read, and
+    /// `"accept"` for §6.4's re-home walk, which reads its candidates'
+    /// claims through this same call (contract D5, W5b).
+    pub(super) fn eager_read(&mut self, msg1: &[u8], verb: &'static str) -> EagerRead<I> {
         let (provider, our_key) = match self.identity.open() {
             Ok(opened) => opened,
             Err(error) => {
                 tracing::warn!(
                     target: "slither::io",
-                    verb = "handle_datagram",
+                    verb,
                     stage = "Identity::open",
                     %error,
                     "the identity provider failed to open"
@@ -230,7 +238,7 @@ impl<I: Identity> Endpoint<I> {
                 Err(error) => {
                     tracing::warn!(
                         target: "slither::io",
-                        verb = "handle_datagram",
+                        verb,
                         stage = "Handshake::responder",
                         %error,
                         "the responder machine would not build on our static"
