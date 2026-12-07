@@ -442,6 +442,13 @@ required-features = ["test-util"]
 name = "story_wrong_static"
 required-features = ["test-util"]
 
+# §6.4's re-home walk (re-home walk contract, Part 8.2): the story tests
+# drive `testutil` endpoints. Added by the integrator (contract Part 8.0,
+# working rule 15; ruling 194's auto-discovery trap).
+[[test]]
+name = "story_rehome"
+required-features = ["test-util"]
+
 # Ruling 279's story coverage: the offered AES suite establishes and
 # carries traffic, and the same-curve mismatch dies at the probe, where
 # amended §2.2 says — not at mac1, which the old text claimed.
