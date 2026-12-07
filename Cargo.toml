@@ -477,3 +477,38 @@ required-features = ["test-util"]
 [[test]]
 name = "story_curves"
 required-features = ["test-util"]
+
+# The suite matrix: every <curve, cipher, hash, pattern> combination hiss
+# lets `channel!` / `channel_psk!` express (5 × 2 × 4 × 2 = 80), from one
+# table in `tests/matrix_support/mod.rs`. `matrix_noise` is tier 1 — name
+# and §2.3 sizes as literals, the Noise exchange through the public
+# `packet::Handshake` trait priced in DH, and every same-curve neighbour
+# differing in exactly one component rejected at 1 DH — over all 80. The
+# five `matrix_shell_<curve>` files are tier 2 — the paused-clock shell
+# story, the IKpsk1 wrong-key refusal, every one-component same-curve
+# sibling dying at the probe and the next curve dying pre-DH — split by
+# curve so the five crates compile in parallel. All need `test-util`
+# (`CountingIdentity`, `Network`, `Tap`; ruling 194).
+[[test]]
+name = "matrix_noise"
+required-features = ["test-util"]
+
+[[test]]
+name = "matrix_shell_p256"
+required-features = ["test-util"]
+
+[[test]]
+name = "matrix_shell_p384"
+required-features = ["test-util"]
+
+[[test]]
+name = "matrix_shell_p521"
+required-features = ["test-util"]
+
+[[test]]
+name = "matrix_shell_x25519"
+required-features = ["test-util"]
+
+[[test]]
+name = "matrix_shell_x448"
+required-features = ["test-util"]
