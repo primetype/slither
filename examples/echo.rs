@@ -9,7 +9,7 @@
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng;
 // One line for the whole golden path — the handles, the traits, and hiss's
-// three suite types the `channel!` declaration below names (ruling 278).
+// suite parameters the `channel!` declaration below names (ruling 278).
 use slither::prelude::*;
 
 // 1. Declare one crypto suite per module. IK is the only handshake pattern;

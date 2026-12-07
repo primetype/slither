@@ -32,8 +32,8 @@
 //! ```
 //!
 //! That one line is the whole import surface for what follows —
-//! [`prelude`] carries the golden path, hiss's three suite types included,
-//! and everything else keeps one spelling at its module
+//! [`prelude`] carries the golden path, hiss's curves, ciphers and
+//! `Blake2b` included, and everything else keeps one spelling at its module
 //! (`slither::error::ReadError`, `slither::constants::NO_ERROR`).
 //!
 //! ## 1. Listen

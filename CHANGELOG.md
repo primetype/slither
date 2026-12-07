@@ -34,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P-384 and P-521 arrive with hiss 0.5.0, the requirement raised under
   Changed below.
 
+- **`P384`, `P521`, `X25519` and `X448` join the prelude** (ruling 287),
+  beside `P256`: `use slither::prelude::*;` now covers a `channel!` or
+  `channel_psk!` declaration on any of the five curves. Hashes other than
+  `Blake2b` stay out — a P-384 / AES-256-GCM / SHA-512 suite imports
+  `hiss::noise::Sha512` — and slither still declares no suite type for the
+  new curves: the consumer declares its own. A downstream item named
+  `P384`, `P521`, `X25519` or `X448` in a module that glob-imports the
+  prelude shadows the re-export; where it too comes in by glob, naming it
+  is now an ambiguity error.
+
 - **`testutil::CountingProvider` and `CountingIdentity` work on every curve
   `SoftwareIdentity` does** (feature `test-util`), so the DH-cost assertions
   run on any suite.

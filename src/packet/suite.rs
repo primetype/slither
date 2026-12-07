@@ -197,9 +197,12 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 /// }
 /// ```
 ///
-/// The prelude folds hiss's three suite types in, so that one line covers
-/// the declaration (ruling 278). **It does not remove the Cargo.toml
-/// requirement below** — the expansion names `::hiss` absolutely.
+/// The prelude folds hiss's curves (`P256`, `P384`, `P521`, `X25519`,
+/// `X448`), ciphers (`ChaChaPoly`, `AesGcm`) and the `Blake2b` hash in, so
+/// that one line covers the declaration (rulings 278, 279 and 287); any
+/// other hash is imported from `hiss::noise`. **It does not remove the
+/// Cargo.toml requirement below** — the expansion names `::hiss`
+/// absolutely.
 ///
 /// The invocation stamps three items into the invoking module: the suite
 /// type you named, `impl`s of [`Channel`] and [`Handshake`] for it, and a
