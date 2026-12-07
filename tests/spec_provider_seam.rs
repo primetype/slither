@@ -14,7 +14,7 @@
 //!   `SoftwareKey<C>` is `Clone`.
 //! - **P1c** (source tripwire): `src/identity.rs` builds the per-handshake
 //!   generator at exactly one site, and no item of `SoftwareCurve` names it.
-//! - **P2** (derivation, four curves): the n-th `open()` hands out a
+//! - **P2** (derivation, five curves): the n-th `open()` hands out a
 //!   provider whose ephemerals are hiss's `EphemeralOnly` over
 //!   `ChaCha20Rng::from_seed(the n-th 32 bytes of R)` — reconstructed
 //!   independently from hiss's public API **and** pinned as literals — and
@@ -54,6 +54,20 @@
 //! also performed live in each test, so a hiss change that moves the
 //! literals is told apart from a slither change that moves the derivation.
 //!
+//! The X25519 literals were added later, by the X25519 slice's blind test
+//! author, the same way: a scratch program over **hiss 0.5.3's public API
+//! and rand_chacha 0.10 only** (no slither) — `SoftwareX25519PrivateKey`
+//! imported from [`secret`]'s bytes, and `E_n` as above. Run over X448,
+//! the same program reproduces this file's existing X448 `static_public`,
+//! `e1` and `e2` byte for byte, which checks it against the derivation the
+//! earlier literals came from. They were cross-checked a
+//! second time by a from-scratch Python ChaCha20 block function (RFC 8439
+//! layout, 64-bit counter, zero nonce, as rand_chacha) and RFC 7748
+//! Montgomery ladder, which share no code with hiss or rand_chacha and
+//! agreed byte for byte. There was no X25519 slither at that base to
+//! measure, so the "unmodified `open()`" cross-check above has no X25519
+//! counterpart; the live reconstruction in each test is the X25519 half.
+//!
 //! # Authorship (working rule 6)
 //!
 //! Written by the test author from the binding contract (sections "Public
@@ -64,7 +78,7 @@
 use std::marker::PhantomData;
 
 use hiss::curve::Curve;
-use hiss::noise::{P256, P384, P521, X448};
+use hiss::noise::{P256, P384, P521, X448, X25519};
 use hiss::provider::{CryptoKeyProvider, EphemeralOnly};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{CryptoRng, Rng, SeedableRng};
@@ -76,7 +90,7 @@ use slither::identity::{
 use slither::packet::{Channel, Handshake};
 
 // ══════════════════════════════════════════════════════════════════════
-// The four suites, declared exactly as a consumer declares them
+// The five suites, declared exactly as a consumer declares them
 // ══════════════════════════════════════════════════════════════════════
 //
 // One `slither::channel!` per module: the macro stamps a `hiss::noise!`
@@ -103,6 +117,13 @@ mod suite_p521 {
     }
 }
 
+mod suite_x25519 {
+    slither::channel! {
+        /// `X25519 / ChaChaPoly / Blake2b`.
+        pub X25519Suite<hiss::noise::X25519, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
+    }
+}
+
 mod suite_x448 {
     slither::channel! {
         /// `X448 / ChaChaPoly / Blake2b`.
@@ -114,6 +135,7 @@ use suite_p256::P256Suite;
 use suite_p384::P384Suite;
 use suite_p521::P521Suite;
 use suite_x448::X448Suite;
+use suite_x25519::X25519Suite;
 
 // ══════════════════════════════════════════════════════════════════════
 // Fixtures
@@ -133,12 +155,14 @@ const TAG_R: u8 = 0x0C;
 /// msg1's 12-byte payload (§5.2's timestamp slot; any bytes do here).
 const PAYLOAD: [u8; MSG1_PAYLOAD_LEN] = *b"seam-payload";
 
-/// A valid private-key encoding on every one of the four curves:
+/// A valid private-key encoding on every one of the five curves:
 /// `[0x00, tag, tag, …]`, `PRIVATE_KEY_SIZE` bytes. On the NIST curves the
 /// leading zero byte keeps the big-endian scalar below the group order, and
 /// it is non-zero; on X448 every 56-byte string is a key, and distinct tags
 /// stay distinct after RFC 7748 clamping (which touches byte 0's low bits
-/// and byte 55's top bit only).
+/// and byte 55's top bit only); on X25519 every 32-byte string is a key, and
+/// distinct tags stay distinct after RFC 7748 clamping (which touches byte
+/// 0's low three bits and byte 31's top two bits only).
 fn secret<C: SoftwareCurve>(tag: u8) -> C::Secret {
     let mut bytes = vec![tag; C::PRIVATE_KEY_SIZE];
     bytes[0] = 0;
@@ -327,7 +351,7 @@ trait AmbiguousIfClone<A> {
 impl<T: ?Sized> AmbiguousIfClone<()> for T {}
 impl<T: Clone> AmbiguousIfClone<u8> for T {}
 
-/// **P1b.** `SoftwareProvider` and `SoftwareKey<C>` (all four curves) are
+/// **P1b.** `SoftwareProvider` and `SoftwareKey<C>` (all five curves) are
 /// not `Clone`. A compile-time assertion: the test body does nothing at
 /// run time.
 ///
@@ -351,6 +375,7 @@ fn provider_and_keys_are_not_clone() {
     let _ = <SoftwareKey<P384> as AmbiguousIfClone<_>>::some_item;
     let _ = <SoftwareKey<P521> as AmbiguousIfClone<_>>::some_item;
     let _ = <SoftwareKey<X448> as AmbiguousIfClone<_>>::some_item;
+    let _ = <SoftwareKey<X25519> as AmbiguousIfClone<_>>::some_item;
 
     // CONTROL — the trick bites. hiss's `EphemeralOnly<ChaCha20Rng>` IS
     // `Clone` (`#[derive(Clone)]`, hiss src/provider/mod.rs), so the line
@@ -468,7 +493,7 @@ fn identity_rs_keeps_no_route_to_reimport_a_key() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// P2 — the sub-seed derivation, four curves
+// P2 — the sub-seed derivation, five curves
 // ══════════════════════════════════════════════════════════════════════
 
 /// **P2.** With `id = from_scalar(secret(TAG_A), ChaCha20Rng::from_seed(P2_SEED))`
@@ -550,6 +575,53 @@ where
     assert_ne!(
         seen[0], seen[1],
         "P2: two opens drew the same ephemeral — one sub-seed reused"
+    );
+}
+
+/// **P2, static-generation half (the X25519 slice's contract C2).** The
+/// key-provider verbs a `SoftwareProvider` exposes delegate 1:1 to the
+/// per-handshake `EphemeralOnly`: on a fresh `open()`, the provider's
+/// `generate_static_key` is `EphemeralOnly::new(ChaCha20Rng::from_seed(sub_1))`'s
+/// `generate_static_key`, and a second call is that reference's second
+/// call. No handshake path reaches `generate_static_key` (Noise IK never
+/// mints a static, and `SoftwareIdentity::generate` imports a drawn
+/// `Secret` instead), so this is the only test that pins it.
+///
+/// Fails on: a `SoftwareCurve::generate_static` that ignores the provider
+/// (a fixed or OS-entropy key — measured: a fixed key leaves every other
+/// test in this file, `spec_curves` and `story_curves` green), one that
+/// draws from a different generator, or one that draws an extra time.
+fn static_generation_follows_the_sub_seed<S>()
+where
+    S: Handshake<Curve: SoftwareCurve>,
+    EphemeralOnly<ChaCha20Rng>: CryptoKeyProvider<S::Curve>,
+{
+    let id = ident::<S>(TAG_A, P2_SEED);
+    let mut sub = [0u8; 32];
+    ChaCha20Rng::from_seed(P2_SEED).fill_bytes(&mut sub);
+
+    let (mut provider, _key) = open(&id);
+    let mut reference = EphemeralOnly::new(ChaCha20Rng::from_seed(sub));
+    let mut seen = Vec::new();
+    for n in 1..=2 {
+        let k = CryptoKeyProvider::<S::Curve>::generate_static_key(&mut provider)
+            .expect("static from the opened provider");
+        let k_public = CryptoKeyProvider::<S::Curve>::public_key(&provider, &k)
+            .expect("public_key of the generated static");
+        let r = CryptoKeyProvider::<S::Curve>::generate_static_key(&mut reference)
+            .expect("reference static");
+        let r_public = CryptoKeyProvider::<S::Curve>::public_key(&reference, &r)
+            .expect("reference public key");
+        assert_eq!(
+            to_hex(k_public.as_ref()),
+            to_hex(r_public.as_ref()),
+            "C2: the opened provider's static #{n} is not EphemeralOnly(ChaCha20Rng(sub_1))'s"
+        );
+        seen.push(to_hex(k_public.as_ref()));
+    }
+    assert_ne!(
+        seen[0], seen[1],
+        "C2: two static generations from one provider returned one key"
     );
 }
 
@@ -883,6 +955,11 @@ macro_rules! per_suite {
             }
 
             #[test]
+            fn opened_provider_static_generation_follows_the_sub_seed() {
+                static_generation_follows_the_sub_seed::<S>();
+            }
+
+            #[test]
             fn open_draws_exactly_one_32_byte_sub_seed() {
                 open_draws_exactly_one_sub_seed::<S>();
             }
@@ -941,4 +1018,11 @@ per_suite! {
     static_public = "c466d4af52b3f6fe29d0ff0ed25cce36b9535baa9bae36aeb82897df94b7997c91653d323d2cfd93704ef82a959e69320403fc0efa603e29";
     e1 = "d5398baa711589f53de544753fbcf7a47faffdaac058766c2383881ece4a9d600f565269297477597a17ffa196d3e9acc09808b4186220f4";
     e2 = "b6c0a8b49d7e774e115a68e9b97000ea833d945f5775340666c405ea0f7174d57951f248fa1121e27d7bfb550bf00b3854f740a425858988";
+}
+
+per_suite! {
+    x25519, X25519Suite, X25519, hiss::curve::x25519::Error;
+    static_public = "6c01eb150e9d00778728c5ab4416da158dc2e33078a52e8ed28be8b710b98156";
+    e1 = "a6a008389f956f0350afc74a697e4482c115bbeb768795e2667dc79aeab1a65f";
+    e2 = "b67d3e8a08057c28748ebcb160c8240e3eae3584308db7bb7431172781b73217";
 }

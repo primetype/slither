@@ -126,9 +126,9 @@ use aes_suite::BenchAesSuite;
 ///
 /// The `Curve = P256` bound is a choice, not a fixture limit:
 /// `testutil::CountingIdentity` carries any curve `SoftwareIdentity` does
-/// (P-256, P-384, P-521 and X448), but holding the curve still keeps the
-/// DH cost identical across the arms. Varying the *cipher* is what this
-/// benchmark is for.
+/// (P-256, P-384, P-521, X25519 and X448), but holding the curve still
+/// keeps the DH cost identical across the arms. Varying the *cipher* is
+/// what this benchmark is for.
 ///
 /// `'static` is the spawned driver task's bound, not a `Send` one: the
 /// endpoint builder's `build()` needs `I: 'static` because `spawn_local`

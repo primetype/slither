@@ -4,7 +4,7 @@ version = "0.4.0"
 edition = "2024"
 # Tracks the hiss MSRV (edition 2024, MSRV 1.97) — same policy: a recent
 # stable, floored at `stable - 3`, bumped in lockstep with the `msrv` CI job.
-# Verified against hiss 0.5.0's own Cargo.toml.
+# Verified against hiss 0.5.3's own Cargo.toml.
 rust-version = "1.97"
 authors = ["Nicolas Di Prima <nicolas@primetype.co.uk>"]
 license = "MIT OR Apache-2.0"
@@ -98,24 +98,28 @@ tower = ["dep:tower-service"]
 # every Data packet: the send half owns the monotonic counter that slither puts
 # in its packet header, the recv half is stateless so replay rejection is
 # slither's duty. Also supplies the curves and private-key types slither's
-# software identity names — P-256, P-384, P-521 and X448 — the `DhProvider<C>`
-# seam (so a hardware static could drive it — an iOS Secure Enclave key, P-256
-# only, is the story that forbids `Send` on the actor path), the software
-# `EphemeralOnly` provider, and `SessionId`. hiss exports every curve whatever
-# its features; `default-features = false` only drops the `x25519-cryptoxide`
-# default, which picks cryptoxide as X25519's backend (eccoxide otherwise) — a
-# curve slither's own code does not use.
-hiss = { version = "0.5", default-features = false }
+# software identity names — P-256, P-384, P-521, X25519 and X448 — the
+# `DhProvider<C>` seam (so a hardware static could drive it — an iOS Secure
+# Enclave key, P-256 only, is the story that forbids `Send` on the actor path),
+# the software `EphemeralOnly` provider, and `SessionId`. hiss exports every
+# curve whatever its features. Default features stay ON deliberately: hiss's
+# default `x25519-cryptoxide` picks cryptoxide as X25519's backend, and slither's
+# software identity offers X25519. Without it X25519 falls back to eccoxide, for
+# which hiss 0.5.3 withdrew its rustdoc's constant-time wording — a consumer
+# must not land on that fallback by default. Cargo unions a crate's features
+# across the graph, so this line keeps the cryptoxide backend on in every
+# build slither is in, whatever a consumer's own `hiss` requirement says.
+hiss = { version = "0.5.3" }
 
 # Keyed BLAKE2b for mac1 ONLY (the day-one DoS gate: the raw primitive that keys a
 # cheap tag off the recipient's public static so a garbage flood is dropped before
 # any curve/DH work). Taken from cryptoxide DIRECTLY per the raw-primitive rule —
 # NOT via `hiss::noise::*` — and pinned to EXACTLY the range hiss uses
-# (`>=0.6.3, <0.7`, verified against hiss 0.5.0's Cargo.toml). `default-features =
+# (`>=0.6.9, <0.7`, verified against hiss 0.5.3's Cargo.toml). `default-features =
 # false, features = ["blake2"]` is the minimal surface: only the
 # `Blake2b`/keyed-`Blake2b` primitive, none of cryptoxide's other ciphers or KDFs.
 # No RustCrypto for any slither cryptography.
-cryptoxide = { version = ">=0.6.3, <0.7", default-features = false, features = ["blake2"] }
+cryptoxide = { version = ">=0.6.9, <0.7", default-features = false, features = ["blake2"] }
 
 # The fixed-size, const-`SIZE`-pinned wire headers (`InitHeader`/`RespHeader`/
 # `DataHeader`). Each header is a `#[derive(Packed)]` struct whose multi-byte
@@ -148,7 +152,7 @@ thiserror = "2"
 # requirement) and draws the uniform jitter (≤ 333 ms) from the same stream.
 # NOT a crypto crate in the Bubble sense — it carries no key material and
 # performs no slither cryptography; every Noise/curve operation flows through
-# `hiss`. Pinned to the `rand_core` 0.10 line hiss 0.5.0's public bounds name
+# `hiss`. Pinned to the `rand_core` 0.10 line hiss 0.5.3's public bounds name
 # (`hiss::rand_core` re-exports it): an RNG handed to `EphemeralOnly::new` must
 # implement the SAME rand_core's `CryptoRng`.
 rand_chacha = "0.10"
@@ -203,25 +207,28 @@ tokio = { version = "1", features = ["net"] }
 # 251): today those features reach the build only by unification from hiss's
 # own list, and a hiss feature change would otherwise break the pin with a
 # "configured out" error that reads like a version problem.
-cryptoxide = { version = ">=0.6.3, <0.7", default-features = false, features = ["chacha", "poly1305"] }
+cryptoxide = { version = ">=0.6.9, <0.7", default-features = false, features = ["chacha", "poly1305"] }
 
 # NOT a new crate — `tokio` is already a dependency above. This dev-only entry adds
 # `test-util` (the PAUSED CLOCK the timer tests drive: every timer in SPEC.md
 # resolves in virtual time), plus `rt`/`macros` for `#[tokio::test]`.
 tokio = { version = "1", features = ["test-util", "rt", "macros", "time", "net", "sync", "io-util"] }
 
-# NOT a new crate either — `hiss` is already a dependency above, and this adds
-# no crate to the graph: `x25519-cryptoxide` is a feature of `hiss` that turns
-# on a feature of `cryptoxide`, which is itself already a dependency. The
-# feature does NOT gate a curve: hiss exports X25519 (and every other curve)
-# unconditionally, and the feature only selects cryptoxide over eccoxide as
-# X25519's backend — byte-identical output either way. What stays true is the
-# reason for a second suite: SPEC.md §2.3's per-suite size derivation
-# (`MSG1_LEN = PK + (PK + TAG) + …`) is only executed, not just compiled, when
-# the tests declare a suite whose `PK` differs from P-256's, and they do — over
-# X25519 here, and over X448, P-384 and P-521 in the curve tests. No runtime
-# dependency, no version change, no wire byte.
-hiss = { version = "0.5", features = ["x25519-cryptoxide"] }
+# NOT a new crate either — `hiss` is already a dependency above, at the same
+# version, and this adds no crate to the graph: `x25519-cryptoxide` is a
+# feature of `hiss` that turns on a feature of `cryptoxide`, which is itself
+# already a dependency. Since the library requirement above keeps hiss's
+# default features on, the feature is already enabled there; naming it here
+# too keeps the tests' X25519 suites on the cryptoxide backend even if that
+# default ever changes. The feature does NOT gate a curve: hiss exports X25519
+# (and every other curve) unconditionally, and the feature only selects
+# cryptoxide over eccoxide as X25519's backend — byte-identical output either
+# way. What stays true is the reason for a second suite: SPEC.md §2.3's
+# per-suite size derivation (`MSG1_LEN = PK + (PK + TAG) + …`) is only
+# executed, not just compiled, when the tests declare a suite whose `PK`
+# differs from P-256's, and they do — over X25519, X448, P-384 and P-521. No
+# runtime dependency, no wire byte.
+hiss = { version = "0.5.3", features = ["x25519-cryptoxide"] }
 
 # Slice 8, S33 only. NOT the library dependency — that is `tower-service`, the
 # bare trait, and ruling 225 keeps it that way. S33's acceptance asserts that
@@ -452,8 +459,8 @@ required-features = ["test-util"]
 name = "story_pairing"
 required-features = ["test-util"]
 
-# The curve-generic software identity (X448, P-384, P-521 beside the
-# reference P-256): §2.3's derived sizes and protocol names as literals,
+# The curve-generic software identity (X25519, X448, P-384, P-521 beside
+# the reference P-256): §2.3's derived sizes and protocol names as literals,
 # §2.4's canonical encodings, RFC 7748 / RFC 5903 known answers, the P-256
 # regression pins, and the cross-curve length gate at 0 DH. Needs
 # `test-util`: the ephemeral pin and the length-gate tests drive endpoints
@@ -464,8 +471,9 @@ required-features = ["test-util"]
 
 # S22 over the new curves on the paused clock: each establishes with
 # §6.1's ladder priced rung by rung, puts its literal INIT/RESP lengths on
-# the wire, carries a multi-datagram stream and datagrams, fails closed
-# against every other curve at 0 DH, and runs `channel_psk!`'s IKpsk1.
+# the wire, carries a multi-datagram stream and datagrams, fails closed at
+# 0 DH against P-256 and against at least one other new curve (every pair's
+# lengths are compared in `spec_curves`), and runs `channel_psk!`'s IKpsk1.
 [[test]]
 name = "story_curves"
 required-features = ["test-util"]

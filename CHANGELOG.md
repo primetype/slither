@@ -9,23 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`SoftwareIdentity` holds a static key on P-384, P-521 or X448 as well as
-  P-256.** The curve is the suite's: declare the suite with `channel!` (or
-  `channel_psk!`) over `hiss::noise::{P384, P521, X448}` and `generate` and
-  `from_scalar` work as they do on P-256. `from_scalar` takes the curve's
-  canonical private-key encoding — `[u8; 32]`, `[u8; 48]` or `[u8; 66]`
-  (big-endian scalars) on the NIST curves, the raw `[u8; 56]` on X448. The
-  new sealed trait `identity::SoftwareCurve` names that encoding (`Secret`,
-  buildable from stored bytes with `Secret::try_from(&bytes[..])`) and the
-  import error (`KeyError`). Handshake packet lengths follow SPEC §2.3:
-  178 / 98 bytes on X448, 260 / 139 on P-384, 332 / 175 on P-521, against the
-  reference suite's 196 / 107, so two endpoints on different curves drop each
-  other's packets at the length check. A handshake costs about 1.7× the
-  P-256 one on X448, 2.8× on P-521 and 3.3× on P-384 (M4 Max, release).
-  **These three curves are software-only**: hiss's Secure Enclave provider is
-  P-256. Any other curve, or a hardware key, still implements `Identity`
-  directly. No wire byte of a P-256 suite moves, and P-256 key generation is
-  byte-identical for a given RNG.
+- **`SoftwareIdentity` holds a static key on P-384, P-521, X25519 or X448 as
+  well as P-256.** The curve is the suite's: declare the suite with
+  `channel!` (or `channel_psk!`) over
+  `hiss::noise::{P384, P521, X25519, X448}` and `generate` and `from_scalar`
+  work as they do on P-256. `from_scalar` takes the curve's canonical
+  private-key encoding — `[u8; 32]`, `[u8; 48]` or `[u8; 66]` (big-endian
+  scalars) on the NIST curves, the raw RFC 7748 bytes on X25519 (`[u8; 32]`)
+  and X448 (`[u8; 56]`), where every byte string of that length is accepted,
+  the all-zero one included, and clamped by hiss at use. The new sealed trait
+  `identity::SoftwareCurve` names that encoding (`Secret`, buildable from
+  stored bytes with `Secret::try_from(&bytes[..])`) and the import error
+  (`KeyError`, `core::convert::Infallible` on X25519 and X448). Handshake
+  packet lengths follow SPEC §2.3: 130 / 74 bytes on X25519, 178 / 98 on
+  X448, 260 / 139 on P-384, 332 / 175 on P-521, against the reference
+  suite's 196 / 107, so two endpoints on different curves drop each other's
+  packets at the length check. A handshake costs about 1.7× the P-256 one on
+  X448, 2.8× on P-521 and 3.3× on P-384 (M4 Max, release); X25519's cost was
+  not measured for this entry. **These four curves are software-only**:
+  hiss's Secure Enclave provider is P-256. Any other curve, or a hardware
+  key, still implements `Identity` directly. No wire byte of a P-256 suite
+  moves, and P-256 key generation is byte-identical for a given RNG.
 
   P-384 and P-521 arrive with hiss 0.5.0, the requirement raised under
   Changed below.
@@ -100,25 +104,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release by cargo's MSRV-aware resolver, or gets its `rust-version` error if
   this release is required explicitly.
 
-- **Breaking: hiss requirement raised from 0.4.1 to 0.5.** `slither::hiss`
-  is a public re-export and hiss types appear in slither's API
-  (`SessionId`, `Psk`, the curve, cipher and hash markers, the key types,
-  the `DhProvider` seam), so a consumer that names `hiss` itself must move
-  to 0.5 with this release: two hiss minors in one graph are two unrelated
-  sets of types. hiss 0.5.0 adds P-384 and P-521 as DH curves and the
-  PQNoise handshakes over ML-KEM; slither's software identity uses the
-  curves (under Added above) and nothing of PQNoise yet. None of hiss's six
-  breaking changes reaches slither's own code: the commit that raised the
-  requirement changed no source line. One of them is observable through the re-export only:
+- **Breaking: hiss requirement raised from 0.4.1 to 0.5.3, with hiss's
+  default features on.** slither 0.4.0 required
+  `hiss = { version = "0.4.1", default-features = false }`; this release
+  requires `hiss = "0.5.3"`. `slither::hiss` is a public re-export and hiss
+  types appear in slither's API (`SessionId`, `Psk`, the curve, cipher and
+  hash markers, the key types, the `DhProvider` seam), so a consumer that
+  names `hiss` itself must move to 0.5 with this release: two hiss minors in
+  one graph are two unrelated sets of types. hiss 0.5.0 adds P-384 and P-521
+  as DH curves and the PQNoise handshakes over ML-KEM; slither's software
+  identity uses the curves (under Added above) and nothing of PQNoise yet.
+  None of hiss 0.5.0's six breaking changes reaches slither's own code. One
+  of them is observable through the re-export only:
   `DatagramRecv::decrypt_at` now reports a datagram claiming counter
   `u64::MAX` as `DecryptionFailed` where 0.4 returned `NonceOverflow`;
-  slither drops a packet on either. Dependency ranges, verified against
-  hiss 0.5.0's own manifest: `cryptoxide` (`>=0.6.3, <0.7`) and
-  `rand_core` (0.10) are unchanged from 0.4.1; `eccoxide` is
-  `>=0.5.0, <0.5.1` (since hiss 0.4.3), so a graph naming `eccoxide` 0.5.1
-  elsewhere fails to resolve (hiss's changelog has the reason for the
-  ceiling). No slither API signature and no wire byte moves: the
-  golden-wire vectors are byte-identical.
+  slither drops a packet on either.
+
+  Default features. hiss's default feature `x25519-cryptoxide` selects
+  cryptoxide as X25519's backend; without it hiss runs X25519 on its
+  eccoxide fallback, for which 0.5.3 withdrew the rustdoc's constant-time
+  wording (Security below). hiss's manifest states the two backends' output
+  is byte-for-byte identical, so the choice changes only which dependency
+  carries the primitive. Since `SoftwareIdentity` now offers X25519, slither's
+  requirement leaves the default on, and because cargo unions a crate's
+  features across a graph, it stays on in any graph slither is in: a
+  consumer's own `hiss = { ..., default-features = false }` no longer turns
+  it off.
+
+  Dependency ranges, verified against hiss 0.5.3's own manifest: slither's
+  direct `cryptoxide` requirement (mac1's keyed BLAKE2b) moves from
+  `>=0.6.3, <0.7` to `>=0.6.9, <0.7`, exactly hiss's range, so a graph that
+  pins `cryptoxide` below 0.6.9 (`=0.6.8`, for instance) no longer resolves;
+  `rand_core` stays 0.10; `eccoxide`, reached only through hiss, is now
+  `>=0.6.0, <0.7`. Under slither 0.4.0 it was `>=0.4.3, <0.5` through hiss
+  0.4.1 or 0.4.2, and exactly 0.5.0 through hiss 0.4.3, which made
+  `eccoxide` 0.5.1 anywhere else in a graph a resolution failure (hiss held
+  that exact pin up to 0.5.2; 0.5.3 removed the failure). A graph in which
+  something else names an older `eccoxide` minor now holds two copies,
+  which no longer share features (hiss's changelog has the detail). The move
+  from hiss 0.4.1 to 0.5.3 needed no change to slither's own code, and no
+  slither API signature and no wire byte moves: the golden-wire vectors are
+  byte-identical.
 
 ### Fixed
 
@@ -136,8 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   constants that were used. Before this release the shipped
   `SoftwareIdentity` was P-256 only, so reaching the fault took a
   hand-written `Identity` over another curve; with `SoftwareIdentity` now
-  holding X448 keys (above), this fix is what keeps that suite inside the
-  3× cap. No wire byte moves.
+  holding X25519 and X448 keys (above), this fix is what keeps those suites
+  inside the 3× cap. No wire byte moves.
 
 - **`testutil::Capture` no longer misses an event whose callsite another
   thread reached first** (feature `test-util`). `tracing` caches a
@@ -151,6 +177,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Capture::install` now registers one standing dispatcher that keeps every
   callsite's interest open. Test harness only; nothing outside `testutil`
   changes.
+
+### Security
+
+- **hiss 0.5.3 withdraws constant-time statements about backends slither's
+  software identity uses.** slither changed no cryptographic code, and its
+  `SECURITY.md` defers side-channel posture to hiss's; this entry repeats
+  what hiss 0.5.3's changelog says, and no more:
+  - hiss 0.5.3 makes **no constant-time claim for its software P-256, P-384
+    and P-521 backend**. Releases up to 0.5.2 claimed constant-time
+    secret-scalar point multiplication for software P-256 only; hiss made no
+    such claim for P-384 or P-521 on any release. 0.5.3 requires `eccoxide`
+    0.6.0, which changes the field inversion again, and the claim is not
+    carried over to it. hiss names who is concerned as "callers of the
+    software NIST-curve backend, that is `EphemeralOnly` and the software
+    private-key types for P-256, P-384 and P-521", and who is not as "the
+    Secure Enclave P-256 path". `SoftwareIdentity` on those three curves
+    holds those key types and runs its handshakes on `EphemeralOnly`. hiss
+    keeps the claim withdrawn until its `SECURITY.md` records, for a named
+    `eccoxide` release, a reading of the compiled code.
+  - hiss's rustdoc **no longer says constant-time for X448, or for X25519
+    without hiss's default features**: both run on `eccoxide`, and that
+    statement is not carried over to `eccoxide` 0.6.0 (hiss's `SECURITY.md`
+    never made it). `SoftwareIdentity` over X448 runs on that backend.
+    X25519 under hiss's default features — which slither's requirement keeps
+    on — runs on `cryptoxide`, and what hiss's rustdoc says of that backend
+    is unchanged.
 
 ## [0.4.0] - 2026-08-31
 

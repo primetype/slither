@@ -1,5 +1,5 @@
-//! **S22 over the new curves — X448, P-384 and P-521 beside the reference
-//! P-256 — driven end to end on the paused clock.**
+//! **S22 over the new curves — X25519, X448, P-384 and P-521 beside the
+//! reference P-256 — driven end to end on the paused clock.**
 //!
 //! `STORIES.md` §E, S22:
 //!
@@ -60,6 +60,11 @@
 //! that base `testutil::CountingIdentity` is P-256-only, so the non-P-256
 //! instantiations compile only once the implementation lands; every story
 //! body here also has a P-256 instantiation, which ran green at the base.
+//!
+//! The X25519 instantiations were added later by a second blind test
+//! author, from the X25519 slice's contract (C2/C7) at base `0b23af1`, where
+//! `SoftwareCurve` is not implemented for X25519: they compile only once the
+//! implementation lands. They reuse the story bodies above unchanged.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -76,6 +81,13 @@ use slither::testutil::{CountingIdentity, DhCounter, Network, Spied, Tap, local,
 // ══════════════════════════════════════════════════════════════════════
 // The suites — one macro invocation per module
 // ══════════════════════════════════════════════════════════════════════
+
+mod x25519 {
+    slither::channel! {
+        /// `X25519 / ChaChaPoly / Blake2b`.
+        pub X25519Suite<hiss::noise::X25519, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
+    }
+}
 
 mod x448 {
     slither::channel! {
@@ -102,6 +114,13 @@ mod x448_pairing {
     slither::channel_psk! {
         /// `IKpsk1` over `X448 / ChaChaPoly / Blake2b`.
         pub X448Pairing<hiss::noise::X448, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
+    }
+}
+
+mod x25519_pairing {
+    slither::channel_psk! {
+        /// `IKpsk1` over `X25519 / ChaChaPoly / Blake2b`.
+        pub X25519Pairing<hiss::noise::X25519, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
     }
 }
 
@@ -136,6 +155,8 @@ use p521::P521Suite;
 use p521_pairing::P521Pairing;
 use x448::X448Suite;
 use x448_pairing::X448Pairing;
+use x25519::X25519Suite;
+use x25519_pairing::X25519Pairing;
 
 // ── ratified values, as literals ──────────────────────────────────────
 
@@ -517,6 +538,14 @@ macro_rules! establishes {
 }
 
 establishes!(
+    x25519_establishes_prices_the_ladder_and_carries_traffic,
+    X25519Suite,
+    pk = 32,
+    init = 130,
+    resp = 74,
+    sec1 = false
+);
+establishes!(
     x448_establishes_prices_the_ladder_and_carries_traffic,
     X448Suite,
     pk = 56,
@@ -795,6 +824,42 @@ fails_closed!(
     X448Suite,
     b_init = 178
 );
+fails_closed!(
+    x25519_dialling_x448_fails_closed,
+    X25519Suite,
+    pk = 32,
+    init = 130,
+    sec1 = false,
+    X448Suite,
+    b_init = 178
+);
+fails_closed!(
+    x448_dialling_x25519_fails_closed,
+    X448Suite,
+    pk = 56,
+    init = 178,
+    sec1 = false,
+    X25519Suite,
+    b_init = 130
+);
+fails_closed!(
+    x25519_dialling_p256_fails_closed,
+    X25519Suite,
+    pk = 32,
+    init = 130,
+    sec1 = false,
+    ReferenceSuite,
+    b_init = 196
+);
+fails_closed!(
+    p256_dialling_x25519_fails_closed,
+    ReferenceSuite,
+    pk = 65,
+    init = 196,
+    sec1 = true,
+    X25519Suite,
+    b_init = 130
+);
 
 // ══════════════════════════════════════════════════════════════════════
 // B. 5 — IKpsk1 on a non-P-256 curve
@@ -986,6 +1051,35 @@ psk_story!(
     pk = 56,
     init = 178,
     resp = 98,
+    sec1 = false
+);
+/// §2.2, over X25519: the psk token moves no wire byte, so the sizes are
+/// the X25519 IK suite's (32 / 108 / 48 / 130 / 74) and only the name
+/// changes.
+#[test]
+fn x25519_pairing_suite_renames_the_protocol_and_moves_no_wire_byte() {
+    assert_eq!(
+        <X25519Pairing as Channel>::PROTOCOL_NAME,
+        "Noise_IKpsk1_25519_ChaChaPoly_BLAKE2b"
+    );
+    assert_eq!(<X25519Pairing as Channel>::STATIC_PUBLIC_LEN, 32);
+    assert_eq!(<X25519Pairing as Channel>::MSG1_LEN, 108);
+    assert_eq!(<X25519Pairing as Channel>::MSG2_LEN, 48);
+    assert_eq!(<X25519Pairing as Channel>::INIT_PACKET_LEN, 130);
+    assert_eq!(<X25519Pairing as Channel>::RESP_PACKET_LEN, 74);
+    assert_ne!(
+        <X25519Pairing as Channel>::PROTOCOL_NAME,
+        <X25519Suite as Channel>::PROTOCOL_NAME
+    );
+}
+
+psk_story!(
+    x25519_pairing_with_the_shared_key_establishes,
+    x25519_pairing_with_a_wrong_key_is_refused_at_two_dh,
+    X25519Pairing,
+    pk = 32,
+    init = 130,
+    resp = 74,
     sec1 = false
 );
 psk_story!(
@@ -1305,4 +1399,8 @@ simultaneous_open!(
 simultaneous_open!(
     p521_simultaneous_open_converges_on_one_connection,
     P521Suite
+);
+simultaneous_open!(
+    x25519_simultaneous_open_converges_on_one_connection,
+    X25519Suite
 );

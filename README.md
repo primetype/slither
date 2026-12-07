@@ -4,7 +4,7 @@
 
 <img src="docs/courier-banner.svg" alt="Slither — encrypted UDP transport. Sealed datagrams, ordered streams, and connections that change address mid-journey." width="900">
 
-**v0.2.0** · MSRV **1.97** (edition 2024) · `MIT OR Apache-2.0` ·
+**v0.4.0** · MSRV **1.97** (edition 2024) · `MIT OR Apache-2.0` ·
 `#![forbid(unsafe_code)]` · wire **ratified and frozen** ([`SPEC.md`](SPEC.md))
 · 1 100+ tests · Linux and macOS in CI · **not independently audited** —
 see [`SECURITY.md`](SECURITY.md).
@@ -34,9 +34,10 @@ certificates, no TLS, no PKI.
 
 ```toml
 [dependencies]
-slither = "0.3"
-# `slither::channel!` expands to `::hiss::…`, so your crate needs hiss too.
-hiss = { version = "0.4", default-features = false }
+slither = "0.5"
+# `slither::channel!` expands to `::hiss::…`, so your crate needs hiss too,
+# on the same minor line.
+hiss = "0.5.3"
 # slither's driver runs on YOUR runtime; these are the features it uses.
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 rand_chacha = "0.10"   # only for `SoftwareIdentity` — it takes an RNG you own

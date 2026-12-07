@@ -225,14 +225,17 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 ///
 /// ```toml
 /// [dependencies]
-/// slither = "0.3"
-/// hiss = { version = "0.4", default-features = false }   # required, see below
+/// slither = "0.5"
+/// hiss = "0.5.3"   # required, see below
 /// ```
 ///
-/// `default-features = false` matches what slither itself asks for:
-/// hiss's default `x25519-cryptoxide` backs a curve slither never
-/// touches, and enabling it here pulls that backend into your build for
-/// nothing.
+/// hiss's default features match what slither itself asks for: the
+/// default `x25519-cryptoxide` selects cryptoxide as the backend of an
+/// X25519 suite. Without it, hiss runs X25519 on its eccoxide fallback,
+/// whose rustdoc hiss 0.5.3 no longer calls constant-time. Writing
+/// `default-features = false` here does not reach that fallback: cargo
+/// unions a crate's features across the graph, and slither's own `hiss`
+/// requirement keeps the default on.
 ///
 /// slither re-exports the version it was built against as
 /// [`slither::hiss`](crate::hiss) so you can check the two agree.

@@ -104,10 +104,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! slither = "0.3"
+//! slither = "0.5"
 //! # `slither::channel!` expands to absolute `::hiss::…` paths, so your
 //! # crate must depend on hiss directly, on the same minor line.
-//! hiss = { version = "0.4", default-features = false }
+//! hiss = "0.5.3"
 //! # slither's driver runs on your runtime; these are the features it uses.
 //! tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 //! rand_chacha = "0.10"   # only for `SoftwareIdentity`: it takes your RNG
@@ -433,8 +433,8 @@ pub use crate::core::{Dir, StreamId, Timestamp};
 ///
 /// ```toml
 /// [dependencies]
-/// slither = "0.3"
-/// hiss = { version = "0.4", default-features = false }
+/// slither = "0.5"
+/// hiss = "0.5.3"
 /// ```
 ///
 /// **This re-export does not remove that requirement.** It exists so the
