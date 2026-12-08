@@ -612,7 +612,14 @@ fn flood_source(n: usize) -> SocketAddr {
 #[tokio::test(start_paused = true)]
 async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_is_saturated() {
     local(async {
-        let pair = Pair::seeded(0x5138_0010);
+        // Slice S3 (ruling 302; ruling 308, answer 2): an explicit bucket
+        // larger than the flood, so §6.3's queue is what this test exercises.
+        let pair = Pair::seeded_with(
+            0x5138_0010,
+            Config::new()
+                .with_intro_rate(u32::MAX)
+                .with_intro_burst(u32::MAX),
+        );
         let tap = pair.net.tap();
         let (ca, cb) = pair.establish().await;
         let b_addr = pair.b.addr();

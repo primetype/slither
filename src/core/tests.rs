@@ -439,6 +439,24 @@ fn pair(now: Instant) -> (Ep, Ep) {
     (a, b)
 }
 
+/// [`pair`] with `b` on `config`. Added by slice S3 (ruling 302), for the
+/// tests that park more initiations than the message-1 bucket's default
+/// admits; `pair`'s keys, seeds and addresses are unchanged.
+fn pair_with_b_config(now: Instant, config: Config) -> (Ep, Ep) {
+    let a = Ep::new(now, 7, 0x11, v4(1, 1), default_config());
+    let b = Ep::new(now, 9, 0x22, v4(2, 2), config);
+    (a, b)
+}
+
+/// Ruling 302's message-1 bucket set to admit every message 1 in practice.
+/// Added by slice S3 for tests about §6.3's queue, not about the bucket:
+/// each use is an explicit larger bucket, and no assertion changed.
+fn unlimited_bucket_config() -> Config {
+    default_config()
+        .with_intro_rate(u32::MAX)
+        .with_intro_burst(u32::MAX)
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // 1. The poll contract — §16.4, §16.5
 // ═══════════════════════════════════════════════════════════════════════
@@ -632,7 +650,7 @@ fn an_idle_endpoint_announces_no_deadline() {
 #[test]
 fn park_costs_no_dh() {
     let t = t0();
-    let (_a, mut b) = pair(t);
+    let (_a, mut b) = pair_with_b_config(t, unlimited_bucket_config());
 
     for n in 0..INTRO_QUEUE_CAP {
         let src = v4_nth(
