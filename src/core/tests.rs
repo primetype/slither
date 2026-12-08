@@ -63,9 +63,10 @@ use super::*;
 
 use crate::config::{Config, WallClock};
 use crate::constants::{
-    HANDSHAKE_GIVEUP, INIT_HEADER_LEN, INIT_PACKET_LEN, INTRO_MAX_PER_SOURCE, INTRO_QUEUE_CAP,
-    INTRO_TTL, MAC1_LEN, PKT_DATA, PKT_HANDSHAKE_INIT, PKT_HANDSHAKE_RESP, RESP_PACKET_LEN,
-    RETRANSMIT_BASE, RETRANSMIT_JITTER_MAX, STATIC_PUBLIC_LEN, TS_GUARD_ORPHAN_TTL, VERSION,
+    HANDSHAKE_GIVEUP, IK_MSG1_LEN, INIT_HEADER_LEN, INIT_PACKET_LEN, INTRO_MAX_PER_SOURCE,
+    INTRO_QUEUE_CAP, INTRO_TTL, MAC1_LEN, PKT_DATA, PKT_HANDSHAKE_INIT, PKT_HANDSHAKE_RESP,
+    RESP_PACKET_LEN, RETRANSMIT_BASE, RETRANSMIT_JITTER_MAX, STATIC_PUBLIC_LEN,
+    TS_GUARD_ORPHAN_TTL, VERSION,
 };
 use crate::error::{AcceptError, AuthError, ConnectError, IntroError};
 use crate::identity::{Identity, PublicKeyOf};
@@ -1139,6 +1140,68 @@ fn a_stage_zero_slot_costs_ruling_272s_figure_not_the_superseded_220_bytes() {
         per_entry * INTRO_QUEUE_CAP < 1 << 20,
         "§17.5's worst case must stay inside a MiB: {} B at the default cap",
         per_entry * INTRO_QUEUE_CAP
+    );
+}
+
+/// **[Ruling 305]** The heap half of a stage-0 slot, measured: an entry
+/// stores the 174 B Noise message 1 (`IK_MSG1_LEN`) — the datagram less
+/// its 6 B header and 16 B mac1 — not the 196 B `INIT_PACKET_LEN` packet.
+///
+/// Both of the queue's writes are exercised, because each copies the bytes
+/// on its own: a **new park** (a real INIT, captured off the wire) and a
+/// **same-source refresh** (a mac1-valid INIT from the same `SocketAddr`,
+/// which replaces the bytes in place under the same `IntroId`). Each is
+/// checked for length and for content — the exact
+/// `[INIT_HEADER_LEN, INIT_PACKET_LEN - MAC1_LEN)` slice of the datagram
+/// that delivered it — so a build that stored the whole packet, or kept
+/// the header or the tag, goes red here (working rule 9).
+#[test]
+fn stage_zero_slot_stores_the_noise_msg1() {
+    let t = t0();
+    let (mut a, mut b) = pair(t);
+    let noise = INIT_HEADER_LEN..INIT_PACKET_LEN - MAC1_LEN;
+    assert_eq!(noise.len(), IK_MSG1_LEN, "§3.2's INIT decomposition");
+
+    // A new park.
+    let first = real_msg1(&mut a, t, &b);
+    let src = a.addr;
+    let (id, at) = b.feed(t, src, &first).one_intro();
+    assert_eq!(at, src);
+    let stored = b.ep.intro_stored_msg1(id).expect("the INIT just parked");
+    assert_eq!(
+        stored.len(),
+        IK_MSG1_LEN,
+        "a parked entry must hold the 174 B Noise message 1, not the {} B \
+         packet (ruling 305)",
+        INIT_PACKET_LEN
+    );
+    assert_ne!(stored.len(), INIT_PACKET_LEN);
+    assert_eq!(
+        stored,
+        &first[noise.clone()],
+        "the stored bytes are the Noise message the datagram carried"
+    );
+
+    // A same-source refresh, in place.
+    let second = forged_init(&b, 0x0bad_cafe, 0x5e);
+    assert!(
+        b.feed(t + Duration::from_millis(5), src, &second)
+            .intros()
+            .is_empty(),
+        "a refresh must not re-surface"
+    );
+    let stored = b.ep.intro_stored_msg1(id).expect("refreshed, same id");
+    assert_eq!(
+        stored.len(),
+        IK_MSG1_LEN,
+        "a refreshed entry must hold the 174 B Noise message 1, not the {} B \
+         packet (ruling 305)",
+        INIT_PACKET_LEN
+    );
+    assert_ne!(stored.len(), INIT_PACKET_LEN);
+    assert_eq!(
+        stored, &second[noise],
+        "the refresh replaced the bytes with the newer Noise message"
     );
 }
 

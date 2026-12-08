@@ -636,3 +636,13 @@ impl<I: Identity> IntroQueue<I> {
         found.into_iter().map(|entry| entry.id).collect()
     }
 }
+
+#[cfg(test)]
+impl<I: Identity> super::Endpoint<I> {
+    /// Test-only: the `msg1` bytes a parked entry holds, so a test can
+    /// measure the heap half of a stage-0 slot rather than assert it
+    /// (ruling 305). Reads the live entry; no behaviour hangs on it.
+    pub(crate) fn intro_stored_msg1(&self, id: IntroId) -> Option<&[u8]> {
+        self.intros.get(id).map(|entry| entry.msg1.as_slice())
+    }
+}
