@@ -733,3 +733,72 @@ fn every_kem_arm_names_its_slice_and_none_panics() {
     }
     assert_eq!(total, 10, "ten KEM arm labels in all");
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Fail-closed DH credit
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A hand-written DH-family `Channel` that overrides `RESP_DATAGRAM_LEN`
+/// to `None` and keeps the `INIT_DATAGRAM_LEN` default: it passes the
+/// classical Init gate, so `dh`'s fallback arm is what arms it.
+struct HandDhNoResp;
+
+impl Channel for HandDhNoResp {
+    type Family = hiss::curve::Dh;
+    type Curve = hiss::noise::P256;
+    type Cipher = hiss::noise::ChaChaPoly;
+    type Hash = hiss::noise::Blake2b;
+    const PROTOCOL_NAME: &'static str = "hand-dh-no-resp";
+    const STATIC_PUBLIC_LEN: usize = 65;
+    const AEAD_TAG_LEN: usize = 16;
+    const MSG1_LEN: usize = 158;
+    const MSG2_LEN: usize = 81;
+    const INIT_PACKET_LEN: usize = 196;
+    const RESP_PACKET_LEN: usize = 107;
+    const RESP_DATAGRAM_LEN: Option<usize> = None;
+}
+
+/// `HandDhNoResp`'s twin: `INIT_DATAGRAM_LEN` overridden to `None`.
+struct HandDhNoInit;
+
+impl Channel for HandDhNoInit {
+    type Family = hiss::curve::Dh;
+    type Curve = hiss::noise::P256;
+    type Cipher = hiss::noise::ChaChaPoly;
+    type Hash = hiss::noise::Blake2b;
+    const PROTOCOL_NAME: &'static str = "hand-dh-no-init";
+    const STATIC_PUBLIC_LEN: usize = 65;
+    const AEAD_TAG_LEN: usize = 16;
+    const MSG1_LEN: usize = 158;
+    const MSG2_LEN: usize = 81;
+    const INIT_PACKET_LEN: usize = 196;
+    const RESP_PACKET_LEN: usize = 107;
+    const INIT_DATAGRAM_LEN: Option<usize> = None;
+}
+
+/// A DH-family suite with either one-datagram length overridden to `None`
+/// is credited nothing, not a guess. Broken: `dh`'s fallback arm credits
+/// the packet lengths (or any nonzero amount); B3 cannot see it, because
+/// every suite B3 names keeps both defaults.
+#[test]
+fn a_dh_suite_without_both_datagram_lengths_is_credited_nothing() {
+    assert_eq!(
+        <HandDhNoResp as Channel>::INIT_DATAGRAM_LEN,
+        Some(196),
+        "HandDhNoResp keeps the Init default, so the gate admits its Init"
+    );
+    assert_eq!(<HandDhNoResp as Channel>::RESP_DATAGRAM_LEN, None);
+    assert_eq!(<HandDhNoInit as Channel>::INIT_DATAGRAM_LEN, None);
+    assert_eq!(<HandDhNoInit as Channel>::RESP_DATAGRAM_LEN, Some(107));
+    let zero = AnchorCredit { init: 0, resp: 0 };
+    assert_eq!(
+        AnchorCredit::dh::<HandDhNoResp>(),
+        zero,
+        "HandDhNoResp: no Resp datagram length, no credit"
+    );
+    assert_eq!(
+        AnchorCredit::dh::<HandDhNoInit>(),
+        zero,
+        "HandDhNoInit: no Init datagram length, no credit"
+    );
+}
