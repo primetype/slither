@@ -607,8 +607,10 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
 /// A backend for any other curve implements [`Identity`] directly.
 ///
 /// Generic code that names `SoftwareIdentity<S>` carries the same bound
-/// the type does: `S: Channel<Curve: SoftwareCurve>` — and
-/// `S: Handshake<Curve: SoftwareCurve>` to use it as an [`Identity`].
+/// the type does: `S: Channel<Curve: SoftwareCurve>` — and, to use it as
+/// an [`Identity`], the impl's bound,
+/// `S: Handshake<Curve: SoftwareCurve> + HandshakeSteps<SoftwareProvider>`
+/// with `R: CryptoRng`.
 ///
 /// # The RNG is a seed source, not the handshake RNG
 ///

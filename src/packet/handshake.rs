@@ -14,8 +14,8 @@
 //! family of per-state types (`IKInitiatorMsg1<P>`, `IKResponderMsg1Intro<P>`,
 //! …). Inherent methods on generated types cannot be named generically, so
 //! a `core::Endpoint<I>` that is generic over the suite cannot call them
-//! without a trait to route through. [`crate::channel!`] stamps the one
-//! `impl` per suite; nothing here is implemented by hand.
+//! without a trait to route through. [`crate::channel!`] stamps the impls
+//! for each suite; nothing here is implemented by hand.
 //!
 //! # The staged pair is the point
 //!
@@ -213,8 +213,11 @@ pub trait SessionKeys {
 /// verbs, the ones returning `Vec<u8>`) live on
 /// [`HandshakeSteps<P>`](HandshakeSteps). What stays here is provider-free
 /// and session-free: the rung types (GATs over the provider),
-/// [`Psk`](Self::Psk), [`Transport`](Self::Transport), the family-sorted
-/// outputs and their classifiers, and the two splits.
+/// [`Psk`](Self::Psk), [`Transport`](Self::Transport) and its split,
+/// [`into_datagram`](Self::into_datagram). The trait also carries
+/// per-family items that are not public API until the KEM publication
+/// slice, and so are not rendered: the step outputs sorted by family,
+/// their classifiers, the KEM responder's unconfirmed end and its split.
 pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// The initiator before msg1 is written. `IKInitiatorMsg1<P>`.
     ///
@@ -258,8 +261,8 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     ///
     /// A transport whose peer is **proven** — the initiator's
     /// on both families, and the responder's on a DH suite only. The KEM
-    /// responder never holds one (ruling 292 item 3): it ends in
-    /// `Pending`.
+    /// responder never holds one (ruling 292 item 3): it ends in hiss's
+    /// unconfirmed `PendingTransport` instead.
     type Transport;
 
     /// The KEM responder's **unconfirmed**

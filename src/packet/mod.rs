@@ -1,24 +1,26 @@
 //! §2–§5 — the wire: where bytes acquire meaning.
 //!
 //! This module holds the suite declaration ([`suite`]), §6.1's handshake
-//! ladder as a trait ([`handshake`]), the three packet headers (`header`),
+//! ladder as traits ([`handshake`]), the three packet headers (`header`),
 //! mac1 (`mac`), msg1's payload codec (`payload`) and §3.1's pre-AEAD
 //! classify/drop gate (`classify`). Everything but the suite and the
-//! ladder trait is crate-internal: no §16 surface exposes a header.
+//! ladder traits is crate-internal: no §16 surface exposes a header.
 //!
 //! Nothing here drives a handshake, holds a key, opens a session, or reads
 //! a clock. No DH is performed, no index is minted, no timestamp guard is
 //! consulted, no frame is parsed. If a file in this module needs to know
 //! what a *connection* is, something has gone in the wrong place.
 //!
-//! [`Handshake`] is the one public item that names hiss's state machine, and
-//! it names it without stepping it: the trait **declares** the ladder's shape
-//! so that a suite-generic `core::Endpoint<I>` can call transitions that
+//! [`Handshake`] and [`HandshakeSteps`] are the public items that name hiss's
+//! state machine, and they name it without stepping it: [`Handshake`]
+//! **declares** the ladder's shape and [`HandshakeSteps`] its transitions, so
+//! that a suite-generic `core::Endpoint<I>` can call transitions that
 //! `hiss::noise!` emits as *inherent* methods on generated types.
-//! [`crate::channel!`] stamps the single `impl`, and that expansion lands
-//! in the **caller's** module beside its own `IK`, not here. The driving —
-//! when each stage is paid, what is parked between them, what a rejection
-//! costs — is §6's, and lives in the endpoint core.
+//! [`crate::channel!`] stamps the `Handshake` impl and the `HandshakeSteps`
+//! impl, and that expansion lands in the **caller's** module beside its own
+//! `IK`, not here. The driving — when each stage is paid, what is parked
+//! between them, what a rejection costs — is §6's, and lives in the
+//! endpoint core.
 //!
 //! # The gate is the crate's only silent-drop tier
 //!
