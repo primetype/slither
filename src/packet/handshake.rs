@@ -186,6 +186,11 @@ pub trait SessionKeys {
 /// The suite's handshake ladder — `IK`'s, or `IKpsk1`'s. Implemented by
 /// [`crate::channel!`] and [`crate::channel_psk!`], never by hand.
 ///
+/// The established session's halves and the verbs on them (`Seal`,
+/// `Open`, `next_counter`, `session_id`, `seal`, `open`) are not here but
+/// on [`SessionKeys`], which this trait requires: `S::Seal` still resolves
+/// on an `S: Handshake`, while `<S as Handshake>::Seal` does not.
+///
 /// The `Vec<u8>` returns carry the **Noise message only** — the caller
 /// frames it with a header and mac1. hiss returns owned fixed arrays
 /// (`[u8; IK::MSG1_SIZE]`), but a generic trait cannot name `[u8;
