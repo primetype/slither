@@ -87,6 +87,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SoftwareIdentity` does** (feature `test-util`), so the DH-cost assertions
   run on any suite.
 
+- **Every endpoint holds one token bucket on inbound handshake initiations (ruling
+  302).** `Config::with_intro_rate` (tokens per second) and `Config::with_intro_burst`
+  (capacity) set it, beside the introduction-queue settings, and `Config::intro_rate`
+  and `Config::intro_burst` read it back. The defaults, `Config::DEFAULT_INTRO_RATE` (50)
+  and `Config::DEFAULT_INTRO_BURST` (16), are **provisional**: they are to be replaced by
+  values measured on the slowest supported enclave device. `Endpoint::intro_rate_drops`
+  returns how many message 1s the bucket has dropped since the endpoint was built: one
+  endpoint-wide count, keyed on nothing, readable at any time; there is no trace event
+  per drop.
+
 ### Changed
 
 - **Breaking: `Seal`, `Open`, `next_counter`, `session_id`, `seal` and
@@ -255,6 +265,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The move from hiss 0.4.1 to 0.5.4 needed no change to slither's own code,
   and no slither API signature and no wire byte moves: the golden-wire
   vectors are byte-identical.
+
+- **An endpoint can now drop a well-formed, mac1-valid `HandshakeInit` silently, on
+  every suite, classical included.** Each complete, mac1-valid inbound message 1 takes
+  one token from the endpoint's bucket before it is queued or read; when the bucket is
+  empty the message is dropped with no reply, no error, no `Intro` and nothing recorded
+  about its source, and only `Endpoint::intro_rate_drops` counts it. At the provisional
+  defaults an endpoint admits at most 16 initiations at once and 50 per second
+  sustained. A retransmit the bucket drops does not refresh its parked entry. Outbound
+  dials, message 2 and established connections are not charged, the bucket arms no
+  timer, and no wire byte moves. An endpoint that expects more initiations at once, such
+  as a server restarting under its clients' redials, raises the burst;
+  `with_intro_rate(u32::MAX).with_intro_burst(u32::MAX)` admits every message 1 in
+  practice. `Config`'s `Debug` output gains `intro_rate` and `intro_burst`.
 
 ### Fixed
 
