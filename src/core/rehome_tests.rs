@@ -2658,3 +2658,49 @@ fn c_l3_w2_verifications_count_against_the_walk_limit_provisional_q10b() {
     );
 }
 
+/// **C-R6** — a READ entry that W2 does not count, in K and newer than c, is
+/// never walked (W3: "Never in U: ... any READ entry"; W14: "never modifies
+/// a READ entry other than c"). C-R2b with the rubbish in c's OWN source
+/// key: W2 verifies it (2) and refuses to count it; the walk must not
+/// examine it again.
+///
+/// Broken: a walk that takes READ entries into U (mutant M08): DH 5 (its
+/// cached claim is free, its `ss` is not) and the READ entry removed.
+#[test]
+fn c_r6_a_read_rubbish_claim_in_the_chains_own_source_key_is_never_walked() {
+    let t = t0();
+    let (mut a, mut b) = pair(t);
+    let train = msg1_train(&mut a, t, &b, 2);
+    let (c, _t0) = ladder(&mut b, t, v4(9, 1), &train[0]);
+    let forged = forge_tail(&train[1], &b);
+    let y = park(&mut b, t, v4(9, 2), &forged);
+    let (r, _) = read(&mut b, t, y);
+    assert_eq!(
+        r.expect("fixture: the rubbish claims A at es").as_ref(),
+        a.canonical(),
+        "fixture"
+    );
+
+    let acc = accept(&mut b, t, c);
+    assert!(acc.result.is_ok(), "DECIDED 7.1 + PROVISIONAL Q13(a)");
+    assert_eq!(
+        answered(&acc.d),
+        (v4(9, 1), init_sender_index(&train[0])),
+        "DECIDED 7.1"
+    );
+    assert_eq!(
+        acc.dh, 4,
+        "PROVISIONAL Q13(a): W2's verification (2) + ee/se (2); the READ entry is not walked"
+    );
+    assert!(
+        b.present(y),
+        "DECIDED 7.3 (W3/W14): a READ entry is never walked, so never removed"
+    );
+    let (r, dh) = authenticate(&mut b, t, y);
+    assert!(
+        matches!(r, Err(AuthError::HandshakeFailed)),
+        "DECIDED 7.3: the rubbish is still Claimed and fails its own ss"
+    );
+    assert_eq!(dh, 1, "DECIDED 7.3: its own mid-state was intact");
+}
+
