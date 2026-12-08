@@ -439,6 +439,10 @@ name = "story_intro"
 required-features = ["test-util"]
 
 [[test]]
+name = "story_bucket"
+required-features = ["test-util"]
+
+[[test]]
 name = "story_wrong_static"
 required-features = ["test-util"]
 
