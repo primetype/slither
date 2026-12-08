@@ -84,7 +84,8 @@ use rand_core::{CryptoRng, Rng, SeedableRng};
 use crate::packet::{Channel, Handshake, HandshakeSteps};
 pub(crate) mod kem;
 
-/// The DH curve an identity's suite uses.
+/// The curve an identity's suite uses: its DH curve, or its ML-KEM
+/// parameter set, as [`Channel::Curve`] says.
 pub type CurveOf<I> = <<I as Identity>::Suite as Channel>::Curve;
 
 /// The static public key type an identity's suite uses — §2.4's canonical

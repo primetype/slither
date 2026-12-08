@@ -188,8 +188,11 @@ pub trait SessionKeys {
     ) -> Result<usize, HandshakeError>;
 }
 
-/// The suite's handshake ladder — `IK`'s, or `IKpsk1`'s. Implemented by
-/// [`crate::channel!`] and [`crate::channel_psk!`], never by hand.
+/// The suite's handshake ladder — `IK`'s, or `IKpsk1`'s, or their ML-KEM
+/// counterparts'. Implemented by slither's suite stamps:
+/// [`crate::channel!`] and [`crate::channel_psk!`] for the DH suites, and
+/// the KEM suites' stamp, which is crate-private in this release. Never by
+/// hand.
 ///
 /// The established session's halves and the verbs on them (`Seal`,
 /// `Open`, `next_counter`, `session_id`, `seal`, `open`) are not here but
