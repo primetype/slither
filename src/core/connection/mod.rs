@@ -2243,11 +2243,13 @@ impl<C: SessionKeys> Connection<C> {
         if anchor_from_msg1 && self.amplification.is_validated() {
             let challenge = self.draw_challenge();
             self.amplification = Amplification::arm(challenge, credit.init);
-            // **[A2]** As in `established`: the endpoint's msg2 went to this
-            // anchor before the `Install` arrived, and §7.3 counts total
-            // bytes sent. This is §6.6's tie-break loser, which is the other
-            // path that writes a msg2 (`endpoint/routing.rs`). Both lengths
-            // are the suite's, for the reason `established` gives.
+            // **[A2]** As in `established_with_credit`: the endpoint's msg2
+            // went to this anchor before the `Install` arrived, and §7.3
+            // counts total bytes sent. This is §6.6's tie-break loser, which
+            // is the other path that writes a msg2 (`endpoint/routing.rs`).
+            // Both lengths are the suite's, for the reason
+            // `established_with_credit` gives; they arrive as `credit`,
+            // which `handle_endpoint_event` builds with `AnchorCredit::dh`.
             self.amplification.on_sent(credit.resp);
         }
         self.sync_liveness_timer();
