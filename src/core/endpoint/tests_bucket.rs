@@ -991,3 +991,22 @@ fn the_second_credit_counts_from_the_rounded_up_token_time() {
     assert_eq!(flood(&mut e, t + ns(285_714_286), 5, 1), 1);
     assert_eq!(e.drops(), 1);
 }
+
+/// A drop emits no trace event (ruling 308, answer 3).
+///
+/// Broken: an event per drop, at any level and on any target.
+#[test]
+fn a_drop_emits_no_trace_event() {
+    let capture = crate::testutil::Capture::install();
+    let t = Instant::now();
+    let mut e = Ep::responder(t, Config::new());
+    assert_eq!(flood(&mut e, t, 0, 16), 16);
+    capture.clear();
+    assert_eq!(flood(&mut e, t, 16, 4), 0);
+    assert_eq!(e.drops(), 4);
+    assert!(
+        capture.is_empty(),
+        "{} events traced for 4 drops",
+        capture.len()
+    );
+}
