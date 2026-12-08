@@ -6,11 +6,14 @@
 //! consumes a provider and our static private key **by value** in every
 //! handshake, so the seam mints a fresh pair per handshake. Its provider is
 //! bounded `KemProvider` where `Identity`'s is bounded `DhProvider`, and it
-//! carries **no `Send` bound and no `Sync` bound**. A consumer's
-//! hardware-backed identity therefore owes neither; ruling 291 notes that
-//! hiss-apple's key is `Send` and `Sync` anyway, which this rule neither
-//! requires nor forbids. (hiss itself requires every private-key type to be
-//! `Send`; that is hiss's bound, not one slither adds.)
+//! carries **no `Send` bound and no `Sync` bound**, by the identity seam's
+//! rule of no `Send` bound (`src/identity.rs`'s module documentation, "No
+//! `Send`, deliberately"). A consumer's hardware-backed identity therefore
+//! owes neither; ruling 291 notes that hiss-apple's provider is `Send` and
+//! `Sync` anyway, which this rule neither requires nor forbids. (hiss itself
+//! requires every provider's error type to be `Send + Sync + 'static` and
+//! every private-key type to be `Send`; those are hiss's bounds, not ones
+//! slither adds.)
 //!
 //! [`SoftwareKemIdentity`] holds its static **once**, in hiss's
 //! `SharedKemStatic`, and hands each handshake a `SharedKemKey` handle to
@@ -254,11 +257,16 @@ impl<C: SoftwareKem> KemProvider<C> for SoftwareKemProvider {
 /// whose coins can be predicted can be made to accept an impersonated
 /// initiator by anyone who knows that initiator's public key. An initiator
 /// whose coins can be predicted can be made to accept an impersonated
-/// responder, and its message 1 can be read. This is where these suites
-/// part from the classical IK ones, which keep both authentications in that
-/// case through their static-static Diffie-Hellman term: pqIK and pqIKpsk1
-/// have no such term, so [`SoftwareIdentity`](super::SoftwareIdentity)'s
-/// account of the same failure does not apply here. And if `generate`'s
+/// responder, and its message 1 can be read. On pqIKpsk1 these failures, in
+/// both directions, also need the PSK, assuming the PSK was not itself
+/// produced by the generator that failed (ruling 303); what the PSK does not
+/// cover is the initiator's identity, its static public key, which message 1
+/// encrypts before the `psk` token, so a predictable initiator still exposes
+/// it. This is where these suites part from the classical IK ones, which
+/// keep both authentications in that case through their static-static
+/// Diffie-Hellman term: pqIK and pqIKpsk1 have no such term, so
+/// [`SoftwareIdentity`](super::SoftwareIdentity)'s account of the same
+/// failure does not apply here. And if `generate`'s
 /// generator is predictable, the static itself is recoverable.
 ///
 /// # Seed it at every start, and never from a stored seed alone

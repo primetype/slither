@@ -38,8 +38,12 @@
 //!   `vouch` or `remote_static`.
 //! * **No `Send` bound and no `Sync` bound**, on the trait, its associated
 //!   types or any provider it is generic over: the identity seam's rule of
-//!   no `Send` bound (ruling 291) holds here too, and a consumer's provider
-//!   owes neither.
+//!   no `Send` bound, stated in `src/identity.rs`'s module documentation
+//!   ("No `Send`, deliberately"), holds here too. Ruling 291 refers to that
+//!   rule: hiss-apple's provider is `Send` and `Sync`, which the rule
+//!   neither requires nor forbids. A consumer's provider type owes neither;
+//!   hiss itself requires the provider's error type to be
+//!   `Send + Sync + 'static` and its private-key type to be `Send`.
 //!
 //! # What each verb costs
 //!
@@ -224,8 +228,10 @@ pub(crate) trait KemHandshake: KemChannel {
     /// The responder's split: hiss's `PendingTransport::into_unverified`,
     /// then `into_datagram_with_epoch(epoch_size)`, in one expression
     /// (ruling 291). The halves it returns are the session's, but its
-    /// initiator is unproven until a record from it opens; that proof is
-    /// the endpoint core's to take, not this seam's.
+    /// initiator is unproven until confirmation, which ruling 291 defines as
+    /// the first record from the initiator that opens under the responder's
+    /// receive half and is marked fresh by §7.2's replay window. Taking
+    /// confirmation is the endpoint core's, not this seam's.
     ///
     /// Nothing here can release a claim: the datagram halves have no
     /// `vouch`, and the transport they are split from, having passed

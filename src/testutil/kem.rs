@@ -8,7 +8,13 @@
 //!   software provider never produces on its own. The counts live in an
 //!   `Rc` of `Cell`s, so both types are `!Send` and `!Sync` by construction:
 //!   a handshake driven on them shows that nothing on the KEM seam requires
-//!   either (ruling 291).
+//!   either. The rule is the identity seam's rule of no `Send` bound, stated
+//!   in `src/identity.rs`'s module documentation ("No `Send`, deliberately");
+//!   ruling 291 refers to it, and requires that a consumer can implement the
+//!   identity trait over hiss-apple's provider from outside the crate. hiss
+//!   still requires a provider's error type to be `Send + Sync + 'static` and
+//!   its private-key type to be `Send`: the wrapper's error wraps the inner
+//!   provider's, and its private key is the inner provider's.
 //! * [`CountingKemIdentity`] is a seeded [`SoftwareKemIdentity`] whose every
 //!   `open()` hands out a [`CountingKemProvider`] on the identity's one
 //!   counter.

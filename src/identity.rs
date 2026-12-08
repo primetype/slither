@@ -466,7 +466,8 @@ impl SoftwareCurve for X25519 {
 ///
 /// [`Identity::open`] mints one per handshake, seeded from a fresh
 /// sub-seed it draws from the identity's `R` (see [`SoftwareIdentity`]);
-/// nothing else constructs one. It implements `CryptoKeyProvider` and
+/// its one constructor is private to this module, so nothing outside the
+/// module constructs one. It implements `CryptoKeyProvider` and
 /// `DhProvider` for every [`SoftwareCurve`], and its private key is a
 /// [`SoftwareKey`].
 ///

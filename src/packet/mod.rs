@@ -11,10 +11,8 @@
 //! consulted, no frame is parsed. If a file in this module needs to know
 //! what a *connection* is, something has gone in the wrong place.
 //!
-//! [`Handshake`] is the one item that names hiss's DH state machines (the
-//! KEM family's are named by its crate-private counterpart in
-//! `kem_handshake`, ruling 291, in the same way), and it names them without
-//! stepping them: the trait **declares** the ladder's shape
+//! [`Handshake`] is the one public item that names hiss's state machine, and
+//! it names it without stepping it: the trait **declares** the ladder's shape
 //! so that a suite-generic `core::Endpoint<I>` can call transitions that
 //! `hiss::noise!` emits as *inherent* methods on generated types.
 //! [`crate::channel!`] stamps the single `impl`, and that expansion lands
@@ -47,7 +45,9 @@ pub(crate) mod mac;
 pub(crate) mod payload;
 
 // The KEM packet family (rulings 288, 289) and its handshake seam (ruling
-// 291): crate-private, and not called from the DH path.
+// 291): crate-private, and not called from the DH path. `kem_handshake`'s
+// `KemHandshake` is `Handshake`'s crate-private counterpart: it names
+// hiss's KEM state machines the same way, without stepping them.
 pub(crate) mod fragment;
 pub(crate) mod kem_gate;
 pub(crate) mod kem_handshake;

@@ -773,7 +773,6 @@ const _: () = assert!(ACK_ELICITING_PER_ACK <= ACK_COALESCE_MAX);
 /// counts to it at compile time; the per-suite sizes are derived from hiss
 /// in [`kem_suite`](crate::packet::kem_suite).
 pub(crate) mod kem {
-
     use super::{
         MAC1_LEN, PKT_DATA, PKT_HANDSHAKE_INIT, PKT_HANDSHAKE_RESP, PKT_RESERVED_COOKIE,
         PKT_RESERVED_UNUSED,

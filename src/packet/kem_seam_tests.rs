@@ -3,9 +3,9 @@
 //! software KEM identity, and the counting KEM test provider (rulings 288,
 //! 291, 292, 293, 296, 298 and 303).
 //!
-//! Written from the rulings, whose sentences the doc comments quote, not
-//! from the implementation. Every expected count is a literal; nothing is
-//! asserted against a formula the implementation uses.
+//! The doc comments quote the rulings each test pins. Every expected
+//! count is a literal; nothing is asserted against a formula the
+//! implementation uses.
 //!
 //! Deterministic throughout: seeded `ChaCha20Rng` only, no clock, no sleep,
 //! no network, no file access beyond `include_str!`.
@@ -291,9 +291,9 @@ fn join_resp<S: KemHandshake>(
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T1-T4: a full handshake through the seam, the fragment codec and the
-// gate (ruling 291: the responder splits the `into_unverified` transport
-// into the datagram halves)
+// A full handshake completes through the seam, the fragment codec and
+// the gate (ruling 291: the responder splits the `into_unverified`
+// transport into the datagram halves)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// One full handshake on suite `S` with both ends on `CountingKemIdentity`
@@ -398,7 +398,7 @@ fn kem_handshake_completes_through_the_seam_768_ikpsk1() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T5: the provider-call table (ruling 292)
+// Each verb's provider calls (ruling 292)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// Every step's cumulative `(calls, encaps, decaps)` on both roles.
@@ -461,7 +461,7 @@ fn intro_costs_one_decapsulation_and_complete_none() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T6: a pattern mismatch (ruling 288 open point 3)
+// A pattern mismatch dies after one decapsulation (ruling 288 open point 3)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// A message 1 of pattern `A` at a responder of pattern `B`, same
@@ -534,7 +534,8 @@ fn pattern_mismatch_dies_after_exactly_one_decapsulation() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T7: forged records (ruling 291's spike, re-tested)
+// Forged records never open and leave the receive half usable (ruling
+// 291's spike, re-tested)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// How the two ends split their transports.
@@ -739,7 +740,7 @@ fn join_doc<'a>(lines: impl Iterator<Item = &'a str>, marker_len: usize) -> Stri
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T8: the claim is read, never released, and hiss's confirmation path is
+// The claim is read, never released, and hiss's confirmation path is
 // not used (ruling 291)
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -777,7 +778,8 @@ fn responder_never_calls_confirm_vouch_or_remote_static() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T9: a replayed message 1 (ruling 303)
+// A replayed message 1's answer does not open the original session
+// (ruling 303)
 // ═══════════════════════════════════════════════════════════════════════
 
 fn replay<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
@@ -843,7 +845,8 @@ fn replayed_msg1_answer_is_unopenable_by_the_original_initiator() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T10, T11: decapsulation faults (ruling 293)
+// A decapsulation fault surfaces as `Crypto` and ends that read, in
+// either role (ruling 293)
 // ═══════════════════════════════════════════════════════════════════════
 
 fn is_injected(e: &HandshakeError) -> bool {
@@ -958,7 +961,7 @@ fn initiator_msg2_decap_fault_ends_that_read() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T12: the shared static (ruling 296)
+// The static is shared by handle, never copied per handshake (ruling 296)
 // ═══════════════════════════════════════════════════════════════════════
 
 fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
@@ -1036,7 +1039,8 @@ fn shared_static_is_not_copied_per_mid_state() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T13: a !Send provider (ruling 291)
+// A provider that is neither `Send` nor `Sync` drives a handshake
+// (ruling 291)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// Ruling 291 (L632): "a consumer must therefore be able to implement
@@ -1096,7 +1100,8 @@ fn not_send_provider_drives_a_handshake() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T14: the software KEM identity's documentation (rulings 298, 303)
+// The software KEM identity documents what a predictable generator costs
+// and how it must be seeded (rulings 298, 303)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// Ruling 298 (L1514): "the identity generator is seeded from the operating
@@ -1172,7 +1177,8 @@ fn kem_identity_docs_state_auth_cost_and_os_seeding() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T15: fragments are keyed on the recipient (driver/codec self-check)
+// Fragments are keyed on the recipient (a self-check of this file's
+// driver and the codec)
 // ═══════════════════════════════════════════════════════════════════════
 
 fn keyed_on_recipient<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
@@ -1237,7 +1243,7 @@ fn fragments_are_keyed_on_the_recipient() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T16: wrong lengths never reach the provider
+// Wrong lengths never reach the provider
 // ═══════════════════════════════════════════════════════════════════════
 
 fn wrong_lengths<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
@@ -1317,7 +1323,7 @@ fn seam_rejects_wrong_lengths_without_a_provider_call() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T17: the seam's split honours its epoch (ruling 291)
+// The seam's split honours its epoch (ruling 291)
 // ═══════════════════════════════════════════════════════════════════════
 
 fn epoch_split<S, M>()
@@ -1380,7 +1386,8 @@ fn seam_split_ratchets_on_the_epoch_it_is_given() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T18, T19: source fences on the identity seam
+// Source fences: no `Send` or `Sync` bound on the seam, and no second
+// generator construction site
 // ═══════════════════════════════════════════════════════════════════════
 
 /// Ruling 291 (L632): the identity seam's "rule of no `Send` bound". Neither
@@ -1445,7 +1452,7 @@ fn kem_identity_has_no_second_generator_construction_site() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T20: one identity, concurrent handshakes, both roles
+// One identity serves concurrent handshakes in both roles
 // ═══════════════════════════════════════════════════════════════════════
 
 fn concurrent<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
@@ -1491,7 +1498,7 @@ fn one_identity_serves_concurrent_handshakes_in_both_roles() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T21: unequal PSKs (ruling 303)
+// Unequal PSKs fail at `complete` (ruling 303)
 // ═══════════════════════════════════════════════════════════════════════
 
 fn psk_runs<S: KemHandshake<Kem: SoftwareKem, Psk = Psk>>() {

@@ -17,9 +17,10 @@
 //! the macros are invoked only by tests until an endpoint declares a KEM
 //! suite. Each declaration also stamps its suite's
 //! [`KemHandshake`](super::kem_handshake::KemHandshake) impl through
-//! `__kem_handshake_impl!`: that trait is the handshake seam (ruling 288
-//! item 8's), and it lives in its own module. Its public shape is ruling
-//! 291 open point 2, which is not yet ruled.
+//! `__kem_handshake_impl!`: that trait is the handshake seam, which ruling
+//! 288 item 8 puts out of its own scope and leaves to ruling 291 and the
+//! build order; it lives in its own module. Its public shape is ruling 291
+//! open point 2, which is not yet ruled.
 //!
 //! # The fragment-index bound lives here, once
 //!
@@ -128,9 +129,11 @@ pub(crate) fn resp_frag_len<K: KemChannel>(index: usize) -> Option<usize> {
 /// ```
 ///
 /// Expands, in the caller's module, to hiss's `PqIK` state machine (wire
-/// name `"pqIK"`, carrying §5.2's 12-byte payload on message 1) and a unit
+/// name `"pqIK"`, carrying §5.2's 12-byte payload on message 1); a unit
 /// struct `Name` implementing [`KemChannel`], with compile-time assertions
-/// tying its sizes to hiss's. One invocation per module, since each stamps
+/// tying its sizes to hiss's; and `Name`'s
+/// [`KemHandshake`](super::kem_handshake::KemHandshake) impl over that
+/// machine, with `Psk = ()`. One invocation per module, since each stamps
 /// a type named `PqIK`. Crate-internal: never exported from the crate,
 /// reached only through this module's `pub(crate) use`.
 macro_rules! kem_channel {
@@ -171,10 +174,13 @@ macro_rules! kem_channel {
 /// Rulings 288 items 5 and 9, 289.
 ///
 /// The same grammar and expansion as [`kem_channel!`], stamping hiss's
-/// `PqIKpsk1` machine (wire name `"pqIKpsk1"`). The `psk` token puts no
-/// bytes on the wire, so the sizes equal `pqIK`'s over the same triple
-/// (ruling 288 item 5: *"Within one parameter set the two patterns' wire
-/// lengths coincide"*); the protocol names differ.
+/// `PqIKpsk1` machine (wire name `"pqIKpsk1"`), the marker type with its
+/// [`KemChannel`] impl and assertions, and its
+/// [`KemHandshake`](super::kem_handshake::KemHandshake) impl, with
+/// `Psk = hiss::psk::Psk`. The `psk` token puts no bytes on the wire, so the
+/// sizes equal `pqIK`'s over the same triple (ruling 288 item 5: *"Within
+/// one parameter set the two patterns' wire lengths coincide"*); the
+/// protocol names differ.
 macro_rules! kem_channel_psk {
     (
         $(#[$meta:meta])*
