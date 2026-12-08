@@ -199,7 +199,10 @@ fn real_msg1(initiator: &mut Ep, now: Instant, responder: &Ep) -> Vec<u8> {
     initiator.ep.start_attempt(now, id);
     let tx = initiator.drain().transmits();
     assert_eq!(tx.len(), 1, "fixture: one message 1 on the wire");
-    assert_eq!(tx[0].0, responder.addr, "fixture: sent to the dialled address");
+    assert_eq!(
+        tx[0].0, responder.addr,
+        "fixture: sent to the dialled address"
+    );
     assert_eq!(tx[0].1.len(), 196, "fixture: an INIT packet is 196 bytes");
     tx[0].1.clone()
 }
@@ -256,7 +259,10 @@ fn bucket_refills_lazily_without_a_timer() {
         sy += oy.intros().len();
         dy = Some(oy.deadline);
     }
-    assert_eq!(sx, 16, "the default bucket admits its burst of 16 at one instant");
+    assert_eq!(
+        sx, 16,
+        "the default bucket admits its burst of 16 at one instant"
+    );
     assert_eq!(x.drops(), 1, "the 17th is dropped and counted");
     assert_eq!(sy, 17, "an unlimited bucket admits all 17");
     assert_eq!(y.drops(), 0);
@@ -315,7 +321,11 @@ fn flood_reads_exactly_burst_on_a_dh_suite() {
         let _ = b.ep.read_identity(t, *id);
     }
     assert_eq!(ids.len(), 16, "(a) the bucket admits 16 of 64 copies");
-    assert_eq!(b.dhs.get(), 16, "(a) 16 static-key reads, one per admitted copy");
+    assert_eq!(
+        b.dhs.get(),
+        16,
+        "(a) 16 static-key reads, one per admitted copy"
+    );
     assert_eq!(b.drops(), 48, "(a) 48 copies dropped");
 
     // (b) EAGER: every copy comes from a hinted source.
@@ -333,7 +343,11 @@ fn flood_reads_exactly_burst_on_a_dh_suite() {
     for _ in 0..40u32 {
         let _ = b2.feed(t, h, &msg1);
     }
-    assert_eq!(b2.dhs.get(), 16, "(b) 16 eager reads, one per admitted copy");
+    assert_eq!(
+        b2.dhs.get(),
+        16,
+        "(b) 16 eager reads, one per admitted copy"
+    );
     assert_eq!(b2.drops(), 24, "(b) 24 copies dropped");
 
     // (c) CONTROL: (a) on an unlimited bucket.
@@ -398,10 +412,9 @@ fn dial_completes_with_an_empty_bucket() {
     let _ = a.feed(t, ip(1), &d);
     assert_eq!(a.drops(), 1, "a's bucket is empty");
 
-    let (conn, _c) = a
-        .ep
-        .mint_pending(t, b.addr, b.pk, ())
-        .expect("mint_pending");
+    let (conn, _c) =
+        a.ep.mint_pending(t, b.addr, b.pk, ())
+            .expect("mint_pending");
     a.ep.start_attempt(t, conn);
     let tx = a.drain().transmits();
     assert_eq!(tx.len(), 1);
@@ -426,7 +439,11 @@ fn dial_completes_with_an_empty_bucket() {
         out.installs().contains(&conn),
         "a's dial completes on an empty bucket: message 2 is not charged"
     );
-    assert_eq!(a.drops(), 1, "neither a's message 1 nor its message 2 is counted");
+    assert_eq!(
+        a.drops(),
+        1,
+        "neither a's message 1 nor its message 2 is counted"
+    );
 }
 
 /// **T5.** The counter counts drops and only drops.
@@ -613,7 +630,10 @@ fn admissions_over_a_window_equal_burst_plus_rate_times_t() {
         let d = b.forged(k + 1);
         surfaced += b.surfaced(t + ms(7 * u64::from(k)), ip(k), &d);
     }
-    assert_eq!(surfaced, 116, "(b) the fractional remainder is kept as time");
+    assert_eq!(
+        surfaced, 116,
+        "(b) the fractional remainder is kept as time"
+    );
     assert_eq!(b.drops(), 171, "(b) 287 - 116");
 
     // (c) the upper side, as a property over pseudo-random schedules.
@@ -631,7 +651,7 @@ fn admissions_over_a_window_equal_burst_plus_rate_times_t() {
             let r = rng.next();
             // Gaps in 0..9 ms at nanosecond grain, a quarter of them 0
             // (repeated instants).
-            if r % 4 != 0 {
+            if !r.is_multiple_of(4) {
                 now_ns += (r >> 8) % 9_000_000;
             }
             if e.ep.charge_message1(t + ns(now_ns)) {
@@ -641,8 +661,7 @@ fn admissions_over_a_window_equal_burst_plus_rate_times_t() {
         for i in 0..admitted.len() {
             for j in i..admitted.len() {
                 let window = u128::from(admitted[j] - admitted[i]);
-                let allowed =
-                    u128::from(burst) + u128::from(rate) * window / 1_000_000_000;
+                let allowed = u128::from(burst) + u128::from(rate) * window / 1_000_000_000;
                 let count = (j - i + 1) as u128;
                 assert!(
                     count <= allowed,
@@ -677,11 +696,19 @@ fn a_long_idle_never_fills_past_burst() {
     let mut e = Ep::responder(t, Config::new());
     assert_eq!(flood(&mut e, t, 0, 16), 16, "a fresh bucket is full");
     assert_eq!(e.drops(), 0);
-    assert_eq!(flood(&mut e, t + hour, 100, 40), 16, "an hour refills 16, no more");
+    assert_eq!(
+        flood(&mut e, t + hour, 100, 40),
+        16,
+        "an hour refills 16, no more"
+    );
     assert_eq!(e.drops(), 24);
 
     let mut f = Ep::responder(t, Config::new());
-    assert_eq!(flood(&mut f, t + hour, 0, 40), 16, "an idle full bucket banks nothing");
+    assert_eq!(
+        flood(&mut f, t + hour, 0, 40),
+        16,
+        "an idle full bucket banks nothing"
+    );
     assert_eq!(f.drops(), 24);
 }
 
@@ -728,16 +755,23 @@ fn staged_verbs_are_never_charged() {
     let ids = e.feed(t, ip(0), &msg1).intros();
     assert_eq!(ids.len(), 1);
     let id1 = ids[0];
-    assert_eq!(flood(&mut e, t, 1, 16), 15, "15 of 16 fit in the remaining tokens");
+    assert_eq!(
+        flood(&mut e, t, 1, 16),
+        15,
+        "15 of 16 fit in the remaining tokens"
+    );
     assert_eq!(e.drops(), 1, "the bucket is now empty");
 
-    assert!(e.ep.read_identity(t, id1).is_ok(), "read_identity on an empty bucket");
-    assert!(e.ep.authenticate(t, id1, ()).is_ok(), "authenticate on an empty bucket");
-    assert!(e.ep.accept(t, id1).is_ok(), "accept on an empty bucket");
     assert!(
-        !e.drain().transmits().is_empty(),
-        "accept sends message 2"
+        e.ep.read_identity(t, id1).is_ok(),
+        "read_identity on an empty bucket"
     );
+    assert!(
+        e.ep.authenticate(t, id1, ()).is_ok(),
+        "authenticate on an empty bucket"
+    );
+    assert!(e.ep.accept(t, id1).is_ok(), "accept on an empty bucket");
+    assert!(!e.drain().transmits().is_empty(), "accept sends message 2");
     assert_eq!(e.drops(), 1, "the three verbs are not charged");
     assert_eq!(flood(&mut e, t, 100, 1), 0, "no token was refunded");
     assert_eq!(e.drops(), 2);
