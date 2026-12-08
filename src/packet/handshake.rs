@@ -32,7 +32,7 @@
 //! Every state type is a GAT over the provider, bounded by the provider
 //! trait both families share (`CryptoKeyProvider`), so the core's bound is
 //! one clause rather than a provider parameter carried on every `impl`
-//! block and every function. that clause is `I: Identity`,
+//! block and every function. That clause is `I: Identity`,
 //! whose `Suite` is bounded [`HandshakeSteps<Self::Provider>`](HandshakeSteps);
 //! the ladder carries only the verbs, where the stamp's `DhProvider` or
 //! `KemProvider` bound is in scope. [`Transport`](Handshake::Transport),
@@ -204,18 +204,18 @@ pub trait SessionKeys {
 /// never reaches here — it dies at the length gate or mac1, at zero DH and
 /// zero allocations.
 ///
-/// the items this doc describes
-/// moved. The session half (`Seal`, `Open`, `next_counter`, `session_id`,
-/// `seal`, `open`) is on [`SessionKeys`]; the provider-consuming
-/// verbs — the ones returning `Vec<u8>` — are on [`HandshakeSteps`]. What
-/// stays here is provider-free and session-free:
-/// the rung types (GATs over the provider, P-ii), [`Psk`](Self::Psk),
-/// [`Transport`](Self::Transport), the family-sorted outputs and their
-/// classifiers (P-ii), and the two splits.
+/// Some of the items this doc describes have moved. The session half
+/// (`Seal`, `Open`, `next_counter`, `session_id`, `seal`, `open`) is on
+/// [`SessionKeys`], and the seven handshake steps (the provider-consuming
+/// verbs, the ones returning `Vec<u8>`) live on
+/// [`HandshakeSteps<P>`](HandshakeSteps). What stays here is provider-free
+/// and session-free: the rung types (GATs over the provider),
+/// [`Psk`](Self::Psk), [`Transport`](Self::Transport), the family-sorted
+/// outputs and their classifiers, and the two splits.
 pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// The initiator before msg1 is written. `IKInitiatorMsg1<P>`.
     ///
-    /// the five rungs are GATs bounded by the provider trait
+    /// The five rungs are GATs bounded by the provider trait
     /// both families share; only the transitions, on
     /// [`HandshakeSteps<P>`](HandshakeSteps), need `DhProvider` or `KemProvider`.
     type Initiator<P: CryptoKeyProvider<Self::Curve>>;
@@ -253,13 +253,13 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
 
     /// The completed handshake, before the datagram split. Provider-free.
     ///
-    /// a transport whose peer is **proven** — the initiator's
+    /// A transport whose peer is **proven** — the initiator's
     /// on both families, and the responder's on a DH suite only. The KEM
     /// responder never holds one (ruling 292 item 3): it ends in
     /// [`Pending`](Self::Pending).
     type Transport;
 
-    /// the KEM responder's **unconfirmed**
+    /// The KEM responder's **unconfirmed**
     /// end, hiss's `PendingTransport` (ruling 291). [`Never`] on a DH
     /// suite, so no DH value can ever be one.
     ///
@@ -267,12 +267,12 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     #[doc(hidden)]
     type Pending;
 
-    /// the family witnesses. A DH suite sets
+    /// The family witnesses. A DH suite sets
     /// `DhOnly = ()` and `KemOnly = Never`; a KEM suite the
     /// reverse. They are what makes the other family's arm of
     /// [`ByFamily`] uninhabited on a given suite, so a stamp cannot
-    /// hand generic code the wrong family's value (the compiler refuses it,
-    /// E0271 in the brief's toys).
+    /// hand generic code the wrong family's value (the compiler refuses it
+    /// with E0271).
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
@@ -283,20 +283,20 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     #[doc(hidden)]
     type KemOnly: Copy;
 
-    /// the initiator's static as message 1 names it. On a DH
+    /// The initiator's static as message 1 names it. On a DH
     /// suite today's type, the public key itself (`complete` proves it). On
     /// a KEM suite hiss's `Claimed<PublicKey>` (ruling 291).
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
     type ClaimedStatic: Clone;
-    /// message 1's payload as `complete` returns it. On a DH
+    /// Message 1's payload as `complete` returns it. On a DH
     /// suite today's `[u8; 12]`; on a KEM suite hiss's `Claimed<[u8; 12]>`.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
     type ClaimedPayload;
-    /// what `write_msg2` leaves the responder with. On a DH
+    /// What `write_msg2` leaves the responder with. On a DH
     /// suite today's [`Transport`](Self::Transport); on a KEM suite the
     /// unconfirmed [`Pending`](Self::Pending).
     ///
@@ -304,24 +304,24 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     #[doc(hidden)]
     type ResponderEnd;
 
-    /// a read-only view of the claimed static, for refusal
+    /// A read-only view of the claimed static, for refusal
     /// decisions only (ruling 291: a KEM claim may be read, never stored as
     /// the peer's identity).
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
     fn static_view(claimed: &Self::ClaimedStatic) -> &PublicKeyFor<Self>;
-    /// classify the claimed static by family.
+    /// Classify the claimed static by family.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
     fn static_by_family(claimed: Self::ClaimedStatic) -> ClaimedStaticByFamily<Self>;
-    /// classify message 1's payload by family.
+    /// Classify message 1's payload by family.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
     fn payload_by_family(payload: Self::ClaimedPayload) -> ClaimedPayloadByFamily<Self>;
-    /// classify the responder's end by family.
+    /// Classify the responder's end by family.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
@@ -334,7 +334,7 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
         epoch_size: NonZeroU64,
     ) -> (Self::Seal, Self::Open);
 
-    /// the KEM responder's split, slice 2's
+    /// The KEM responder's split, slice 2's
     /// unverified-halves split moved here unchanged — hiss's
     /// `PendingTransport::into_unverified` then `into_datagram_with_epoch`,
     /// in one expression (ruling 291), so the unverified transport never
@@ -351,7 +351,7 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     ) -> (Self::Seal, Self::Open);
 }
 
-/// the uninhabited type. A suite's
+/// The uninhabited type. A suite's
 /// witness for the family it is not.
 ///
 /// Not public API: may change until the KEM publication slice.
@@ -359,12 +359,12 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Never {}
 
-/// a ladder output, sorted by family. On
+/// A ladder output, sorted by family. On
 /// any one suite exactly one arm is inhabited, because the other arm's
 /// witness is [`Never`] ([`Handshake::DhOnly`] /
 /// [`Handshake::KemOnly`]). Generic code cannot see which (the
-/// projection is opaque), so it must write both arms: a KEM placeholder is
-/// mandatory and visible.
+/// projection is opaque), so it must write both arms: the KEM arm of a
+/// path not built yet is mandatory and visible.
 ///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]
@@ -385,7 +385,7 @@ impl<S: Handshake + ?Sized, D: Clone, K: Clone> Clone for ByFamily<S, D, K> {
 }
 
 impl<S: Handshake + ?Sized, T> ByFamily<S, T, ::hiss::noise::Claimed<T>> {
-    /// the value for a refusal-only read: a DH value as is, a
+    /// The value for a refusal-only read: a DH value as is, a
     /// KEM claim through hiss's `Claimed::unverified` (ruling 291).
     ///
     /// Not public API: may change until the KEM publication slice.
@@ -398,13 +398,13 @@ impl<S: Handshake + ?Sized, T> ByFamily<S, T, ::hiss::noise::Claimed<T>> {
     }
 }
 
-/// the claimed static, by family.
+/// The claimed static, by family.
 ///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]
 pub type ClaimedStaticByFamily<S> =
     ByFamily<S, PublicKeyFor<S>, ::hiss::noise::Claimed<PublicKeyFor<S>>>;
-/// message 1's payload, by family.
+/// Message 1's payload, by family.
 ///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]
@@ -413,7 +413,7 @@ pub type ClaimedPayloadByFamily<S> = ByFamily<
     [u8; constants::MSG1_PAYLOAD_LEN],
     ::hiss::noise::Claimed<[u8; constants::MSG1_PAYLOAD_LEN]>,
 >;
-/// the responder's end, by family.
+/// The responder's end, by family.
 ///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]
@@ -425,8 +425,14 @@ pub type ResponderEndByFamily<S> =
 /// parameter**, so each stamped impl has its own `DhProvider` or
 /// `KemProvider` bound in scope where it calls hiss's inherent methods.
 /// [`Handshake`] keeps the provider-free items, the rung types among them
-/// (P-ii: GATs there, so that code generic over the suite with two
-/// provider bounds still infers the provider, probe L's K3).
+/// (GATs there, so that code generic over the suite with two provider
+/// bounds still infers the provider).
+///
+/// Code generic over the suite that calls steps with two provider types
+/// carries one bound per provider type: `S: HandshakeSteps<P1> +
+/// HandshakeSteps<P2>`. The DH stamp ([`crate::channel!`] and
+/// [`crate::channel_psk!`]) implements this trait for every
+/// `P: DhProvider<Curve>` of the suite's curve.
 ///
 /// The `Vec<u8>` returns carry the **Noise message only**, as
 /// [`Handshake`]'s own documentation explains.

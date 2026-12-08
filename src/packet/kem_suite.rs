@@ -10,14 +10,14 @@
 //! hiss's KEM and cipher constants and ruling 288 item 7's formulas — and
 //! asserted at compile time against hiss's own computed message sizes.
 //!
-//! each declaration also stamps
+//! Each declaration also stamps
 //! the suite's impls of the **public** traits a DH suite implements —
 //! [`SessionKeys`](crate::packet::SessionKeys),
 //! [`Handshake`](crate::packet::Handshake) and
 //! [`HandshakeSteps<P>`](crate::packet::HandshakeSteps) for every
 //! `P: KemProvider` — through `__kem_handshake_impl!`. The encoding of
-//! shape (ii), every `Probe` name, and what `Channel::INIT_PACKET_LEN` /
-//! `RESP_PACKET_LEN` mean on a KEM suite are not ruled: the stamp defines
+//! shape (ii), the names it introduces, and what `Channel::INIT_PACKET_LEN`
+//! / `RESP_PACKET_LEN` mean on a KEM suite are not ruled: the stamp defines
 //! those two constants as compile-time tripwires.
 //!
 //! **Crate-private.** The macros and [`KemChannel`] are not reachable from
@@ -49,7 +49,7 @@ use crate::packet::Channel;
 /// A KEM-family suite's extension of [`Channel`]: the parameter set and
 /// the sizes ruling 289 adds for fragmentation. Crate-private.
 ///
-/// the suite's [`Channel`] impl now carries the cipher, the
+/// The suite's [`Channel`] impl now carries the cipher, the
 /// hash, the protocol name and the sizes ruling 288 item 7 derives
 /// (`STATIC_PUBLIC_LEN`, `AEAD_TAG_LEN`, `MSG1_LEN`, `MSG2_LEN`), one copy
 /// for both families; this trait keeps only what [`Channel`] lacks. Whether
@@ -270,10 +270,10 @@ macro_rules! __kem_channel_impl {
             // fits one datagram, ruling 288). Evaluating either for a KEM
             // suite is a compile error (E0080). rustc reports each constant
             // once, naming only the first instantiated reader, so the list
-            // of readers is found by iterating, not from one build (P-ii
-            // stage P3's notes record it). The endpoint core reads the two
-            // optional one-datagram lengths below instead, which is how a KEM endpoint
-            // compiles without a value being chosen here.
+            // of readers is found by iterating, not from one build. The
+            // endpoint core reads the two optional one-datagram lengths
+            // below instead, which is how a KEM endpoint compiles without a
+            // value being chosen here.
             const INIT_PACKET_LEN: usize = ::core::panic!(
                 "OPEN (ruling 307): Channel::INIT_PACKET_LEN has no meaning ruled for a KEM suite"
             );
@@ -399,7 +399,7 @@ macro_rules! __kem_handshake_impl {
             // message 2 opens. The responder ends in `Pending`.
             type Transport = ::hiss::noise::Transport<$mach>;
 
-            // the KEM family's outputs. The responder's claims
+            // The KEM family's outputs. The responder's claims
             // stay hiss `Claimed` values and its end stays hiss's
             // `PendingTransport` (rulings 291 and 292); the DH-only witness
             // is uninhabited.
@@ -557,7 +557,7 @@ macro_rules! __kem_handshake_impl {
             }
         }
 
-        // the KEM suite's session half -- the same trait a DH suite
+        // The KEM suite's session half -- the same trait a DH suite
         // implements, with the parameter set's encapsulation key as the
         // peer key. Seal/Open are the datagram halves both splits return
         // (`into_unverified_halves` for the responder's pending end,

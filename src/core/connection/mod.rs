@@ -315,11 +315,21 @@ struct PathPacked {
 /// its caller. Every classical suite keeps today's arming through
 /// [`Self::dh`].
 ///
-/// Since the session split, the core's type admits a KEM suite, so the
-/// type no longer keeps a KEM session out of it (ruling 292 item 2). What
-/// does: the only callers of the `*_with_credit` entry points are the two
-/// DH entry points below, and no `AnchorCredit` literal exists outside
-/// test code; a source fence in `tests_session_split.rs` pins both.
+/// Since the session split, the core's type admits a KEM suite,
+/// and since seam part two a KEM suite implements `Channel`, so
+/// the two DH entry points below compile for one as well and
+/// would arm it with [`Self::dh`]'s zero KEM credit. Neither the
+/// type nor those entry points keep a KEM session out of the
+/// core any longer (ruling 292 item 2). What does, until slices
+/// S4 to S7 build the KEM paths, is the endpoint at run time:
+/// its packet gate drops a classical Init or Resp on a KEM
+/// suite, `mint_pending` refuses a KEM dial, and the stage-0,
+/// accept, eager-read and simultaneous-open KEM arms refuse
+/// before any `Install` is emitted or any connection built. A
+/// source fence in `tests_session_split.rs` still pins that the
+/// `*_with_credit` entry points have only the two DH callers and
+/// that `dh` is the only constructor; it no longer implies the
+/// conclusion above on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnchorCredit {
     /// Bytes credited as received from the anchor (the accepted msg1).
@@ -329,18 +339,20 @@ pub(crate) struct AnchorCredit {
 }
 
 impl AnchorCredit {
-    /// The DH suite's credit: today's `C::INIT_PACKET_LEN` /
-    /// `C::RESP_PACKET_LEN`, unchanged. The **suite's** lengths, not the
-    /// flat `constants::*_PACKET_LEN`: see the comment at the accept
-    /// arming in [`Connection::established_with_credit`].
+    /// The DH suite's credit: the **suite's** lengths, not the flat
+    /// `constants::*_PACKET_LEN`: see the comment at the accept arming in
+    /// [`Connection::established_with_credit`].
     ///
     /// On a KEM-family suite it returns zero credit, fail-closed, without
-    /// reading either length (working call P2.1): the KEM amounts are
-    /// ruling 301's, built by slice S5. A DH-family suite reads the
-    /// optional one-datagram lengths, which default to exactly
-    /// `C::INIT_PACKET_LEN` / `C::RESP_PACKET_LEN`.
+    /// reading either length: the KEM amounts are ruling 301's, built by
+    /// slice S5. A DH-family suite reads the optional one-datagram lengths
+    /// `C::INIT_DATAGRAM_LEN` / `C::RESP_DATAGRAM_LEN`, which equal
+    /// `C::INIT_PACKET_LEN` / `C::RESP_PACKET_LEN` unless a hand-written
+    /// suite overrides them; an override to `None` arms the connection
+    /// with zero credit.
     pub(crate) fn dh<C: crate::packet::Channel>() -> Self {
         if <C::Family as crate::packet::FamilyKind>::IS_KEM {
+            // KEM arm, built by slice S5 (ruling 301's KEM constructor).
             return Self { init: 0, resp: 0 };
         }
         match (C::INIT_DATAGRAM_LEN, C::RESP_DATAGRAM_LEN) {
@@ -361,6 +373,10 @@ impl AnchorCredit {
 /// every production caller (the endpoint's staged accept, the shell
 /// driver's `Install` delivery) and every existing test reaches the core
 /// through them, so the credit has one source.
+///
+/// Since seam part two they also compile for a KEM suite; no production
+/// path reaches them with one, because the endpoint emits no KEM `Install`
+/// until slice S5 (see `AnchorCredit`).
 impl<C: SessionKeys + crate::packet::Channel> Connection<C> {
     /// A connection `accept()` returned, on a DH suite: see
     /// [`established_with_credit`](Self::established_with_credit).

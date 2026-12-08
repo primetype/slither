@@ -466,8 +466,8 @@ impl<I: Identity> Endpoint<I> {
                 tracing::warn!(
                     target: "slither::io",
                     verb,
-                    // An operator-facing label, kept as it was when the verbs lived on
-                    // `Handshake` (working call P2.4), whichever trait carries them now.
+                    // The label is operator-facing and kept as it was when the
+                    // steps lived on `Handshake`, whichever trait carries them now.
                     stage = "Handshake::responder",
                     %error,
                     "the responder machine would not build on our static"

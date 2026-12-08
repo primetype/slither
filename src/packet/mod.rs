@@ -45,7 +45,7 @@ pub(crate) mod mac;
 pub(crate) mod payload;
 
 // The KEM packet family (rulings 288, 289) and its handshake seam (ruling
-// 291): crate-private, and not called from the DH path. a
+// 291): crate-private, and not called from the DH path. A
 // KEM suite now implements the same public traits a DH suite does
 // (`Channel`, `SessionKeys`, `Handshake`, `HandshakeSteps<P>`);
 // `kem_handshake` keeps only type aliases and a test-only alias trait.
@@ -201,8 +201,9 @@ pub(crate) fn classify<C: Channel>(dgram: &[u8]) -> Option<Inbound<'_>> {
     //    the two fixed-size handshake types, a range for Data.
     match packet_type {
         constants::PKT_HANDSHAKE_INIT => {
-            // KEM arm, built by slice S4. A suite with no classical
-            // initiation packet admits none: the `?` is the drop.
+            // KEM arm, built by slice S4. A KEM suite has no classical
+            // initiation packet, so the family check is the drop: the gate
+            // never reads the KEM tripwire `INIT_PACKET_LEN`.
             if <C::Family as FamilyKind>::IS_KEM {
                 return None;
             }
@@ -223,8 +224,9 @@ pub(crate) fn classify<C: Channel>(dgram: &[u8]) -> Option<Inbound<'_>> {
         }
 
         constants::PKT_HANDSHAKE_RESP => {
-            // KEM arm, built by slice S6. A suite with no classical
-            // response packet admits none: the `?` is the drop.
+            // KEM arm, built by slice S6. A KEM suite has no classical
+            // response packet, so the family check is the drop: the gate
+            // never reads the KEM tripwire `RESP_PACKET_LEN`.
             if <C::Family as FamilyKind>::IS_KEM {
                 return None;
             }

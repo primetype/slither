@@ -61,7 +61,6 @@ impl FamilyKind for hiss::curve::Kem {
 
 mod family_kind_sealed {
     /// Seals [`FamilyKind`](super::FamilyKind) to hiss's two family markers.
-    /// Seals [`FamilyKind`](super::FamilyKind) to hiss's two family markers.
     pub trait Sealed {}
     impl Sealed for hiss::curve::Dh {}
     impl Sealed for hiss::curve::Kem {}
@@ -99,7 +98,9 @@ pub trait Channel {
     #[doc(hidden)]
     type Family: FamilyKind;
 
-    /// The DH curve.
+    /// The suite's curve: its DH curve, or its ML-KEM parameter set, of
+    /// the family [`Family`](Self::Family) names. `channel!` and
+    /// `channel_psk!` declare a DH curve.
     ///
     /// `PublicKey: AsRef<[u8]>` is §2.4's canonical-encoding requirement,
     /// expressed slither-side because `hiss::curve::Curve` bounds
@@ -155,25 +156,35 @@ pub trait Channel {
     /// length and nothing else (ruling 65).
     const RESP_PACKET_LEN: usize;
 
-    /// the length §3.1's gate admits for a
-    /// `PKT_HANDSHAKE_INIT` on this suite, or `None` when the suite has no
-    /// classical (single-datagram) initiation packet at all.
+    /// The length §3.1's gate admits for a `PKT_HANDSHAKE_INIT` on this
+    /// suite: `None` on a suite whose initiation packet is not one
+    /// datagram, and [`INIT_PACKET_LEN`](Self::INIT_PACKET_LEN) on every
+    /// DH suite.
     ///
     /// Defaults to `Some(INIT_PACKET_LEN)`, so every classical suite gets
-    /// today's value without a line of its own. The KEM stamp sets `None`
-    /// and leaves [`INIT_PACKET_LEN`](Self::INIT_PACKET_LEN) a compile-time
-    /// tripwire: what that constant means on a KEM suite is OPEN (ruling
-    /// 307), and this item decides nothing about it. It exists so that the
-    /// endpoint core, which is generic over every identity, can drop a
-    /// classical packet on a KEM suite without reading the tripwire. The
-    /// name and the item itself are placeholders.
+    /// today's value without a line of its own, and **every DH-family
+    /// suite must keep the default**. On a DH-family suite the packet gate
+    /// and the anti-amplification credit read this constant in place of
+    /// `INIT_PACKET_LEN`, so `None` there drops every classical Init and
+    /// credits an accepted initiation nothing. The KEM stamp sets `None`
+    /// and leaves `INIT_PACKET_LEN` a compile-time tripwire: what that
+    /// constant means on a KEM suite is OPEN (ruling 307), and this item
+    /// decides nothing about it. It exists so that the endpoint core,
+    /// which is generic over every identity, can drop a classical packet
+    /// on a KEM suite without reading the tripwire.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
     const INIT_DATAGRAM_LEN: Option<usize> = Some(Self::INIT_PACKET_LEN);
 
-    /// [`INIT_DATAGRAM_LEN`](Self::INIT_DATAGRAM_LEN)'s
-    /// twin for a `PKT_HANDSHAKE_RESP`. Defaults to `Some(RESP_PACKET_LEN)`.
+    /// [`INIT_DATAGRAM_LEN`](Self::INIT_DATAGRAM_LEN)'s twin for a
+    /// `PKT_HANDSHAKE_RESP`: `None` on a suite whose response packet is not
+    /// one datagram, and [`RESP_PACKET_LEN`](Self::RESP_PACKET_LEN) on
+    /// every DH suite. Defaults to `Some(RESP_PACKET_LEN)`, and **every
+    /// DH-family suite must keep the default**: on a DH-family suite the
+    /// packet gate and the anti-amplification credit read this constant
+    /// in place of `RESP_PACKET_LEN`, so `None` there drops every
+    /// classical Resp and credits an accepted initiation nothing.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
@@ -563,7 +574,7 @@ macro_rules! __channel_impl {
 
             type Transport = ::hiss::noise::Transport<$mach>;
 
-            // the DH family's outputs are today's types; the
+            // The DH family's outputs are today's types; the
             // KEM-only witness and the pending end are uninhabited.
             type Pending = $crate::packet::Never;
             type DhOnly = ();
@@ -617,9 +628,9 @@ macro_rules! __channel_impl {
             }
         }
 
-        // the provider-dependent half, one impl per provider
+        // The provider-dependent half, one impl per provider
         // family. The `DhProvider` bound is in scope here, so hiss's
-        // inherent methods are callable (what ii-2 lacked).
+        // inherent methods are callable.
         impl<P: ::hiss::provider::DhProvider<$curve>> $crate::packet::HandshakeSteps<P> for $name {
             fn initiator(
                 provider: P,

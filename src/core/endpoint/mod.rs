@@ -487,11 +487,10 @@ impl<I: Identity> Endpoint<I> {
         // dial below frames message 1 into one classical Init packet; a KEM
         // message 1 does not fit one datagram (ruling 288) and is sent as
         // fragments, which this core does not build yet. Without this arm
-        // a KEM identity's dial put a 3 522-byte 0x01 datagram on the wire
-        // (P-ii P3 notes). Refused before any state is touched or any key
-        // opened. `Local` is a labelled placeholder until S6 (working call
-        // P2.3): its doc promises the cause on `slither::io`, which this
-        // WARN line supplies.
+        // a KEM identity's dial put a 3 522-byte 0x01 datagram on the wire.
+        // Refused before any state is touched or any key opened. `Local`
+        // stands in until S6 builds the dial: its doc promises the cause on
+        // `slither::io`, which this WARN line supplies.
         if <<I::Suite as crate::packet::Channel>::Family as crate::packet::FamilyKind>::IS_KEM {
             tracing::warn!(
                 target: "slither::io",
@@ -644,8 +643,8 @@ impl<I: Identity> Endpoint<I> {
                 tracing::warn!(
                     target: "slither::io",
                     verb = "connect",
-                    // An operator-facing label, kept as it was when the verbs lived on
-                    // `Handshake` (working call P2.4), whichever trait carries them now.
+                    // The label is operator-facing and kept as it was when the
+                    // steps lived on `Handshake`, whichever trait carries them now.
                     stage = "Handshake::write_msg1",
                     conn = ?pending.conn,
                     %error,

@@ -77,9 +77,14 @@
 //! whether the KEM cost table will is still open. A message of the wrong
 //! length makes no provider call at all (see `read_msg1_intro`).
 //!
-//! **Unattested name**: the seam's shape is ruling 291 open point 2's, which
-//! the maintainer has not ruled. This is a crate-private shape that changes
-//! no public item.
+//! **Unattested names**: the seam's shape is the form ruling 308 answer 6
+//! adopted, two new traits (the session trait, [`SessionKeys`], and a step
+//! trait parameterised by the key provider, [`HandshakeSteps<P>`]), with
+//! additions the maintainer has not ruled: the family item on `Channel`,
+//! and the classical-only `Proven` rung. Every name is a working name.
+//!
+//! [`SessionKeys`]: crate::packet::SessionKeys
+//! [`HandshakeSteps<P>`]: crate::packet::HandshakeSteps
 
 // Ruling 222's form: the seam's only callers are tests until the endpoint
 // core drives a KEM handshake, so the lint stays live in the test build.
@@ -106,9 +111,9 @@ pub(crate) type ClaimedStatic<K> = Claimed<KemPublicKeyFor<K>>;
 /// initiator's word until the session is confirmed (ruling 291).
 pub(crate) type ClaimedPayload = Claimed<[u8; constants::MSG1_PAYLOAD_LEN]>;
 
-/// a test-only **alias** with no items of its own: a KEM
+/// A test-only **alias** with no items of its own: a KEM
 /// suite of the public traits, with the outputs a KEM stamp emits, ladders
-/// for the two providers slice 2's tests use (K1: code generic over the
+/// for the two providers slice 2's tests use (code generic over the
 /// suite needs one `HandshakeSteps` bound per provider type), and nothing
 /// else. Blanket-implemented; it is not a ladder.
 #[cfg(test)]

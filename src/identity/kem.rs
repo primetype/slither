@@ -1,7 +1,7 @@
 //! The KEM family's software identity (crate-private; rulings 291, 296,
 //! 298 and 303).
 //!
-//! there is **one** identity trait,
+//! There is **one** identity trait,
 //! [`Identity`](super::Identity), for both families. A KEM identity
 //! implements it with a KEM suite and a provider that is
 //! `CryptoKeyProvider` for the parameter set; the suite's
@@ -48,7 +48,7 @@ use crate::packet::HandshakeSteps;
 use crate::packet::kem_suite::KemChannel;
 
 /// The private-key handle a KEM identity's provider mints: what
-/// [`Identity::open`] hands one handshake. now the same
+/// [`Identity::open`] hands one handshake. It is now the same
 /// projection as [`PrivateKeyOf`], kept as an alias for slice 2's tests.
 pub(crate) type KemPrivateKeyOf<I> = PrivateKeyOf<I>;
 

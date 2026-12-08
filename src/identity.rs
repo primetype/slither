@@ -111,10 +111,10 @@ pub trait Identity {
     /// rather than [`Channel`] so the core needs no second `where`
     /// clause: `HandshakeSteps` extends [`Handshake`], which extends [`Channel`]
     /// and `SessionKeys`, and `slither::channel!` stamps all four (as
-    /// does the crate-private KEM stamp, P-ii).
+    /// does the crate-private KEM stamp).
     type Suite: HandshakeSteps<Self::Provider>;
 
-    /// The provider one handshake runs on. bounded only on
+    /// The provider one handshake runs on. Bounded only on
     /// `CryptoKeyProvider`; which family's provider trait it must meet is
     /// carried by the suite's `HandshakeSteps<Self::Provider>` impl.
     ///

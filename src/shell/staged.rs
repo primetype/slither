@@ -241,6 +241,10 @@ impl<I: Identity> Claimed<I> {
     /// Defined only where the suite's pattern has no pre-shared key; a
     /// [`channel_psk!`](crate::channel_psk) suite has
     /// [`authenticate_with`](Claimed::authenticate_with) instead.
+    ///
+    /// This rung is classical: it requires a DH curve
+    /// (`CurveOf<I>: DhCurve`), because the KEM responder never proves its
+    /// initiator at this stage and holds no [`Proven`] (ruling 292 item 3).
     pub async fn authenticate(self) -> Result<Proven<I>, AuthError>
     where
         I::Suite: crate::packet::Handshake<Psk = ()>,
@@ -276,6 +280,10 @@ impl<I: Identity> Claimed<I> {
     ///
     /// Cancel-safe on the same terms as
     /// [`authenticate`](Claimed::authenticate).
+    ///
+    /// This rung is classical: it requires a DH curve
+    /// (`CurveOf<I>: DhCurve`), because the KEM responder never proves its
+    /// initiator at this stage and holds no [`Proven`] (ruling 292 item 3).
     pub async fn authenticate_with(
         mut self,
         psk: crate::identity::PskOf<I>,
@@ -328,6 +336,10 @@ impl<I: Identity> std::fmt::Debug for Claimed<I> {
 ///
 /// **S8** — `#[must_use]`, see [`Intro`]. S9 is the story that makes this
 /// stage's drop meaningful: *prove an identity, then still decline*.
+///
+/// This rung is classical: it exists only on a DH curve
+/// (`CurveOf<I>: DhCurve`), because the KEM responder never proves its
+/// initiator at this stage and holds no `Proven` (ruling 292 item 3).
 #[must_use = "dropping a staged accept object silently rejects the inbound \
               connection; call accept(), or drop it deliberately"]
 pub struct Proven<I: Identity>
