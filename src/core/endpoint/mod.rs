@@ -15,7 +15,9 @@
 //! # What arrives where
 //!
 //! * A `PKT_HANDSHAKE_INIT` that passes §3.1's exact-length gate and mac1
-//!   is offered to the queue at **0 DH** and surfaces as `IntroReady`.
+//!   is charged to ruling 302's endpoint-wide [`bucket`] (an empty bucket
+//!   is a silent drop), then offered to the queue at **0 DH** and surfaces
+//!   as `IntroReady`.
 //! * A `PKT_HANDSHAKE_RESP` is matched **by index, never by address**
 //!   (§5.5 step 4), and completes the pending it belongs to.
 //! * A `PKT_DATA` routes by `receiver_index` to a live session, or is
@@ -249,6 +251,27 @@ impl<I: Identity> Endpoint<I> {
     /// a drop: there is no trace event per drop (ruling 308).
     pub(crate) fn intro_rate_drops(&self) -> u64 {
         self.bucket.dropped()
+    }
+
+    /// Ruling 302's **one charge function**: take a token from the
+    /// endpoint-wide bucket for one complete, mac1-valid inbound message 1.
+    ///
+    /// `true`: the message proceeds unchanged. `false`: the bucket is empty;
+    /// the drop is counted ([`intro_rate_drops`](Self::intro_rate_drops))
+    /// and the caller drops the message **silently** — no reply, no error,
+    /// no queue entry, no trace, nothing about its source.
+    ///
+    /// Called exactly once per message 1, **before** it is queued or read,
+    /// with no branch on the suite: on the DH family from
+    /// [`handle_datagram`](Self::handle_datagram)'s `Init` arm, between mac1
+    /// and [`route_initiation`](Self::route_initiation) (§6.5, between steps
+    /// 1 and 2); on the KEM family, at the exit of message-1 reassembly
+    /// (ruling 289), once that reassembly exists. Never for a retry of a
+    /// parked entry (ruling 293: retries are counted per entry and
+    /// uncharged), never for the initiator's message 2, and never a second
+    /// time for a message already charged.
+    pub(crate) fn charge_message1(&mut self, now: Instant) -> bool {
+        self.bucket.try_take(now)
     }
 
     /// §17.1's recorded greatest initiation timestamp for a peer static.
@@ -742,6 +765,14 @@ impl<I: Identity> Endpoint<I> {
                 // §6.5 step 1 ends here: length gate, classify, mac1 —
                 // one keyed hash, 0 DH, and a failure is the silent drop.
                 if !self.our_mac1.verify(preimage, mac1) {
+                    return Disposition::Done;
+                }
+                // Ruling 302: one token per complete, mac1-valid message 1,
+                // before it is queued or read — §6.3's dedup, the hint check
+                // and the eager read all come after. An empty bucket is a
+                // silent drop of well-formed traffic, counted and nothing
+                // else.
+                if !self.charge_message1(now) {
                     return Disposition::Done;
                 }
                 // §6.5 steps 2–3. **Still 0 DH unless `src` is a hint**,
