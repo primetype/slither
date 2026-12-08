@@ -735,7 +735,7 @@ fn every_kem_arm_names_its_slice_and_none_panics() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Fail-closed DH credit
+// Fail-closed DH credit and the refusal's position
 // ═══════════════════════════════════════════════════════════════════════
 
 /// A hand-written DH-family `Channel` that overrides `RESP_DATAGRAM_LEN`
@@ -801,4 +801,27 @@ fn a_dh_suite_without_both_datagram_lengths_is_credited_nothing() {
         zero,
         "HandDhNoInit: no Init datagram length, no credit"
     );
+}
+
+/// The refused KEM dial touches no endpoint state: a second dial to the
+/// same static is refused for the same reason, not as `AlreadyConnected`.
+/// Broken: the refusal moved after the statics entry is written, which
+/// B1's verdict, WARN line and empty output do not see (only B5's source
+/// order does).
+#[test]
+fn a_refused_kem_dial_leaves_no_static_entry_behind() {
+    let now = Instant::now();
+    let mut ep = Endpoint::new(now, Config::default(), kem_identity(11), [13u8; 32]);
+    let _ = drain(&mut ep);
+    let peer = kem_identity(12);
+    for attempt in 1..=2 {
+        let outcome = ep.mint_pending(now, addr(12), peer.public_static().clone(), ());
+        assert_eq!(
+            outcome.err(),
+            Some(ConnectError::Local),
+            "dial {attempt}: refused locally, with nothing left from an earlier refusal"
+        );
+        let outs = drain(&mut ep);
+        assert!(outs.is_empty(), "dial {attempt}: no output: {outs:?}");
+    }
 }
