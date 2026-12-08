@@ -60,7 +60,11 @@
 //! beside them in [`Config`](crate::config::Config):
 //!
 //! * **burst `0`** admits nothing, ever: every inbound message 1 is dropped
-//!   and counted, and only outbound dials still work;
+//!   and counted, and only outbound dials still work, except one that
+//!   crosses the peer's own dial and loses §6.6's tie-break: the peer's
+//!   crossing message 1 is dropped here like any other, so this endpoint
+//!   never answers it (at any burst, an empty bucket delays such an open
+//!   until a retransmit of that message 1 finds a token);
 //! * **rate `0`** never refills: the endpoint admits `burst` message 1s in
 //!   its lifetime, then nothing;
 //! * **`u32::MAX` for both** admits every message 1 in practice (four

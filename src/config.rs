@@ -370,7 +370,15 @@ impl Config {
     /// - **`0` disables every inbound accept, permanently and silently**,
     ///   as [`with_intro_queue_cap(0)`](Self::with_intro_queue_cap) does:
     ///   every message 1 is dropped before the queue. Only the drop count
-    ///   says why; outbound `connect()` still works.
+    ///   says why. Outbound `connect()` still works, with one exception
+    ///   the queue cap does not have: the bucket also charges the crossing
+    ///   message 1 of a simultaneous open (§6.6). When the peer dials this
+    ///   endpoint at the same time and wins the tie-break, its message 1 is
+    ///   dropped here, it waits for a message 2 this endpoint never sends,
+    ///   and neither dial completes.
+    /// - At any burst, a crossing message 1 that finds the bucket empty is
+    ///   dropped like any other, so a simultaneous open the peer wins waits
+    ///   until one of its retransmits finds a token.
     /// - An application that expects more than this many initiations at one
     ///   moment — a server restarting under its clients' redials — raises
     ///   it knowingly: a larger burst admits more message 1s, and so more
