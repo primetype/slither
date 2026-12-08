@@ -11,7 +11,10 @@
 >
 > **Amended after ratification. None of it has been released** — v0.2 is
 > unpublished and `bubble-engine` is the only consumer — which is the
-> standing reason each amendment was affordable. *Appendix B's bullets are
+> standing reason each amendment was affordable. **[AMENDED 2026/12/07 —
+> ruling 288: slither 0.2 to 0.4 are published, so this premise no longer
+> holds; the KEM family's addition (§1.1) does not rest on it.]**
+> *Appendix B's bullets are
 > unnumbered and are cited by their bold title (ruling 274). The
 > `O13`/`O53a`/`O53b` ids that rulings 260, 268 and 270 used were the
 > round-41 audit's private numbering (`audit/G-obligations-trend.md`,
@@ -56,6 +59,8 @@
 | 283 | §5.7, §7.5, Appendix B | ruling 282's one-loss validation counts two shell-lateness allowances because each successive keepalive firing can independently be late; defaults and wire remain unchanged |
 | 284 | §5.7, §7.5, §13.3, §16.4, §16.5, §17.5, Appendix B | every deadline derivation checks all `Duration` intermediates and the final `Instant + Duration`; a sum beyond the platform horizon remains logically enabled where state requires but is unreachable and unannounced — never panicked, wrapped, saturated, or replaced by an earlier timeout; later state changes recompute it; constructor-time profile rejection remains, and representable/default/wire behaviour is unchanged |
 | 286 | amendment table (row 282) | ruling 282's row understated its blast radius — working rule 8's defect class, found by review: sixteen touched sections went unlisted, among them §6.8, where the restart-resolution bound became profile-dependent; the row is completed and the normative caveat stated. (Ruling 285, same round, prices the unreachable-deadline residue at the three arm-once timer sites; it amends no spec text) |
+| 288 | status block, §1.1, §2.2, §2.3, §3.1, §3.6, §4.2, §4.4, §6.1, §19, Appendix B, Named constants | a second handshake family, KEM: pqIK and pqIKpsk1 over ML-KEM-768 or ML-KEM-1024, each with any cipher and hash pair hiss offers; two packet type codes added, `INIT_FRAG` `0x06` and `RESP_FRAG` `0x07`, and their layouts; `0x05` keeps its cookie reservation and is not assigned to any KEM-family handshake layout; every code from `0x08` up stays reserved; the KEM family admits `0x03` and its two fragment types only; within a family there is no suite identifier, and sizes are per suite. **No existing byte moves** — every DH-family golden vector is byte-identical. |
+| 289 | §1.1, §2.2, §2.4, §3.1, §3.5, §3.6, §4.1, §4.2, §19, Appendix B, Named constants | KEM message 1 and message 2 split into fixed near-equal fragments — 5 and 3 on ML-KEM-1024, 3 and 2 on ML-KEM-768 — with an exact per-fragment length gate and mac1 on every fragment; no mac2 field and no reserved byte; the ML-KEM-768 counts and lengths are derived by arithmetic and confirmed by real handshakes in the test suite, which ruling 308 (answer 5) accepts as fixing them. No existing byte moves |
 > This document is the complete specification of the slither protocol at
 > **wire version 1 — the first released wire**. It supersedes all prior
 > slither wire and specification text **wholesale**: `SPEC.md` (2026/07/16
@@ -435,6 +440,16 @@ discovered. (The alternative — a reserved negotiation surface — buys
 nothing for configured peers and is a standing parsing liability;
 declined.)
 
+**Two handshake families, one version.** **[RATIFIED 2026/12/07 —
+ruling 288]** Version 1 carries two handshake families (§2.2): the
+*DH family* — `IK` and `IKpsk1` over a Diffie-Hellman curve — and the
+*KEM family* — `pqIK` and `pqIKpsk1` over ML-KEM-768 or ML-KEM-1024.
+Both carry `VERSION = 0x01` in every packet header and bind
+`PROLOGUE = b"slither\x01"` into every transcript. A handshake packet's
+type code (§3.1) names its family; the version byte encodes neither the
+suite nor the family, and nothing is negotiated between families any
+more than between suites: both ends are configured.
+
 **Accepted note — old dev binaries.** The pre-release drafts happened to
 use the same version byte and prologue, and — for the reference suite —
 the same packet sizes: `IK_MSG1_LEN` / `IK_MSG2_LEN` /
@@ -450,8 +465,10 @@ scope:
   cross-wire handshake packet is a silent drop at the mac1 gate, before
   any DH.
 - **Any other suite.** The question does not arise — the old wire has no
-  counterpart at all, so its packets differ in length from a new
-  endpoint's and die at §3.1's classification gate instead.
+  counterpart at all, so its packets differ in length from a new DH-family
+  endpoint's, and carry type codes a KEM-family endpoint does not admit;
+  either way they die at §3.1's classification gate instead.
+  **[AMENDED 2026/12/07 — ruling 288]**
 
 Either way no session forms between the two wires; and were one somehow
 to form, the old frame grammar inside the seal fails structurally and
@@ -474,6 +491,23 @@ byte-identical under it. A red wire vector while implementing this change
 is therefore §1.3's stop signal in full force — it means the change went
 further than it was ratified to go, not that an expectation needs
 updating.
+
+**One post-publication addition to this wire.** **[RATIFIED 2026/12/07 —
+rulings 288, 289]** The KEM family's two handshake packet types,
+`INIT_FRAG` (`0x06`) and `RESP_FRAG` (`0x07`) (§3.1, §3.6), were added to
+version 1 after slither had been published. The paragraph above's ground
+— nothing has shipped — no longer holds, and this addition does not rest
+on it. It rests on the other half of that paragraph — **two new type
+codes, and not one existing byte moved** — and on a mechanism ruling
+208's codes did not have. Those were *frame* types, inside the seal of
+existing connections, which a released peer would have had to
+understand (an unknown frame type is a signalled death, §8.2). These are
+*packet* types, which every released endpoint already drops silently at
+§3.1's type gate before any work; and endpoints are monomorphic per
+suite (§2.2), so no released endpoint is ever configured to talk to a
+KEM endpoint. The addition asks nothing of a released peer. Every
+DH-family golden wire vector stays byte-identical under it, and a red
+one is §1.3's stop signal exactly as above.
 
 ### 1.2 Scope
 
@@ -582,7 +616,17 @@ hardcoded in the macro. The reference suite is
 **`P256 / ChaChaPoly / Blake2b`**, and its Noise protocol name —
 `Noise_IK_P256_ChaChaPoly_BLAKE2b` — is pinned by test.
 
-**There are exactly two patterns: `IK` and `IKpsk1`.** `channel_psk!` is the
+**[RATIFIED 2026/12/07 — ruling 288]** The KEM family is declared the
+same way: its declaration takes the cipher and the hash as parameters, as
+`channel!` and `channel_psk!` do, and its ML-KEM parameter set is fixed
+at compile time by the endpoint's type, like its cipher and hash. A KEM
+suite may take any cipher and hash pair hiss offers.
+
+**There are exactly four patterns, two per family: `IK` and `IKpsk1` in
+the DH family, `pqIK` and `pqIKpsk1` in the KEM family, whose one KEM is
+ML-KEM at two parameter sets, ML-KEM-768 and ML-KEM-1024.** **[AMENDED
+2026/12/07 — ruling 288: this sentence read "There are exactly two
+patterns: `IK` and `IKpsk1`."]** `channel_psk!` is the
 second stamp — the same triple, the same hardcoded `[12]` payload, and a
 token block differing only by a **trailing `psk`** on msg1
 (`-> e, es, s, ss, psk [12]`). It exists for one requirement the `known` set
@@ -608,33 +652,74 @@ makes "stop presenting the pairing window" a lifetime rather than a flag.
 0.4.1's trailing-`psk` staged read is the capability the Deferred row was
 waiting on.]**
 
-Wire-visible consequences of the suite are the handshake message sizes
-(point encodings) and, in principle, the AEAD tag size; everything above
-the seal — the data-packet header, the frame layer, and every constant in
-§§8–15 — is suite-independent. **There is no suite identifier on the
-wire.** Endpoints are monomorphic per suite: the shell type is
+The same three consequences hold in the KEM family. **[RATIFIED
+2026/12/07 — ruling 288]** pqIKpsk1's `psk` token puts no bytes on the
+wire, so within one parameter set pqIK's and pqIKpsk1's sizes coincide
+(§2.3). Their protocol names are
+`Noise_pqIK_<MLKEM768|MLKEM1024>_<cipher>_<hash>` and
+`Noise_pqIKpsk1_<MLKEM768|MLKEM1024>_<cipher>_<hash>` — hiss's form,
+which hiss calls an unofficial convention — and within the KEM family,
+as within the DH family, the protocol name is the only separation the two
+patterns get. A KEM suite uses one parameter set for every key,
+ephemeral and static alike. And endpoints remain monomorphic per suite:
+the handshake type code (§3.1) would let a receiver tell the two families
+apart on one socket, and that is not a licence to put two families, or
+two suites, on one socket — doing so would need a ruling of its own.
+
+Wire-visible consequences of the suite are the handshake packet type
+codes, which name the suite's **handshake family** (§3.1), and, within a
+family, the handshake message sizes (point encodings on the DH family;
+encapsulation keys and ciphertexts on the KEM family); `TAG` is 16 on
+every suite of both families (§2.3). Everything above the seal — the
+data-packet header, the frame layer, and every constant in §§8–15 — is
+suite-independent. The data-packet header and the frame layer are common
+to both families. **[AMENDED 2026/12/07 —
+ruling 288: this began "Wire-visible consequences of the suite are the
+handshake message sizes (point encodings) and, in principle, the AEAD tag
+size;".]** **The handshake type code identifies
+the family, and with it the handshake packet layouts; within a family
+there is no suite identifier on the wire.** **[AMENDED 2026/12/07 —
+ruling 288: this sentence read "There is no suite identifier on the
+wire."]** Endpoints are monomorphic per suite: the shell type is
 `Endpoint<C: Channel>`, and §16.2's `Endpoint` and §16.4's
 `core::Endpoint<I: Identity>` are the same parameterisation viewed from the
 shell and the core (`I`'s provider is the suite's DH provider; those
-sections elide the parameters). A
-mismatched-suite packet dies silently: at the length gate or at mac1 when
-the suites differ in curve — the same fate as garbage — and, for a
-same-curve sibling suite (`P256 / AesGcm / Blake2b` against the reference
-suite, the first such pair), at msg1's first AEAD open on the staged
-ladder: the lengths coincide (§2.3 — `PK` is the only per-suite quantity)
-and §4.1's mac1 key carries no suite, so both gates pass and §6.9's
-mac1-valid rows price the spend. Either way nothing installs. The version
-byte does not encode the suite. **[AMENDED 2026/08/20 — ruling 279: the
-pre-DH death was stated for every suite pair and is true only when the
-curves differ.]**
+sections elide the parameters). A mismatched-suite packet dies silently:
+
+- **across families**, a handshake packet dies at §3.1's type gate,
+  before mac1 and before any work — an endpoint admits only its own
+  family's handshake types **[AMENDED 2026/12/07 — ruling 288]**;
+- **within the DH family**, at the length gate or at mac1 when the suites
+  differ in curve — the same fate as garbage — and, for a same-curve
+  sibling suite (`P256 / AesGcm / Blake2b` against the reference suite,
+  the first such pair), at msg1's first AEAD open on the staged ladder:
+  the lengths coincide (§2.3 — within the DH family `PK` is the only
+  per-suite quantity) and §4.1's mac1 key carries no suite, so both
+  gates pass and §6.9's mac1-valid rows price the spend **[AMENDED
+  2026/08/20 — ruling 279: the pre-DH death was stated for every suite
+  pair and is true only when the curves differ.]**;
+- **within the KEM family**, at §3.1's exact length gate when the
+  parameter sets differ — no fragment length of one parameter set equals
+  one of the other (§3.6) — or at its `frag_index` check when the index
+  is at or above the receiving endpoint's count. Suites of one parameter
+  set share every length, and §4.1's mac1 key carries no suite, so a
+  sibling of the same parameter set — another pattern, cipher or hash —
+  passes both gates; what separates it from the endpoint's own suite is
+  the protocol name (above) **[AMENDED 2026/12/07 — rulings 288, 289]**.
+
+Either way nothing installs. The version byte encodes neither the suite
+nor the family. **[AMENDED 2026/12/07 — ruling 288]**
 
 ### 2.3 Per-suite derived sizes
 
 **[RATIFIED 2026/08/14 — ruling 68]** With `PK` = `Curve::PUBLIC_KEY_SIZE`
 and `TAG` = `AEAD_TAG_LEN` = **16**, *fixed for every suite* — the AEAD
 tag length does **not** follow the suite, exactly as §4.4 fixes mac1 at
-keyed-BLAKE2b rather than following the suite's Hash. **`PK` is the only
-per-suite quantity in the formulas below.** This is what keeps §3.5's
+keyed-BLAKE2b rather than following the suite's Hash. **Within the DH
+family, `PK` is the only per-suite quantity in the formulas below**
+**[AMENDED 2026/12/07 — ruling 288: this sentence read "`PK` is the only
+per-suite quantity in the formulas below."; the KEM family's formulas
+follow the table]**. This is what keeps §3.5's
 `MAX_PLAINTEXT` a flat 1 200 − 14 − 16 and the data-path overhead a flat
 30 B; were `TAG` per-suite, both would be per-suite too, which §3.5
 denies. Nothing real is foreclosed: every AEAD Noise defines —
@@ -659,12 +744,38 @@ is **not** a reference-suite value: per ruling 68 it is 16 on every suite:
 | `RESP_PACKET_LEN` | **107** |
 | `AEAD_TAG_LEN` | 16 |
 
+**The KEM family.** **[RATIFIED 2026/12/07 — ruling 288]** With `TAG`
+= 16 as above, `PK` is the encapsulation-key length and `CT` the
+ciphertext length of the suite's ML-KEM parameter set — `PK` = 1184 and
+`CT` = 1088 on ML-KEM-768, `PK` = 1568 and `CT` = 1568 on ML-KEM-1024 —
+each fixed per suite by the one parameter set the suite uses. **Within
+the KEM family the parameter set is the only per-suite quantity**: the
+cipher and the hash change no size, because both AEADs have a 16-byte tag
+and no hash output is sent on the wire.
+
+```
+MSG1_LEN = CT + PK + (PK + TAG) + (MSG1_PAYLOAD_LEN + TAG)   (skem ‖ e ‖ s ‖ payload)
+MSG2_LEN = CT + (CT + TAG) + TAG                             (ekem ‖ skem ‖ the empty payload's tag)
+```
+
+| Parameter set | `PK` | `CT` | `MSG1_LEN` | `MSG2_LEN` |
+|---|---|---|---|---|
+| ML-KEM-768 | 1184 | 1088 | **3500** (= 1088 + 1184 + 1200 + 28) | **2208** (= 1088 + 1104 + 16) |
+| ML-KEM-1024 | 1568 | 1568 | **4748** (= 1568 + 1568 + 1584 + 28) | **3168** (= 1568 + 1584 + 16) |
+
+Neither message fits one datagram (§3.5): §3.6 carries each as a fixed
+number of fragments, whose exact lengths take the place, on this family,
+of `INIT_PACKET_LEN` and `RESP_PACKET_LEN`.
+
 ### 2.4 The canonical static encoding
 
 The **canonical encoding of a static public key is the `AsRef<[u8]>` octets
 of `Curve::PublicKey`** — for P-256, the 65-byte uncompressed SEC1 storage
 form (`0x04 ‖ X ‖ Y`, normalisation enforced by hiss regardless of the
-encoding a key was parsed from); for X25519, the raw 32 bytes. One encoding,
+encoding a key was parsed from); for X25519, the raw 32 bytes; for an
+ML-KEM static, its encapsulation-key encoding — 1184 bytes on ML-KEM-768,
+1568 on ML-KEM-1024. **[AMENDED 2026/12/07 — ruling 289: the ML-KEM
+statics added; the list named P-256 and X25519 only.]** One encoding,
 three uses: mac1 is keyed over it (§4), the simultaneous-open tie-break
 compares it (§6.7), and identity maps and accept policies key on it. Within
 a suite all canonical encodings are equal-length, so the tie-break compares
@@ -682,19 +793,31 @@ golden freeze (§4.4), with no shipped bytes to move.
 | Constant | Value | Meaning |
 |---|---|---|
 | `VERSION` | `0x01` | protocol version byte; unknown ⇒ silent drop |
-| `PKT_HANDSHAKE_INIT` | `0x01` | initiator's IK msg1 |
-| `PKT_HANDSHAKE_RESP` | `0x02` | responder's IK msg2 |
-| `PKT_DATA` | `0x03` | sealed transport datagram |
+| `PKT_HANDSHAKE_INIT` | `0x01` | initiator's IK msg1 — DH family only |
+| `PKT_HANDSHAKE_RESP` | `0x02` | responder's IK msg2 — DH family only |
+| `PKT_DATA` | `0x03` | sealed transport datagram — both families |
 | `0x04` | reserved | **unused** — the cleartext close packet concept is dead (CLOSE is a frame, §15); never emitted, silently dropped |
-| `0x05` | reserved | cookie reply / mac2 (§19) — never emitted, silently dropped |
-| `0x06..` | reserved | future — never emitted, silently dropped |
+| `0x05` | reserved | cookie reply / mac2 (§19) — never emitted, silently dropped; not assigned to any KEM-family handshake layout |
+| `PKT_INIT_FRAG` | `0x06` | one fragment of the initiator's KEM msg1 (§3.6) — KEM family only |
+| `PKT_RESP_FRAG` | `0x07` | one fragment of the responder's KEM msg2 (§3.6) — KEM family only |
+| `0x08..` | reserved | future — never emitted, silently dropped |
+
+**[AMENDED 2026/12/07 — rulings 288, 289]** Each endpoint admits
+exactly its own family's packet types: a DH-family endpoint admits
+`0x01`, `0x02` and `0x03`; a KEM-family endpoint admits `0x06`, `0x07`
+and `0x03`. Any other type byte — the other family's handshake types
+included — is a silent drop at this gate, before mac1 and before any
+work.
 
 Every packet opens with `type: u8, version: u8`. **[RATIFIED 2026/08/14 —
 ruling 64]** **All multi-byte header fields are little-endian.** That is
 exactly three fields across the whole grammar — `sender_index`,
 `receiver_index` and `counter` — because everything else in every header
 is a single byte or an opaque octet string, and octet strings have no
-byte order. Little-endian for two reasons: it matches **WireGuard**, whose
+byte order. The KEM family's fragment headers (§3.6) add no fourth: they
+reuse `sender_index` and `receiver_index`, and their `frag_index` is a
+single byte (a `u8`) **[AMENDED 2026/12/07 — ruling 289]**.
+Little-endian for two reasons: it matches **WireGuard**, whose
 header integers are little-endian and whose posture §3.4 already adopts
 for the clear counter; and — **for the reference suite** — it makes the
 `counter` on the wire byte-identical to the ChaCha20-Poly1305 nonce Noise
@@ -715,20 +838,32 @@ are.
    ordering, and a big-endian `ts_secs` orders correctly compared as an
    octet string. Unlike the varints this one *is* observable beside the
    header, since the responder decrypts msg1 while still holding the
-   header bytes: it is a considered exception, not an oversight.
+   header bytes: it is a considered exception, not an oversight. The KEM
+   family's msg1 carries the same payload and is the same exception; its
+   fragments' chunks (§3.6) are opaque octet strings. **[AMENDED
+   2026/12/07 — ruling 289]**
 3. §2.4's canonical static comparison (§6.7's tie-break) is a lexicographic
    comparison of equal-length **octet strings**, not an integer encoding,
    so no byte order applies to it at all.
 
 **[RATIFIED 2026/08/14 — ruling 65]** The pre-AEAD length gate is
-**exact** for the two fixed-size handshake packets and a **range** for
-Data:
+**exact** for the fixed-size handshake packets — per type on the DH
+family, per (parameter set, type, `frag_index`) on the KEM family
+**[AMENDED 2026/12/07 — ruling 289: this read "for the two fixed-size
+handshake packets"]** — and a **range** for Data:
 
 | Type | Accepted length |
 |---|---|
 | `PKT_HANDSHAKE_INIT` | exactly `INIT_PACKET_LEN` (196) |
 | `PKT_HANDSHAKE_RESP` | exactly `RESP_PACKET_LEN` (107) |
+| `PKT_INIT_FRAG` | exactly the length §3.6 prescribes for the endpoint's parameter set and the fragment's `frag_index`: on ML-KEM-1024, 973 (`frag_index` 0–2) or 972 (3–4); on ML-KEM-768, 1190 (0–1) or 1189 (2) |
+| `PKT_RESP_FRAG` | exactly 1083 on ML-KEM-1024 (`frag_index` 0–2); exactly 1131 on ML-KEM-768 (0–1) |
 | `PKT_DATA` | `DATA_HEADER_LEN + AEAD_TAG_LEN` (30) ≤ len ≤ `MAX_DATAGRAM` (1200) |
+
+**[RATIFIED 2026/12/07 — ruling 289: the ML-KEM-768 figures were
+settled on 2026/12/08 by ruling 308, answer 5]** The ML-KEM-768 figures
+in this table are derived by arithmetic and confirmed by real handshakes
+in the test suite.
 
 Exactness on the handshake types is load-bearing, not tidiness. §4.1
 defines mac1's preimage as "all packet bytes preceding the tag", so a
@@ -739,9 +874,19 @@ appending trailing bytes that neither Noise's AEAD nor any secret covers.
 Fixing the length forecloses that malleability and resolves the preimage
 to a constant per type (§4.1).
 
-A datagram outside its type's accepted length,
-longer than `MAX_DATAGRAM`, or bearing an unknown type or version is
-silently dropped before any further work. This pre-AEAD gate is the
+The same holds fragment by fragment on the KEM family: each fragment's
+mac1 preimage is a constant extent per (parameter set, type,
+`frag_index`), and a fragment padded by a third party, whatever mac1 it
+recomputes, fails the exact length gate. It is also why §3.6's split pads
+nothing: padding bytes would be covered by no AEAD and no secret.
+**[AMENDED 2026/12/07 — ruling 289]**
+
+A datagram outside its type's accepted length (per fragment on the KEM
+family), longer than `MAX_DATAGRAM`, bearing an unknown version or a type
+its endpoint's family does not admit, or — on the KEM family — bearing a
+`frag_index` at or above its type's fragment count (§3.6) is silently
+dropped before any further work. **[AMENDED 2026/12/07 — rulings 288,
+289]** This pre-AEAD gate is the
 **only** silent-drop tier for malformed traffic: a packet that fails here
 may genuinely be corruption, so nothing is signalled; a packet that passes
 the AEAD and then fails structurally is a peer bug or an attack, and gets a
@@ -820,16 +965,82 @@ type(1) ‖ version(1) ‖ receiver_index(4) ‖ counter(8)        ← DataHeade
 | `INIT_HEADER_LEN` | 6 |
 | `RESP_HEADER_LEN` | 10 |
 | `DATA_HEADER_LEN` | 14 |
+| `INIT_FRAG_HEADER_LEN` | 7 (KEM family, §3.6) |
+| `RESP_FRAG_HEADER_LEN` | 11 (KEM family, §3.6) |
 | `MAX_DATAGRAM` | 1200 |
 | `MAX_PLAINTEXT` | 1170 (= `MAX_DATAGRAM` − 14 − 16) |
 | session index | random nonzero `u32`, re-drawn per §17.3 |
 
-Per-packet overhead on the data path is 14 + 16 = 30 B. Oversize receive
-(> `MAX_DATAGRAM`) is a silent drop. Oversize *send* has no single rule:
+Per-packet overhead on the data path is 14 + 16 = 30 B; per-fragment
+overhead on the KEM handshake is 7 + 16 = 23 B (`INIT_FRAG`) and
+11 + 16 = 27 B (`RESP_FRAG`). **No datagram of either family exceeds
+`MAX_DATAGRAM`**: the KEM family fragments its handshake messages (§3.6)
+rather than raise it, and PMTUD stays deferred (§19). **[AMENDED
+2026/12/07 — ruling 289]** Oversize receive (> `MAX_DATAGRAM`) is a
+silent drop. Oversize *send* has no single rule:
 stream data fragments across packets by construction (§9.5), and each
 sending surface enforces its own cap at the handle — `DatagramError::TooLarge`
 above `MAX_DATAGRAM_PAYLOAD` (§11.4), `MessageError::TooLarge` above
 `MESSAGE_RECV_MAX` (§9.8).
+
+### 3.6 KEM handshake fragments — `INIT_FRAG` (`0x06`) and `RESP_FRAG` (`0x07`)
+
+**[RATIFIED 2026/12/07 — rulings 288, 289]** KEM family only. Neither
+KEM handshake message fits one datagram (§2.3): msg1 travels as a fixed
+number of `INIT_FRAG` packets and msg2 as a fixed number of `RESP_FRAG`
+packets. Nothing here applies to the DH family, whose `0x01` and `0x02`
+packets are one datagram each and keep their layouts (§3.2, §3.3).
+
+```
+INIT_FRAG (0x06): type(1) ‖ version(1) ‖ sender_index(4) ‖ frag_index(1)         ← header, 7 B
+                  ‖ chunk ‖ mac1(16)                                             overhead 23 B
+RESP_FRAG (0x07): type(1) ‖ version(1) ‖ sender_index(4) ‖ receiver_index(4)
+                  ‖ frag_index(1)                                                ← header, 11 B
+                  ‖ chunk ‖ mac1(16)                                             overhead 27 B
+```
+
+- `sender_index`, `receiver_index` — as in §3.2 and §3.3: a random
+  nonzero `u32` (§17.3), little-endian (§3.1). Every fragment of one
+  message carries the same `sender_index`, and every `RESP_FRAG` of one
+  message the same `receiver_index`.
+- `frag_index` — one byte, from 0 to count − 1. The count is a per-suite
+  constant, fixed by the suite's parameter set and the endpoint's type;
+  it is not on the wire. A `frag_index` at or above the count is a
+  silent drop at §3.1's gate.
+- `chunk` — chunk *i* is the contiguous slice of the Noise message that
+  starts where the chunks before it end; an opaque octet string. Every
+  chunk length is a constant per (parameter set, type, `frag_index`).
+- `mac1` — on **every** fragment, keyed on the recipient's static (the
+  responder's on an `INIT_FRAG`, the initiator's on a `RESP_FRAG`); its
+  preimage is all fragment bytes preceding the tag (§4.1).
+- **No mac2 field and no reserved bytes.**
+
+**The split — near-equal, no padding.** A message of `L` bytes in `n`
+fragments is carried as `L mod n` chunks of `⌈L / n⌉` bytes first, then
+the rest at `⌊L / n⌋`: chunk lengths differ by at most one byte, and
+nothing is padded. A fragment's datagram is its chunk plus 23 B
+(`INIT_FRAG`) or 27 B (`RESP_FRAG`). The count is not a choice: it is
+the fewest fragments that carry the message within `MAX_DATAGRAM`, at
+most 1200 − 23 = 1177 B of chunk per `INIT_FRAG` and 1200 − 27 = 1173 B
+per `RESP_FRAG`. The counts are 5 (msg1) and 3 (msg2) on ML-KEM-1024,
+and 3 and 2 on ML-KEM-768:
+
+| Parameter set | Message | Count | Chunk lengths (offsets) | Datagram lengths | Total on the wire |
+|---|---|---|---|---|---|
+| ML-KEM-1024 | msg1, 4748 B | 5 | 950 (0), 950 (950), 950 (1900), 949 (2850), 949 (3799) | 973, 973, 973, 972, 972 | 4863 B |
+| ML-KEM-1024 | msg2, 3168 B | 3 | 1056 (0), 1056 (1056), 1056 (2112) | 1083 × 3 | 3249 B |
+| ML-KEM-768 | msg1, 3500 B | 3 | 1167 (0), 1167 (1167), 1166 (2334) | 1190, 1190, 1189 | 3569 B |
+| ML-KEM-768 | msg2, 2208 B | 2 | 1104 (0), 1104 (1104) | 1131 × 2 | 2262 B |
+
+**[RATIFIED 2026/12/07 — ruling 289: the ML-KEM-768 rows were settled
+on 2026/12/08 by ruling 308, answer 5]** The ML-KEM-768 rows are derived
+by arithmetic and confirmed by real handshakes in the test suite.
+
+No fragment length of one parameter set equals one of the other for the
+same type, so endpoints of different parameter sets reject each other's
+fragments at §3.1's exact length gate — or, for an index at or above the
+receiving endpoint's count, at its `frag_index` check. Every fragment is
+within `MAX_DATAGRAM` (§3.5).
 
 ## 4. mac1 — the DoS gate
 
@@ -851,28 +1062,45 @@ WireGuard's plain keyed BLAKE2s. Domain separation is by **concatenation**
 — `MAC1_LABEL` is a prefix on the key preimage — and never by the
 primitive's personalisation parameter. The key preimage is therefore
 `MAC1_LABEL.len() + STATIC_PUBLIC_LEN` = 12 + 65 = **77 bytes** for the
-reference suite. This is stated because a personalised BLAKE2b changes
+reference suite; on the KEM family the recipient's canonical static is
+its ML-KEM encapsulation key (§2.4), so the key preimage is
+12 + 1184 = **1196 bytes** on ML-KEM-768 and 12 + 1568 = **1580 bytes**
+on ML-KEM-1024 **[AMENDED 2026/12/07 — ruling 289]**. This is stated
+because a personalised BLAKE2b changes
 every output byte, and the golden freeze makes that permanent.
 
-Because §3.1 fixes the handshake packets at exact lengths (ruling 65),
-"all packet bytes preceding the tag" resolves to a constant extent:
+Because §3.1 fixes the handshake packets at exact lengths (ruling 65) —
+per fragment on the KEM family — "all packet bytes preceding the tag"
+resolves to a constant extent. For a KEM fragment of exact length `d`
+(§3.6) the preimage is `[0, d − 16)` and mac1 occupies `[d − 16, d)`:
 
 | Packet | mac1 preimage | mac1 occupies |
 |---|---|---|
 | HandshakeInit | `[0, 180)` = `INIT_PACKET_LEN − MAC1_LEN` | `[180, 196)` |
 | HandshakeResp | `[0, 91)` = `RESP_PACKET_LEN − MAC1_LEN` | `[91, 107)` |
+| `INIT_FRAG`, ML-KEM-1024 | `[0, 957)` (`frag_index` 0–2, 973 B); `[0, 956)` (3–4, 972 B) | `[957, 973)`; `[956, 972)` |
+| `RESP_FRAG`, ML-KEM-1024 | `[0, 1067)` (1083 B) | `[1067, 1083)` |
+| `INIT_FRAG`, ML-KEM-768 | `[0, 1174)` (0–1, 1190 B); `[0, 1173)` (2, 1189 B) | `[1174, 1190)`; `[1173, 1189)` |
+| `RESP_FRAG`, ML-KEM-768 | `[0, 1115)` (1131 B) | `[1115, 1131)` |
 | Data | — no mac1 | — |
+
+**[AMENDED 2026/12/07 — ruling 289: the ML-KEM-768 rows were settled
+on 2026/12/08 by ruling 308, answer 5]**
 
 `recipient_static_canonical` is the recipient's static public key in the
 canonical encoding of §2.4 — for the reference suite, the 65-byte
-uncompressed SEC1 form. On a HandshakeInit the recipient is the responder;
-on a HandshakeResp the recipient is the initiator.
+uncompressed SEC1 form. On a HandshakeInit, and on every `INIT_FRAG`, the
+recipient is the responder; on a HandshakeResp, and on every `RESP_FRAG`,
+the recipient is the initiator. **[AMENDED 2026/12/07 — ruling 289]**
 
 ### 4.2 Verification order
 
 mac1 is verified **before any curve or DH work**. A garbage flood, a
 wrong-key packet, or a wrong-curve-suite packet dies at one keyed hash and
-never reaches the DH provider; a same-curve sibling suite's packet is
+never reaches the DH provider; a handshake packet of the other family dies
+earlier, at §3.1's type gate, and a KEM fragment of the other parameter
+set at §3.1's length or `frag_index` check (§3.6), both before mac1
+**[AMENDED 2026/12/07 — rulings 288, 289]**; a same-curve sibling suite's packet is
 mac1-valid — §4.1's key preimage carries no suite — and costs what §6.9
 prices for any mac1-valid initiation from a knower of the static (§2.2).
 This is the floor of the staged-accept cost
@@ -894,12 +1122,19 @@ it does not follow the suite's Hash. mac1 is a keyed hash over public data,
 not session cryptography, so it falls under the raw-primitive rule (taken
 from `cryptoxide` directly), and WireGuard's fixed-BLAKE2s sets the
 precedent; making it follow the suite Hash would demand a keyed-hash mode
-from every hiss Hash and buy nothing. Together with the no-suite-byte rule
-(§2.2) this forecloses any future multi-suite endpoint on one socket —
-mismatched suites die silently (pre-DH when the curves differ; at the
-first AEAD open for a same-curve sibling, §2.2 — **[AMENDED 2026/08/20 —
-ruling 279]**), which is acceptable for
-mutually-configured peers. The keying encoding is the canonical encoding
+from every hiss Hash and buy nothing. Within a family, together with the
+absence of a suite identifier (§2.2), this forecloses any future
+multi-suite endpoint on one socket — mismatched suites die silently
+(pre-DH when the curves differ; at the first AEAD open for a same-curve
+sibling, §2.2 — **[AMENDED 2026/08/20 — ruling 279]**; before mac1, at
+§3.1's gate, when two KEM suites' parameter sets differ, §3.6; past
+both gates, separated by the protocol name alone, when two KEM suites
+share a parameter set and differ in pattern, cipher or hash, §2.2),
+which is acceptable for mutually-configured peers. Across families the
+handshake type code (§3.1) would let a receiver tell the two apart, so
+there the foreclosure rests on the monomorphic-endpoint rule (§2.2), not
+on the wire. **[AMENDED 2026/12/07 — ruling 288]** The keying encoding is
+the canonical encoding
 (§2.4): a generic formulation inheriting `AsRef` silently would have been a
 trap under a frozen wire; here it is a deliberate ruling, and the resulting
 P-256 change (33-byte compressed → 65-byte uncompressed keying, relative to
@@ -1252,7 +1487,7 @@ are final — each is honest about the security state it represents.
 
 | Stage | Cumulative responder cost | Visible to the application | Automatic (non-policy) rejections |
 |---|---|---|---|
-| `Intro` — length-gated, classified, mac1-verified, parked | 1 keyed hash, **0 DH** | source address, `sender_index` | wrong length (§3.1 — exact for handshakes), unknown type/version, bad mac1 — all silent, before the queue |
+| `Intro` — length-gated, classified, mac1-verified, parked | 1 keyed hash, **0 DH** | source address, `sender_index` | wrong length (§3.1 — exact for handshakes), unknown type/version or a type of the other family **[AMENDED 2026/12/07 — ruling 288]**, bad mac1 — all silent, before the queue |
 | `read_identity()` → `Claimed` | **1 DH** (`es`)† | the **claimed** static | structurally unreadable msg1 (`Malformed`) |
 | `authenticate()` → `Proven` | **2 DH** (+ `ss`) | possession proven; the initiation timestamp | tail-tag failure (`HandshakeFailed`); timestamp replay (`Replay` — the guard is not policy) |
 | `accept()` → `Connection` | **4 DH** (+ `ee`, `se`; msg2 sent) | an established connection | — |
@@ -7449,8 +7684,8 @@ its future home.
 | CUBIC / BBR | pure additions behind the `Controller` trait (§14.1) |
 | header protection | second per-packet crypto pass outside hiss; metadata hardening axis (§3.4) |
 | packet-number truncation | the per-packet-overhead lever; safe against hiss's commit-and-cap, couples to the replay-window width (§3.4, §7.2) |
-| PMTUD | `MAX_DATAGRAM` is fixed at 1200 (§3.5) |
-| cookies / mac2 | packet type `0x05`; WireGuard's under-load model is the template; answers §6.3's occupancy exposure, §6.5's hint-set spoof, and §6.9's ungated eager-`es` rate (§4.3) |
+| PMTUD | `MAX_DATAGRAM` is fixed at 1200 (§3.5); the KEM family fragments its handshake messages within it (§3.6) **[AMENDED 2026/12/07 — ruling 289]** |
+| cookies / mac2 | packet type `0x05`, which is not assigned to any KEM-family handshake layout **[AMENDED 2026/12/07 — ruling 288]**; WireGuard's under-load model is the template; answers §6.3's occupancy exposure, §6.5's hint-set spoof, and §6.9's ungated eager-`es` rate (§4.3). The KEM family's handshake layouts reserve no mac2 field (§3.6) **[AMENDED 2026/12/07 — ruling 289]** |
 | ~~PATH_CHALLENGE / PATH_RESPONSE~~ → **validation *before* roam commit** (QUIC's full path-migration model) | **[AMENDED 2026/08/16 — ruling 208. The frames are no longer deferred; half of this row shipped and the other half did not, so the row is narrowed rather than deleted.]** The **frames** now exist and are normative: `0x1a`/`0x1b`, §8.3/§8.4, and §7.3 validates a roamed address with them. What stays deferred is QUIC's *ordering*: probing a candidate path while continuing to send on the old one and **committing only on success**. §7.3 keeps its arming triggers — it commits the roam on the authenticated packet and validates **after**, with the budget binding in the interval — so the deferred work is a second path's worth of state (a second congestion controller and RTT estimate, §14.6) plus a second reset seam alongside the roam seam (§7.3, §13.6, §14.6), not two frame types |
 | the range-tracker ACK | decouples ACK fidelity from the replay window; wire-compatible (§7.2, §12.2) |
 | per-peer `ss` precomputation | needs a hiss seam or a bounded memoising provider; re-opens the DH-cost table (§6.1) |
@@ -7611,6 +7846,22 @@ clock (§16.10); no test sleeps.
   frame-layout constant.
 - DH-cost pins: 1 DH per rejected probe, 2 per authenticate, 4 total per
   accept (§6.1).
+
+**The KEM handshake wire.** **[RATIFIED 2026/12/07 — rulings 288, 289]**
+- Every DH-family golden vector stays byte-identical with the KEM family
+  built in; `unknown_and_reserved_types_are_dropped` stays green
+  unchanged for the DH family (every type byte but `0x01`–`0x03`
+  dropped) and gains a KEM-family mirror (every type byte but `0x03`,
+  `0x06`, `0x07` dropped — `0x01` and `0x02` among them).
+- The KEM stamp's sizes asserted at compile time against hiss's
+  `MSG1_SIZE`/`MSG2_SIZE` (§2.3).
+- The exact per-fragment length gate (§3.1): for every (parameter set,
+  type, `frag_index`), the prescribed length is accepted and that length
+  ± 1 is dropped; a `frag_index` equal to the count is dropped. A fragment
+  of the other parameter set is dropped at §3.1's gate — at the length
+  gate, or at the `frag_index` check where its index is at or above the
+  receiving suite's count — the separation a fill-first split would
+  lose, so the test must fail on a build that fills to 1200 B.
 
 **Handshake and routing.**
 - The staged-accept queue obligations (§6.3, carried): cap; addr-only
@@ -8253,20 +8504,24 @@ measured, pinned obligation — the constants stay ratified either way.]**
   `tests/story_reassembly.rs` and the `tests_reassembly_credit` property
   suite.
 
-## Named constants *(consolidated; reference suite where suite-dependent)*
+## Named constants *(consolidated; reference suite (§2.2, a DH-family suite) where suite-dependent, and per parameter set for the KEM family)*
 
 | Constant | Value | Home |
 |---|---|---|
 | `VERSION` | 0x01 | §3.1 |
 | `PROLOGUE` | `b"slither\x01"` | §5.1 |
-| `PKT_HANDSHAKE_INIT` / `PKT_HANDSHAKE_RESP` / `PKT_DATA` | 0x01 / 0x02 / 0x03 | §3.1 |
-| reserved packet types | 0x04 (unused), 0x05 (cookie/mac2) | §3.1 |
+| `PKT_HANDSHAKE_INIT` / `PKT_HANDSHAKE_RESP` / `PKT_DATA` | 0x01 / 0x02 / 0x03 (the first two DH family only; `PKT_DATA` both families) | §3.1 **[AMENDED 2026/12/07 — ruling 288]** |
+| `PKT_INIT_FRAG` / `PKT_RESP_FRAG` | 0x06 / 0x07 (KEM family only) | §3.1, §3.6 **[RATIFIED 2026/12/07 — rulings 288, 289]** |
+| reserved packet types | 0x04 (unused), 0x05 (cookie/mac2), 0x08 and above | §3.1 **[AMENDED 2026/12/07 — ruling 288]** |
 | `INIT_HEADER_LEN` / `RESP_HEADER_LEN` / `DATA_HEADER_LEN` | 6 / 10 / 14 B | §3.2–3.4 |
+| `INIT_FRAG_HEADER_LEN` / `RESP_FRAG_HEADER_LEN` | 7 / 11 B (KEM family) | §3.5, §3.6 **[RATIFIED 2026/12/07 — ruling 289]** |
 | `MAC1_LABEL` / `MAC1_LEN` | `b"slither mac1"` / 16 B | §4.1 |
 | `TIMESTAMP_LEN` / `MSG1_PAYLOAD_LEN` | 12 / 12 B (msg2 has no payload) | §5.2 |
 | `IK_MSG1_LEN` / `IK_MSG2_LEN` | 174 / 81 B | §2.3 |
 | `INIT_PACKET_LEN` / `RESP_PACKET_LEN` | 196 / 107 B | §2.3 |
 | `AEAD_TAG_LEN` | 16 B | §2.3 |
+| `MLKEM1024_INIT_FRAG_COUNT` / `MLKEM1024_RESP_FRAG_COUNT` | 5 / 3 | §3.6 **[RATIFIED 2026/12/07 — ruling 289]** |
+| `MLKEM768_INIT_FRAG_COUNT` / `MLKEM768_RESP_FRAG_COUNT` | 3 / 2 (derived by arithmetic, confirmed by real handshakes) | §3.6 **[RATIFIED 2026/12/07 — ruling 289: settled on 2026/12/08 by ruling 308, answer 5]** |
 | `MAX_DATAGRAM` / `MAX_PLAINTEXT` | 1200 / 1170 B | §3.5 |
 | `REKEY_EPOCH_MSGS` / `MAX_EPOCH_JUMP` | 65 536 / 2 (hiss-fixed) | §7.7 |
 | `REPLAY_WINDOW` | 2048 bits | §7.2 |
