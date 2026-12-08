@@ -55,9 +55,8 @@ pub(crate) mod kem_suite;
 
 #[cfg(test)]
 mod golden_vectors;
-// Integration (S2): uncommented by the integrator.
-// #[cfg(test)]
-// mod kem_seam_tests;
+#[cfg(test)]
+mod kem_seam_tests;
 #[cfg(test)]
 mod kem_tests;
 #[cfg(test)]
