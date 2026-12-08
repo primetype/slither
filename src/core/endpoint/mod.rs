@@ -50,6 +50,7 @@
 //!
 //! [`poll_output`]: Endpoint::poll_output
 
+pub(crate) mod bucket;
 pub(crate) mod guard;
 
 // §6.5/§6.6's acceptance tests, written independently from `SPEC.md` by an
@@ -74,6 +75,11 @@ mod tests_safe_arithmetic;
 
 #[cfg(test)]
 mod tests_family_seam;
+
+// Integration (CONTRACT-S3 1(d)): uncommented by the integrator when the
+// test author's file lands. Ruling 302's acceptance tests, written blind.
+// #[cfg(test)]
+// mod tests_bucket;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
