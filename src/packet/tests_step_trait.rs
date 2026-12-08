@@ -801,3 +801,108 @@ fn no_send_or_sync_bound_on_the_family_seam() {
         }
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// The seam's visibility: hidden items stay hidden
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The sentence every doc-hidden seam item's doc carries.
+const NOT_PUBLIC_API: &str = "Not public API: may change until the KEM publication slice.";
+
+/// The attribute and doc lines directly above the one line of `src` whose
+/// trimmed text starts with `anchor`, nearest first.
+fn attributes_above<'a>(src: &'a str, anchor: &str, file: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = src.lines().collect();
+    let sites: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.trim_start().starts_with(anchor))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        sites.len(),
+        1,
+        "{file}: `{anchor}` must start exactly one line, so the fence reads the right item"
+    );
+    lines[..sites[0]]
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .take_while(|l| l.starts_with("///") || l.starts_with("#["))
+        .collect()
+}
+
+/// Answer 21 ("hidden until publication") for every item of the slice
+/// contract's sections 3.1-3.3 that it marks doc-hidden: each one keeps
+/// `#[doc(hidden)]` and the not-public-API sentence. Broken: the attribute
+/// dropped from any of them. `packet::suite` is a public module, so
+/// `slither::packet::suite::FamilyKind` renders even while the packet
+/// root's re-export stays hidden; no other gate notices.
+#[test]
+fn the_seam_items_stay_doc_hidden() {
+    let items: [(&str, &str, &[&str]); 3] = [
+        (
+            "src/packet/suite.rs",
+            include_str!("suite.rs"),
+            &[
+                "pub trait FamilyKind",
+                "type Family: FamilyKind;",
+                "const INIT_DATAGRAM_LEN: Option<usize>",
+                "const RESP_DATAGRAM_LEN: Option<usize>",
+            ],
+        ),
+        (
+            "src/packet/handshake.rs",
+            include_str!("handshake.rs"),
+            &[
+                "type Pending;",
+                "type DhOnly: Copy;",
+                "type KemOnly: Copy;",
+                "type ClaimedStatic: Clone;",
+                "type ClaimedPayload;",
+                "type ResponderEnd;",
+                "fn static_view(",
+                "fn static_by_family(",
+                "fn payload_by_family(",
+                "fn end_by_family(",
+                "fn into_unverified_halves(",
+                "pub enum Never",
+                "pub enum ByFamily<",
+                "pub fn unverified(",
+                "pub type ClaimedStaticByFamily<",
+                "pub type ClaimedPayloadByFamily<",
+                "pub type ResponderEndByFamily<",
+            ],
+        ),
+        (
+            "src/packet/mod.rs",
+            include_str!("mod.rs"),
+            &["pub use self::suite::FamilyKind;"],
+        ),
+    ];
+    let mut checked = 0;
+    for (file, src, anchors) in items {
+        for anchor in anchors {
+            let above = attributes_above(src, anchor, file);
+            assert!(
+                above.contains(&"#[doc(hidden)]"),
+                "{file}: `{anchor}` lost #[doc(hidden)]: {above:?}"
+            );
+            if !anchor.starts_with("pub use") {
+                let doc = above
+                    .iter()
+                    .rev()
+                    .filter_map(|l| l.strip_prefix("///"))
+                    .map(str::trim)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(
+                    doc.contains(NOT_PUBLIC_API),
+                    "{file}: `{anchor}`'s doc lacks \"{NOT_PUBLIC_API}\": {doc:?}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 22, "the contract's doc-hidden list, every item");
+}
