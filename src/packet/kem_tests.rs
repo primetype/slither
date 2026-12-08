@@ -2,7 +2,7 @@
 //! crate-private suite declarations, their derived sizes, the
 //! `INIT_FRAG`/`RESP_FRAG` fragment codec and the per-family pre-AEAD gate.
 //!
-//! Written from the slice contract and the ruling sentences it quotes, not
+//! Written from rulings 288 and 289, whose sentences the tests quote, not
 //! from the implementation. Every expected size, count, per-index length,
 //! offset, code and name below is a **literal** taken from the rulings;
 //! nothing is asserted against the formula the implementation uses to
@@ -18,7 +18,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 
 use crate::constants::{self, kem};
-use crate::packet::fragment::{frame_init_frags, frame_resp_frags};
+use crate::packet::fragment::{self, frame_init_frags, frame_resp_frags};
 use crate::packet::kem_gate::{KemInbound, classify_kem};
 use crate::packet::kem_suite::{KemChannel, init_frag_len, resp_frag_len};
 use crate::packet::{Inbound, InitHeader, Mac1Key, ReferenceSuite, RespHeader, classify};
@@ -361,8 +361,8 @@ fn kem_type_codes_and_reservations() {
 /// T2. Ruling 288 item 2: the KEM family's handshake packets are INIT_FRAG
 /// (0x06) and RESP_FRAG (0x07), 0x05 "is not assigned to any KEM-family
 /// handshake layout", "every code from 0x08 upward stays reserved: never
-/// emitted"; and item 1: "VERSION stays 0x01 ... in every packet ... of
-/// both families".
+/// emitted"; and ruling 288's decision: "`VERSION` stays `0x01` ... in
+/// every packet ... of both families".
 ///
 /// Broken build: a writer emitting 0x05, a code at or above 0x08, a
 /// per-parameter-set code, or a version other than 0x01.
@@ -537,10 +537,11 @@ fn dh_gate_drops_kem_codes_at_kem_lengths() {
     each_suite!(check);
 }
 
-/// T5. Ruling 288 item 2: "PKT_DATA 0x03 is common to both families"; the
-/// contract writes the KEM gate's Data arm again rather than factoring it
-/// out of `classify`, and this pins that the two copies agree at every
-/// length from 0 to one past the datagram cap.
+/// T5. Ruling 288 item 2: "PKT_DATA 0x03 is common to both families". The
+/// KEM gate writes its Data arm again rather than factoring it out of
+/// `classify`, so that the DH gate's text does not change; this pins that
+/// the two copies agree at every length from 0 to one past the datagram
+/// cap.
 ///
 /// Broken build: a diverging copy of the Data rule, e.g. one accepting
 /// `DATA_HEADER_LEN + 15` bytes (mutation M-j) or one splitting the AD at
@@ -609,8 +610,9 @@ fn kem_and_dh_data_arms_agree() {
 /// `MSG1_SIZE`/`MSG2_SIZE` ("The KEM stamp must assert its sizes against
 /// hiss's MSG1_SIZE/MSG2_SIZE").
 ///
-/// Broken build: a DH-formula build (no CT term; `PK + TAG` in msg2) gives
-/// ML-KEM-1024's msg2 as 1568 + 1584 + 16, not 3168.
+/// Broken build: a DH-formula build (msg2 as `PK + TAG`, with no CT term)
+/// gives msg2 as 1568 + 16 = 1584 on ML-KEM-1024 and 1184 + 16 = 1200 on
+/// ML-KEM-768, not 3168 and 2208.
 #[test]
 fn kem_sizes_per_parameter_set() {
     fn check<K: KemChannel>(set: Set) {
@@ -671,7 +673,8 @@ fn kem_sizes_per_parameter_set() {
 /// hash (ChaChaPoly/BLAKE2b would mis-name the AESGCM/SHA512 suites).
 #[test]
 fn kem_protocol_names() {
-    // The contract's four, verbatim.
+    // Four names, verbatim: ruling 288 item 10 writes the two AES-GCM /
+    // SHA-512 ML-KEM-1024 ones; the other two follow item 5's name form.
     assert_eq!(
         <ik_1024_aesgcm_sha512::Suite as KemChannel>::PROTOCOL_NAME,
         "Noise_pqIK_MLKEM1024_AESGCM_SHA512"
@@ -733,8 +736,9 @@ fn kem_protocol_names() {
 /// T8. Ruling 289: "Message 1 (4748 B) is carried in 5 INIT_FRAG packets,
 /// and message 2 (3168 B) in 3 RESP_FRAG packets"; item 2: "3 and 2 on
 /// ML-KEM-768"; item 4's table: ML-KEM-1024 msg1 datagrams "973, 973, 973,
-/// 972, 972 = 4863 B", msg2 "1083 × 3 = 3249 B", ML-KEM-768 msg1 "1190,
-/// 1190, 1189 = 3569 B", msg2 "1131 × 2 = 2262 B"; item 2: "A fragment
+/// 972, 972 = **4863 B**", msg2 "three datagrams of 1083 = **3249 B**",
+/// ML-KEM-768 msg1 "1190, 1190, 1189 = **3569 B**", msg2 "two datagrams of
+/// 1131 = **2262 B**"; item 2: "A fragment
 /// whose frag_index is at or above the count is a silent drop".
 ///
 /// Broken build: a fill-first split (1177-byte chunks, 1200-byte
@@ -754,15 +758,15 @@ fn kem_fragment_table() {
     assert_eq!(kem::RESP_FRAG_OVERHEAD, 27);
 
     // frag_count: 289 item 5, the fewest fragments that fit.
-    assert_eq!(kem::frag_count(4748, 23), 5);
-    assert_eq!(kem::frag_count(3168, 27), 3);
-    assert_eq!(kem::frag_count(3500, 23), 3);
-    assert_eq!(kem::frag_count(2208, 27), 2);
+    assert_eq!(fragment::frag_count(4748, 23), 5);
+    assert_eq!(fragment::frag_count(3168, 27), 3);
+    assert_eq!(fragment::frag_count(3500, 23), 3);
+    assert_eq!(fragment::frag_count(2208, 27), 2);
     // At the 1177 / 1173 capacity boundary.
-    assert_eq!(kem::frag_count(1177, 23), 1);
-    assert_eq!(kem::frag_count(1178, 23), 2);
-    assert_eq!(kem::frag_count(1173, 27), 1);
-    assert_eq!(kem::frag_count(1174, 27), 2);
+    assert_eq!(fragment::frag_count(1177, 23), 1);
+    assert_eq!(fragment::frag_count(1178, 23), 2);
+    assert_eq!(fragment::frag_count(1173, 27), 1);
+    assert_eq!(fragment::frag_count(1174, 27), 2);
 
     // chunk_len / chunk_offset on the rulings' rows.
     let rows: [(usize, &[usize], &[usize]); 4] = [
@@ -775,21 +779,21 @@ fn kem_fragment_table() {
         let n = chunks.len();
         for i in 0..n {
             assert_eq!(
-                kem::chunk_len(msg_len, n, i),
+                fragment::chunk_len(msg_len, n, i),
                 chunks[i],
                 "{msg_len}/{n}/{i}"
             );
             assert_eq!(
-                kem::chunk_offset(msg_len, n, i),
+                fragment::chunk_offset(msg_len, n, i),
                 offsets[i],
                 "{msg_len}/{n}/{i}"
             );
         }
         // "returns 0 otherwise; never panics".
-        assert_eq!(kem::chunk_len(msg_len, n, n), 0);
-        assert_eq!(kem::chunk_len(msg_len, n, usize::MAX), 0);
+        assert_eq!(fragment::chunk_len(msg_len, n, n), 0);
+        assert_eq!(fragment::chunk_len(msg_len, n, usize::MAX), 0);
     }
-    assert_eq!(kem::chunk_len(4748, 0, 0), 0);
+    assert_eq!(fragment::chunk_len(4748, 0, 0), 0);
 
     fn check<K: KemChannel>(set: Set) {
         let row = set.row();
@@ -825,10 +829,10 @@ fn kem_fragment_table() {
 
         // Chunk offsets for this suite's own message lengths.
         let init_offsets: Vec<_> = (0..n_init)
-            .map(|i| kem::chunk_offset(K::MSG1_LEN, K::INIT_FRAG_COUNT, i))
+            .map(|i| fragment::chunk_offset(K::MSG1_LEN, K::INIT_FRAG_COUNT, i))
             .collect();
         let resp_offsets: Vec<_> = (0..n_resp)
-            .map(|i| kem::chunk_offset(K::MSG2_LEN, K::RESP_FRAG_COUNT, i))
+            .map(|i| fragment::chunk_offset(K::MSG2_LEN, K::RESP_FRAG_COUNT, i))
             .collect();
         assert_eq!(init_offsets, row.init_offsets, "{}", K::PROTOCOL_NAME);
         assert_eq!(resp_offsets, row.resp_offsets, "{}", K::PROTOCOL_NAME);
@@ -854,15 +858,16 @@ fn kem_fragment_table() {
 }
 
 /// T9. Ruling 289 item 4: "chunk lengths that differ by at most one byte,
-/// with no padding"; 5.5: the writers return `None` iff the message is not
-/// exactly `MSG*_LEN`.
+/// with no padding"; and the writers' documented rule that they return
+/// `None` iff the message is not exactly `MSG*_LEN`.
 ///
 /// For 64 seeded messages per (suite, message): the chunks the writers
 /// emit, concatenated, are the message; the longest and shortest chunk
 /// differ by at most one; they sum to the message length.
 ///
 /// Broken build: padding (sum exceeds the message), a fill-first split
-/// (1177 vs 1217-byte spread), or a last fragment absorbing the remainder
+/// (ML-KEM-1024's message 1 as 1177 × 4 + 40: spread 1137), or a last
+/// fragment absorbing the remainder
 /// (950 × 4 + 948: spread 2, M-d).
 #[test]
 fn split_is_lossless_near_equal_unpadded() {
@@ -1102,8 +1107,8 @@ fn cross_parameter_set_fragments_dropped() {
 // T13–T16: layout, mac1, size
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T13. Ruling 289's grammar: "INIT_FRAG: type(1) ‖ version(1) ‖
-/// sender_index(4) ‖ frag_index(1) ‖ chunk ‖ mac1(16)"; item 6: "Ruling
+/// T13. Ruling 289's grammar: "INIT_FRAG (0x06): type(1) ‖ version(1) ‖
+/// sender_index(4, LE) ‖ frag_index(1) ‖ chunk ‖ mac1(16)"; item 6: "Ruling
 /// 64's little-endian rule reaches the two index fields. frag_index is one
 /// byte"; item 2: "frag_index runs from 0 to count − 1".
 ///
@@ -1135,8 +1140,8 @@ fn init_frag_layout() {
     each_suite!(check);
 }
 
-/// T14. Ruling 289's grammar: "RESP_FRAG: type(1) ‖ version(1) ‖
-/// sender_index(4) ‖ receiver_index(4) ‖ frag_index(1) ‖ chunk ‖
+/// T14. Ruling 289's grammar: "RESP_FRAG (0x07): type(1) ‖ version(1) ‖
+/// sender_index(4, LE) ‖ receiver_index(4, LE) ‖ frag_index(1) ‖ chunk ‖
 /// mac1(16)"; item 6: both index fields little-endian.
 ///
 /// Sender and receiver are distinct asymmetric values, so a swap and a
@@ -1179,6 +1184,12 @@ fn resp_frag_layout() {
 ///
 /// Computed here with cryptoxide directly over real ML-KEM statics, on
 /// every suite (the SHA-512 and SHA-384 ones are the point).
+///
+/// What this cannot pin yet: the writers are handed one key, so *which*
+/// party's static keys a fragment is chosen by the caller, and no caller
+/// exists in the library yet. The change that adds the call sites must test
+/// there that an `INIT_FRAG` is keyed on the responder's static and a
+/// `RESP_FRAG` on the initiator's.
 ///
 /// Broken build: mac1 keyed with the suite hash, keyed on the sender's
 /// static, or computed over less than the whole preceding bytes.
@@ -1248,7 +1259,9 @@ fn fragment_mac1_is_keyed_blake2b_over_the_recipient_static() {
 /// T16. Ruling 289 item 5: "At 23 B overhead a fragment carries at most
 /// 1200 − 23 = 1177 B of chunk, and at 27 B at most 1200 − 27 = 1173 B" —
 /// no KEM datagram exceeds MAX_DATAGRAM (1200). The const asserts of the
-/// declaration are the compile-time half.
+/// declaration are the compile-time half, and they reject an over-long
+/// fragment first: a suite whose fragments do not fit fails to build, so
+/// this test goes red only if those asserts are removed.
 ///
 /// Broken build: too few fragments for the message (four 1187-byte
 /// chunks give 1210-byte datagrams).
@@ -1267,13 +1280,13 @@ fn every_kem_datagram_fits() {
 // T17–T20: robustness and fences
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T17. The gate is a DoS surface: 5.6 forbids `unwrap`, `panic!` and
-/// `unreachable!` in it ("a panic in the DoS gate is a worse failure than
-/// a dropped packet", packet/mod.rs). 10 000 seeded random datagrams of
-/// length 0..=1300 per suite, most of them steered past the type and
-/// version checks so they reach the length and split code, plus every
-/// boundary length at every frag_index byte. Any result is fine; a panic
-/// fails.
+/// T17. The gate is a DoS surface: it has no `unwrap`, `panic!` or
+/// `unreachable!`, by `classify`'s own reasoning ("a panic in the DoS gate
+/// is a worse failure than a dropped packet", packet/mod.rs). 10 000
+/// seeded random datagrams of length 0..=1300 per suite, most of them
+/// steered past the type and version checks so they reach the length and
+/// split code, plus every boundary length at every frag_index byte. Any
+/// result is fine; a panic fails.
 ///
 /// Broken build: an unchecked `dgram[6]`/`dgram[10]` read on a short
 /// datagram, or an `unwrap` on the length function's `None`.
@@ -1444,4 +1457,63 @@ fn no_hand_rolled_byte_order_in_the_kem_files() {
             );
         }
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// T21: the version byte on the fragments
+// ═══════════════════════════════════════════════════════════════════════
+
+/// T21. Ruling 288's decision: "`VERSION` stays `0x01` and `PROLOGUE`
+/// stays `b"slither\x01"` in every packet and every transcript of both
+/// families." The KEM mirror of packet/tests.rs's
+/// `unknown_version_is_dropped_silently`: every genuine `INIT_FRAG` and
+/// `RESP_FRAG` the writers produce, on every suite, classifies as written
+/// (positive side, so the drops below are not vacuous), and the same
+/// datagram with byte 1 set to 0x00, 0x02 or 0xFF is dropped.
+///
+/// Broken build: a gate that checks the version in the Data arm only, or
+/// skips it for one fragment type. T5 sweeps the version on Data alone and
+/// every other test sends its fragments at 0x01, so either build passes
+/// T1–T20.
+#[test]
+fn kem_fragments_with_unknown_version_dropped() {
+    fn check<K: KemChannel>(_set: Set) {
+        let (init, resp) = genuine::<K>(0x7221);
+        assert!(!init.is_empty() && !resp.is_empty());
+
+        for (i, d) in init.iter().enumerate() {
+            assert!(
+                matches!(classify_kem::<K>(d), Some(KemInbound::InitFrag { .. })),
+                "{}: genuine INIT_FRAG {i} does not classify",
+                K::PROTOCOL_NAME
+            );
+            for version in [0x00u8, 0x02, 0xFF] {
+                let mut bad = d.clone();
+                bad[1] = version;
+                assert!(
+                    classify_kem::<K>(&bad).is_none(),
+                    "{}: INIT_FRAG {i} at version {version:#04x} was not dropped",
+                    K::PROTOCOL_NAME
+                );
+            }
+        }
+
+        for (i, d) in resp.iter().enumerate() {
+            assert!(
+                matches!(classify_kem::<K>(d), Some(KemInbound::RespFrag { .. })),
+                "{}: genuine RESP_FRAG {i} does not classify",
+                K::PROTOCOL_NAME
+            );
+            for version in [0x00u8, 0x02, 0xFF] {
+                let mut bad = d.clone();
+                bad[1] = version;
+                assert!(
+                    classify_kem::<K>(&bad).is_none(),
+                    "{}: RESP_FRAG {i} at version {version:#04x} was not dropped",
+                    K::PROTOCOL_NAME
+                );
+            }
+        }
+    }
+    each_suite!(check);
 }

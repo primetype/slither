@@ -757,9 +757,9 @@ const _: () = assert!(ACK_ELICITING_PER_ACK <= ACK_COALESCE_MAX);
 // The KEM packet family (rulings 288, 289)
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The KEM family's wire constants (rulings 288, 289). Crate-private
-/// until the publication slice (PLAN-mlkem-port section 2): a `pub`
-/// item in this public module would be public API at once.
+/// The KEM family's wire constants (rulings 288, 289). Crate-private for
+/// now: a `pub` item in this public module would be public API at once,
+/// and the KEM family is not yet reachable from the public API.
 ///
 /// The post-quantum suites (`pqIK` and `pqIKpsk1` over ML-KEM-768 or
 /// ML-KEM-1024) join wire version 1 as a second packet family, told apart
@@ -768,23 +768,18 @@ const _: () = assert!(ACK_ELICITING_PER_ACK <= ACK_COALESCE_MAX);
 /// message never fits one datagram, so it travels as fragments, each
 /// carrying its own mac1 (ruling 289).
 ///
-/// # Why there are functions here
-///
-/// The module documentation above says this file holds constants only.
-/// The three `const fn`s below are the one exception, and it is this
-/// contract's (S1 section 5.3): ruling 289 item 5 states the fragment
-/// counts *as arithmetic*, and the compile-time ties at the foot of this
-/// module are that arithmetic executed. The per-suite sizes themselves are
-/// not here: they are derived from hiss in
-/// [`kem_suite`](crate::packet::kem_suite).
+/// The fragment arithmetic over these constants (ruling 289 items 4 and 5)
+/// is in [`fragment`](crate::packet::fragment), which also ties the named
+/// counts to it at compile time; the per-suite sizes are derived from hiss
+/// in [`kem_suite`](crate::packet::kem_suite).
 pub(crate) mod kem {
     // Ruling 222's form: live in the test build, where every caller
-    // exists; removed at publication, when the endpoint calls these.
+    // exists; removed once the endpoint uses these.
     #![cfg_attr(not(test), allow(dead_code))]
 
     use super::{
-        MAC1_LEN, MAX_DATAGRAM, PKT_DATA, PKT_HANDSHAKE_INIT, PKT_HANDSHAKE_RESP,
-        PKT_RESERVED_COOKIE, PKT_RESERVED_UNUSED,
+        MAC1_LEN, PKT_DATA, PKT_HANDSHAKE_INIT, PKT_HANDSHAKE_RESP, PKT_RESERVED_COOKIE,
+        PKT_RESERVED_UNUSED,
     };
 
     /// Packet type byte of a message-1 fragment. Ruling 288 item 2.
@@ -830,70 +825,8 @@ pub(crate) mod kem {
     /// arithmetic; ruling 289's open question 1.
     pub(crate) const MLKEM768_RESP_FRAG_COUNT: usize = 2;
 
-    /// The fewest fragments of `MAX_DATAGRAM - overhead` chunk bytes that
-    /// carry `msg_len`. Ruling 289 item 5: *"The counts are arithmetic,
-    /// not a choice."*
-    ///
-    /// Returns 0 when `overhead` leaves no room for a chunk at all, rather
-    /// than dividing by zero: a suite whose count is 0 then fails its
-    /// stamp's `>= 2` assertion at build time.
-    pub(crate) const fn frag_count(msg_len: usize, overhead: usize) -> usize {
-        match MAX_DATAGRAM.checked_sub(overhead) {
-            Some(room) if room > 0 => msg_len.div_ceil(room),
-            _ => 0,
-        }
-    }
-
-    /// The length of chunk `index` when `msg_len` bytes are split into
-    /// `count` chunks. Ruling 289 item 4: near-equal, no padding — the
-    /// first `msg_len % count` chunks are one byte longer than the rest.
-    ///
-    /// Precondition `index < count`; returns 0 otherwise and never panics.
-    /// That 0 is a no-panic fallback, **not** the fragment-index gate:
-    /// the gate is [`init_frag_len`](crate::packet::kem_suite::init_frag_len)
-    /// and [`resp_frag_len`](crate::packet::kem_suite::resp_frag_len)
-    /// returning `None`.
-    pub(crate) const fn chunk_len(msg_len: usize, count: usize, index: usize) -> usize {
-        if index >= count {
-            return 0;
-        }
-        let short = msg_len / count;
-        if index < msg_len % count {
-            short + 1
-        } else {
-            short
-        }
-    }
-
-    /// The byte offset of chunk `index`: the sum of the chunks before it.
-    /// Ruling 289 item 4.
-    ///
-    /// Written closed-form — `index` short chunks plus one byte for each
-    /// long chunk before it. An `index` at or above `count` gives
-    /// `msg_len`, the end of the last chunk; a `count` of 0 gives 0.
-    pub(crate) const fn chunk_offset(msg_len: usize, count: usize, index: usize) -> usize {
-        if count == 0 {
-            return 0;
-        }
-        let index = if index < count { index } else { count };
-        let long = msg_len % count;
-        let long_before = if index < long { index } else { long };
-        (msg_len / count) * index + long_before
-    }
-
     // ── Compile-time ties (rulings 288, 289) ──────────────────────────────
     //
-    // The four message lengths are ruling 288 item 7's figures. They appear
-    // here and nowhere else: every per-suite size in the crate is derived
-    // from hiss by the stamp, which asserts its own against hiss's
-    // MSG1_SIZE / MSG2_SIZE. These four tie the named counts to item 5's
-    // arithmetic, so a count that is not the fewest that fit fails the
-    // build.
-    const _: () = assert!(frag_count(4748, INIT_FRAG_OVERHEAD) == MLKEM1024_INIT_FRAG_COUNT);
-    const _: () = assert!(frag_count(3168, RESP_FRAG_OVERHEAD) == MLKEM1024_RESP_FRAG_COUNT);
-    const _: () = assert!(frag_count(3500, INIT_FRAG_OVERHEAD) == MLKEM768_INIT_FRAG_COUNT);
-    const _: () = assert!(frag_count(2208, RESP_FRAG_OVERHEAD) == MLKEM768_RESP_FRAG_COUNT);
-
     // Ruling 288 item 2: the KEM codes take none of the DH family's codes
     // nor either reservation, sit below the reserved `0x08..` range, and
     // differ from each other.

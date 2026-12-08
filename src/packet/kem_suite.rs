@@ -32,6 +32,7 @@
 // on an unused macro, its unused re-export and the functions below.
 #![cfg_attr(not(test), allow(dead_code, unused_macros, unused_imports))]
 
+use super::fragment;
 use crate::constants::kem;
 
 /// A KEM-family suite: one `<ParameterSet, Cipher, Hash>` triple plus the
@@ -95,19 +96,21 @@ pub(crate) trait KemChannel {
 /// and its length gate.
 ///
 /// **This is the one place the fragment-index bound is enforced** (see the
-/// module documentation). `kem::chunk_len`'s 0 past the count is only a
+/// module documentation). [`fragment::chunk_len`]'s 0 past the count is only a
 /// no-panic fallback, never the gate.
 pub(crate) fn init_frag_len<K: KemChannel>(index: usize) -> Option<usize> {
-    (index < K::INIT_FRAG_COUNT)
-        .then(|| kem::chunk_len(K::MSG1_LEN, K::INIT_FRAG_COUNT, index) + kem::INIT_FRAG_OVERHEAD)
+    (index < K::INIT_FRAG_COUNT).then(|| {
+        fragment::chunk_len(K::MSG1_LEN, K::INIT_FRAG_COUNT, index) + kem::INIT_FRAG_OVERHEAD
+    })
 }
 
 /// The exact datagram length of `RESP_FRAG` number `index` for suite `K`,
 /// or `None` when `index >= K::RESP_FRAG_COUNT`. Ruling 289 items 2 and 4
 /// and its length gate. The same single bound as [`init_frag_len`].
 pub(crate) fn resp_frag_len<K: KemChannel>(index: usize) -> Option<usize> {
-    (index < K::RESP_FRAG_COUNT)
-        .then(|| kem::chunk_len(K::MSG2_LEN, K::RESP_FRAG_COUNT, index) + kem::RESP_FRAG_OVERHEAD)
+    (index < K::RESP_FRAG_COUNT).then(|| {
+        fragment::chunk_len(K::MSG2_LEN, K::RESP_FRAG_COUNT, index) + kem::RESP_FRAG_OVERHEAD
+    })
 }
 
 /// Declare a `pqIK` KEM suite over `<ParameterSet, Cipher, Hash>`. Rulings
@@ -237,11 +240,11 @@ macro_rules! __kem_channel_impl {
                 + (Self::CIPHERTEXT_LEN + Self::AEAD_TAG_LEN)
                 + Self::AEAD_TAG_LEN;
 
-            const INIT_FRAG_COUNT: usize = $crate::constants::kem::frag_count(
+            const INIT_FRAG_COUNT: usize = $crate::packet::fragment::frag_count(
                 Self::MSG1_LEN,
                 $crate::constants::kem::INIT_FRAG_OVERHEAD,
             );
-            const RESP_FRAG_COUNT: usize = $crate::constants::kem::frag_count(
+            const RESP_FRAG_COUNT: usize = $crate::packet::fragment::frag_count(
                 Self::MSG2_LEN,
                 $crate::constants::kem::RESP_FRAG_OVERHEAD,
             );
@@ -269,7 +272,7 @@ macro_rules! __kem_channel_impl {
         // the longest under item 4's near-equal split, so it bounds them
         // all.
         const _: () = assert!(
-            $crate::constants::kem::chunk_len(
+            $crate::packet::fragment::chunk_len(
                 <$name as $crate::packet::kem_suite::KemChannel>::MSG1_LEN,
                 <$name as $crate::packet::kem_suite::KemChannel>::INIT_FRAG_COUNT,
                 0,
@@ -277,7 +280,7 @@ macro_rules! __kem_channel_impl {
                 <= $crate::constants::MAX_DATAGRAM
         );
         const _: () = assert!(
-            $crate::constants::kem::chunk_len(
+            $crate::packet::fragment::chunk_len(
                 <$name as $crate::packet::kem_suite::KemChannel>::MSG2_LEN,
                 <$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT,
                 0,

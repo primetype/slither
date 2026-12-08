@@ -14,6 +14,11 @@
 //! `INIT_FRAG` on the responder's, a `RESP_FRAG` on the initiator's. There
 //! is no mac2 field and no reserved byte (item 7).
 //!
+//! The fragment arithmetic lives here too: [`frag_count`], [`chunk_len`]
+//! and [`chunk_offset`] (ruling 289 items 4 and 5), used by the writers
+//! below, by the suite stamp's derived counts and compile-time ties, and by
+//! the length gate through [`init_frag_len`] / [`resp_frag_len`].
+//!
 //! The headers are `#[derive(Packed)]` with plain integer fields, exactly as
 //! [`super::header`]'s are: packtool packs little-endian, so **the derive is
 //! the encoder** and ruling 64's byte order reaches both index fields (item
@@ -30,7 +35,7 @@ use packtool::{Packed, Packet};
 
 use super::Mac1Key;
 use super::kem_suite::{KemChannel, init_frag_len, resp_frag_len};
-use crate::constants::{self, kem};
+use crate::constants::{self, MAX_DATAGRAM, kem};
 
 /// Ruling 289's `INIT_FRAG` header: `type(1) ‖ version(1) ‖
 /// sender_index(4) ‖ frag_index(1)` — 7 bytes.
@@ -98,6 +103,76 @@ impl RespFragHeader {
 // build.
 const _: () = assert!(<InitFragHeader as Packed>::SIZE == kem::INIT_FRAG_HEADER_LEN);
 const _: () = assert!(<RespFragHeader as Packed>::SIZE == kem::RESP_FRAG_HEADER_LEN);
+
+// ═══════════════════════════════════════════════════════════════════════
+// Fragment arithmetic (ruling 289 items 4 and 5)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The fewest fragments of `MAX_DATAGRAM - overhead` chunk bytes that
+/// carry `msg_len`. Ruling 289 item 5: *"The counts are arithmetic,
+/// not a choice."*
+///
+/// Returns 0 when `overhead` leaves no room for a chunk at all, rather
+/// than dividing by zero: a suite whose count is 0 then fails its
+/// stamp's `>= 2` assertion at build time.
+pub(crate) const fn frag_count(msg_len: usize, overhead: usize) -> usize {
+    match MAX_DATAGRAM.checked_sub(overhead) {
+        Some(room) if room > 0 => msg_len.div_ceil(room),
+        _ => 0,
+    }
+}
+
+/// The length of chunk `index` when `msg_len` bytes are split into
+/// `count` chunks. Ruling 289 item 4: near-equal, no padding — the
+/// first `msg_len % count` chunks are one byte longer than the rest.
+///
+/// Precondition `index < count`; returns 0 otherwise and never panics.
+/// That 0 is a no-panic fallback, **not** the fragment-index gate:
+/// the gate is [`init_frag_len`](crate::packet::kem_suite::init_frag_len)
+/// and [`resp_frag_len`](crate::packet::kem_suite::resp_frag_len)
+/// returning `None`.
+pub(crate) const fn chunk_len(msg_len: usize, count: usize, index: usize) -> usize {
+    if index >= count {
+        return 0;
+    }
+    let short = msg_len / count;
+    if index < msg_len % count {
+        short + 1
+    } else {
+        short
+    }
+}
+
+/// The byte offset of chunk `index`: the sum of the chunks before it.
+/// Ruling 289 item 4.
+///
+/// Written closed-form — `index` short chunks plus one byte for each
+/// long chunk before it. An `index` at or above `count` gives
+/// `msg_len`, the end of the last chunk; a `count` of 0 gives 0.
+pub(crate) const fn chunk_offset(msg_len: usize, count: usize, index: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let index = if index < count { index } else { count };
+    let long = msg_len % count;
+    let long_before = if index < long { index } else { long };
+    (msg_len / count) * index + long_before
+}
+
+// The four message lengths are ruling 288 item 7's figures. They appear
+// here and nowhere else in the library: every per-suite size in the crate
+// is derived from hiss by the stamp, which asserts its own against hiss's
+// MSG1_SIZE / MSG2_SIZE. These four tie the named counts in
+// `constants::kem` to item 5's arithmetic, so a count that is not the
+// fewest that fit fails the build.
+const _: () = assert!(frag_count(4748, kem::INIT_FRAG_OVERHEAD) == kem::MLKEM1024_INIT_FRAG_COUNT);
+const _: () = assert!(frag_count(3168, kem::RESP_FRAG_OVERHEAD) == kem::MLKEM1024_RESP_FRAG_COUNT);
+const _: () = assert!(frag_count(3500, kem::INIT_FRAG_OVERHEAD) == kem::MLKEM768_INIT_FRAG_COUNT);
+const _: () = assert!(frag_count(2208, kem::RESP_FRAG_OVERHEAD) == kem::MLKEM768_RESP_FRAG_COUNT);
+
+// ═══════════════════════════════════════════════════════════════════════
+// The writers
+// ═══════════════════════════════════════════════════════════════════════
 
 /// Split a Noise message 1 into `K::INIT_FRAG_COUNT` `INIT_FRAG` datagrams,
 /// in `frag_index` order, each sealed with mac1 under `responder_mac1` —
@@ -173,8 +248,8 @@ fn frame_frags<H: AsRef<[u8]>>(
     let mut frags = Vec::with_capacity(count);
     for index in 0..count {
         let frag_index = u8::try_from(index).ok()?;
-        let start = kem::chunk_offset(msg_len, count, index);
-        let end = start.checked_add(kem::chunk_len(msg_len, count, index))?;
+        let start = chunk_offset(msg_len, count, index);
+        let end = start.checked_add(chunk_len(msg_len, count, index))?;
         let chunk = msg.get(start..end)?;
 
         let header = header(frag_index);

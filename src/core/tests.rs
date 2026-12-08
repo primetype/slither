@@ -1111,6 +1111,15 @@ fn the_dedup_key_is_the_full_socket_addr_not_the_source_ip() {
 /// So the heap half needs no bound — it is 196 B or the entry does not
 /// exist — and it is written as a literal here so ruling 272's arithmetic
 /// can be read off this test without leaving it.
+///
+/// **Held, not corrected (ruling 305).** The heap half written here is
+/// not what the queue stores: an entry keeps the 174 B Noise message 1,
+/// as [`stage_zero_slot_stores_the_noise_msg1`] measures. Ruling 305
+/// decided that this pin's figures follow the code, and stated them
+/// over a 288 B struct; at this commit `IntroEntry` measures 264 B, so
+/// the entry is 264 + 174 = 438 B and the `> 2 × 220` bound below does
+/// not hold of it. The literal and the figures in this comment stay as
+/// ruling 272 wrote them until that is ruled.
 #[test]
 fn a_stage_zero_slot_costs_ruling_272s_figure_not_the_superseded_220_bytes() {
     const MSG1_HEAP: usize = 196;
