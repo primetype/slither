@@ -388,10 +388,8 @@ pub(crate) mod core;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testutil;
 
-// INTEGRATION (seam part two): uncomment when src/doc_family_seam.rs
-// exists.
-// #[cfg(doctest)]
-// mod doc_family_seam;
+#[cfg(doctest)]
+mod doc_family_seam;
 
 /// A completed session's channel binding — **hiss's type, re-exported**.
 ///

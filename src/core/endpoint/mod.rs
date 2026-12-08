@@ -72,10 +72,8 @@ mod tests;
 #[cfg(test)]
 mod tests_safe_arithmetic;
 
-// INTEGRATION (seam part two): uncomment when
-// src/core/endpoint/tests_family_seam.rs exists.
-// #[cfg(test)]
-// mod tests_family_seam;
+#[cfg(test)]
+mod tests_family_seam;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
