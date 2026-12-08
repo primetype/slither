@@ -30,10 +30,12 @@
 //!   `Channel::{Curve, Cipher, Hash}` equal (by `TypeId`) to the row's types;
 //! * `noise_handshake_and_transport`: msg1/msg2 through slither's public
 //!   `packet::Handshake` impl, DH priced at every step, one sealed datagram
-//!   each way, the session id (the final handshake hash) of the row's
-//!   literal `hashlen` — 32, 48 or 64 bytes — and a second session between
-//!   the same statics with a different id (ruling 89: agreement and length
-//!   alone pass a constant id);
+//!   each way, the session id equal on both ends, equal to hiss's own
+//!   `session_id` accessor on the same seal (hiss documents it as the final
+//!   handshake hash; mutant M9, a fresh agreed id that is not hiss's, fails
+//!   only here), of the row's literal `hashlen` — 32, 48 or 64 bytes — and
+//!   a second session between the same statics with a different id (ruling
+//!   89: agreement and length alone pass a constant id);
 //! * `noise_wrong_psk_fails_at_two_dh` (the 50 `IKpsk1` combinations);
 //! * `cipher_sibling_rejected::<c>`, `hash_sibling_rejected::<h>` (all
 //!   four other hashes), `pattern_sibling_rejected::<p>`: **every**

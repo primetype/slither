@@ -38,8 +38,10 @@
 //! name, and so of every `Sha384` suite's handshake hash — report it.
 //!
 //! Each hash row also carries a literal `hashlen` (32, 48 or 64): the
-//! session id is the final handshake hash, so its measured length follows
-//! the hash the machine runs, not the name it was given.
+//! session id is hiss's `session_id` (tier 1 checks slither returns exactly
+//! that value), which hiss documents as the final handshake hash, so its
+//! measured length follows the hash the machine runs, not the name it was
+//! given.
 //!
 //! # What the name pin cannot see, and what does
 //!
@@ -120,8 +122,10 @@ macro_rules! matrix_curve {
 /// its own row: a sibling test exists only because its ident is listed.
 ///
 /// A hash row also carries `hashlen`, the hash's output length (Noise
-/// `HASHLEN`) as a literal: the session id is the final handshake hash `h`
-/// (hiss's `SessionId`, re-exported by slither), so its measured length
+/// `HASHLEN`) as a literal: the session id is hiss's `SessionId`
+/// (re-exported by slither; tier 1 checks slither's id equals hiss's own
+/// accessor on the same seal), which
+/// hiss documents as the final handshake hash `h`, so its measured length
 /// follows the hash's *type* and not its name. BLAKE2s and SHA-256 are 32,
 /// SHA-384 48, BLAKE2b and SHA-512 64 — the published output sizes of the
 /// functions. It is not the only such observable: the hash siblings follow
@@ -437,7 +441,8 @@ macro_rules! matrix_case {
             /// 1 → 2 → 4 DH on the responder and 2 → 4 on the initiator
             /// (equalities), the claimed static and msg1's payload
             /// recovered, then one sealed datagram each way with a 16-byte
-            /// tag, and both halves' session id equal and the row's literal
+            /// tag, and both halves' session id equal, equal to hiss's own
+            /// `session_id` accessor on the same seal, and the row's literal
             /// `hashlen` bytes long; then a second session between the same
             /// statics, on fresh ephemerals, whose id differs from the first
             /// (ruling 89's pair).
@@ -452,10 +457,17 @@ macro_rules! matrix_case {
             /// row by its name; this catches it by what the type does); a
             /// `session_id` that is a constant of the right length (measured
             /// when SHA-384 joined: agreement and length both pass it, the
-            /// second session does not).
+            /// second session does not); a `session_id` that is fresh,
+            /// agreed and of the right length but not hiss's value (mutant
+            /// M9: hiss's id with one bit flipped — only the hiss-accessor
+            /// equality catches it).
             #[test]
             fn noise_handshake_and_transport() {
-                ms::noise_positive::<Suite>($crate::$cm::SHAPE, $hl);
+                // hiss's own accessor, called on the concrete seal: here
+                // `<Suite as Handshake>::Seal` resolves to hiss's
+                // `DatagramSend`, which the generic body (where `Seal` is
+                // an unbounded associated type) cannot name.
+                ms::noise_positive::<Suite>($crate::$cm::SHAPE, $hl, |s| s.session_id().clone());
             }
 
             $crate::matrix_psk_only!($p;
@@ -915,7 +927,16 @@ where
 const NOISE_I_SEED: [u8; 32] = [0xA1; 32];
 const NOISE_R_SEED: [u8; 32] = [0xB2; 32];
 
-pub fn noise_positive<S: Keyed>(w: Shape, hashlen: usize) {
+/// `hiss_id` is hiss's own `session_id` accessor on this suite's seal,
+/// written in the concrete arm of `matrix_case!` because
+/// `Handshake::Seal` is an unbounded associated type: the generic body can
+/// only reach the id through slither's `Handshake::session_id`, the very
+/// function under test.
+pub fn noise_positive<S: Keyed>(
+    w: Shape,
+    hashlen: usize,
+    hiss_id: fn(&S::Seal) -> hiss::noise::SessionId,
+) {
     let i = CountingIdentity::<S>::seeded(NOISE_I_SEED);
     let r = CountingIdentity::<S>::seeded(NOISE_R_SEED);
     let (idh, rdh) = (i.counter(), r.counter());
@@ -964,14 +985,23 @@ pub fn noise_positive<S: Keyed>(w: Shape, hashlen: usize) {
     let epoch = core::num::NonZeroU64::new(1 << 20).expect("nonzero");
     let (mut si, mut oi) = S::into_datagram(ti, epoch);
     let (mut sr, mut or) = S::into_datagram(tr, epoch);
-    // The session id is the final handshake hash `h` (hiss `SessionId`):
-    // HASHLEN bytes of the hash the machine really runs, whatever the name.
+    // slither's `Handshake::session_id` must return hiss's own accessor's
+    // value — which hiss documents as the final handshake hash `h` — not
+    // merely a fresh, agreed value of the right length (mutant M9: hiss's
+    // id with one bit flipped passed agreement, length and the second
+    // session below). Its length is HASHLEN of the hash the machine really
+    // runs, whatever the name.
     let (id_i, id_r) = (S::session_id(&si).clone(), S::session_id(&sr).clone());
     assert_eq!(id_i, id_r, "both halves derive one session id");
     assert_eq!(
+        id_i,
+        hiss_id(&si),
+        "slither's session id is hiss's `session_id` on the same seal (mutant M9)"
+    );
+    assert_eq!(
         id_i.as_ref().len(),
         hashlen,
-        "the session id is the handshake hash, so it is the row's HASHLEN bytes long"
+        "the session id is the row's HASHLEN bytes long"
     );
     let (mut ct, mut pt) = ([0u8; 64], [0u8; 64]);
     let (c, n) = S::seal(&mut si, b"ad", b"hello", &mut ct).expect("seal i->r");
@@ -983,13 +1013,16 @@ pub fn noise_positive<S: Keyed>(w: Shape, hashlen: usize) {
     let m = S::open(&mut oi, c, b"ad", &ct[..n], &mut pt).expect("open r->i");
     assert_eq!(&pt[..m], b"world");
 
-    // Agreement and length do not pin a value derived from `h`: a constant
-    // id of the right length passes both (measured when SHA-384 joined the
+    // Agreement and length do not pin a per-session value: a constant id of
+    // the right length passes both (measured when SHA-384 joined the
     // matrix: a `session_id` returning 48 zero bytes on every SHA-384 suite
-    // passed the whole test suite). The separating half is ruling 89's
-    // (`spec_shell.rs`, reference suite only until now): a second session
-    // between the same two statics, on fresh ephemerals, agrees with itself
-    // and **differs** from the first.
+    // passed the whole test suite). The hiss-accessor equality above
+    // already separates that constant; this second half is ruling 89's
+    // (`spec_shell.rs`, reference suite only until now), kept as its own
+    // pin: a second session between the same two statics, on fresh
+    // ephemerals, agrees with itself and **differs** from the first. Its
+    // pair alone does not pin the *value* — a fresh, agreed id that is not
+    // hiss's passes it (mutant M9); the equality above is what does.
     let (id2_i, id2_r) = noise_second_session_ids::<S>(&i, &r, &psk, &m1[..w.pk]);
     assert_eq!(id2_i, id2_r, "the second session's halves agree too");
     assert_ne!(
@@ -1246,16 +1279,18 @@ pub async fn establish_and_carry<S: Keyed>(
         cb.remote_static().as_ref() == a.pk.as_ref(),
         "{label}: b's peer"
     );
-    // Agreement and length only: a constant id passes both. The "a second
-    // session differs" half is pinned per row in tier 1 (`noise_positive`),
-    // where the suite's `Handshake::session_id` is called directly; the
-    // shell's generic accessor over it is ruling 89's test in `spec_shell.rs`.
+    // Agreement and length only: a constant id passes both, and so does any
+    // agreed id of the right length that is not hiss's. The "equals hiss's
+    // accessor" and "a second session differs" halves are pinned per row in
+    // tier 1 (`noise_positive`), where the suite's `Handshake::session_id`
+    // is called directly; the shell's generic accessor over it is ruling
+    // 89's test in `spec_shell.rs`.
     let (sid_a, sid_b) = (ca.session_id(), cb.session_id());
     assert_eq!(sid_a, sid_b, "{label}: both ends derive one session id");
     assert_eq!(
         sid_a.as_ref().len(),
         hashlen,
-        "{label}: the session id is the handshake hash, so it is the row's HASHLEN bytes long"
+        "{label}: the session id is the row's HASHLEN bytes long"
     );
 
     let inits = packets_of(tap, PKT_INIT);

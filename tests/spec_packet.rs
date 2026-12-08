@@ -105,7 +105,7 @@ fn two_suites_coexist_in_one_crate() {
 }
 
 /// A second suite over X25519 (`PK = 32`, not P-256's 65) — Q-O2, adopted
-/// in `Cargo.toml`'s `[dev-dependencies]` (`hiss = { version = "0.5.3",
+/// in `Cargo.toml`'s `[dev-dependencies]` (`hiss = { version = "0.5.4",
 /// features = ["x25519-cryptoxide"] }`). `second_suite` above varies
 /// `Hash`, which §2.3's formula does not touch; this one varies `Curve`,
 /// which is what actually moves the four derived sizes — the only test in
