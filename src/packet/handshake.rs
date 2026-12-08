@@ -256,7 +256,7 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// A transport whose peer is **proven** — the initiator's
     /// on both families, and the responder's on a DH suite only. The KEM
     /// responder never holds one (ruling 292 item 3): it ends in
-    /// [`Pending`](Self::Pending).
+    /// `Pending`.
     type Transport;
 
     /// The KEM responder's **unconfirmed**
@@ -433,6 +433,11 @@ pub type ResponderEndByFamily<S> =
 /// HandshakeSteps<P2>`. The DH stamp ([`crate::channel!`] and
 /// [`crate::channel_psk!`]) implements this trait for every
 /// `P: DhProvider<Curve>` of the suite's curve.
+///
+/// On a DH suite the step outputs named through [`Handshake`]'s
+/// per-family items are today's types: `ClaimedStatic` is the curve's
+/// public key, `ClaimedPayload` is `[u8; 12]`, and `ResponderEnd` is
+/// [`Handshake::Transport`].
 ///
 /// The `Vec<u8>` returns carry the **Noise message only**, as
 /// [`Handshake`]'s own documentation explains.

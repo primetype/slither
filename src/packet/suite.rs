@@ -99,7 +99,7 @@ pub trait Channel {
     type Family: FamilyKind;
 
     /// The suite's curve: its DH curve, or its ML-KEM parameter set, of
-    /// the family [`Family`](Self::Family) names. `channel!` and
+    /// the family `Family` names. `channel!` and
     /// `channel_psk!` declare a DH curve.
     ///
     /// `PublicKey: AsRef<[u8]>` is §2.4's canonical-encoding requirement,
