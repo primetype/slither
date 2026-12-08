@@ -521,6 +521,12 @@ fn item_at(code: &str, start: usize) -> &str {
 /// two DH entry points, and no `AnchorCredit { .. }` literal exists outside
 /// the type's own definition (`dh()` builds with `Self { .. }`).
 ///
+/// It also pins that no other constructor exists (contract section 4: no
+/// KEM constructor of `AnchorCredit` in this slice): `impl AnchorCredit`
+/// holds `dh` alone, the derive list has no `Default`, and the type is
+/// named exactly at its seven DH-route uses, so neither a `Self { .. }`
+/// constructor nor a trait impl for it can land without a red here.
+///
 /// Scope: every `.rs` under `src/` except `src/testutil/**` and any file
 /// whose name contains `test`; in `src/core/connection/mod.rs`, only the
 /// text before its `mod smoke {` line; `//` comments stripped line-wise.
@@ -610,6 +616,50 @@ fn credit_entry_points_have_only_the_dh_callers() {
                 code.matches("AnchorCredit::dh::<C>()").count(),
                 2,
                 "{rel}: `AnchorCredit::dh::<C>()` is the two DH delegations"
+            );
+            // Every use of the type, whatever its formatting: the struct,
+            // its one impl, the two `dh::<C>()` delegations and the three
+            // `credit: AnchorCredit` parameters (`established_with_credit`,
+            // `handle_endpoint_event_with_credit`, `install`). A trait impl
+            // for it, or a call such as `AnchorCredit::default()`, is an
+            // eighth.
+            assert_eq!(
+                count_words(&code, "AnchorCredit"),
+                7,
+                "{rel}: `AnchorCredit` is named exactly where the DH route needs it"
+            );
+            // A constructor written `Self { .. }` inside `impl AnchorCredit`,
+            // the form `dh()` itself uses, names the type nowhere: the impl
+            // holds exactly one function, and it is `dh`.
+            let at = code
+                .find("impl AnchorCredit {")
+                .unwrap_or_else(|| panic!("{rel}: `impl AnchorCredit {{` is absent"));
+            let credit_impl = item_at(&code, at);
+            assert_eq!(
+                count_words(credit_impl, "fn"),
+                1,
+                "{rel}: `impl AnchorCredit` holds one constructor, and no KEM one"
+            );
+            assert!(
+                credit_impl.contains("fn dh<C: crate::packet::Channel>() -> Self"),
+                "{rel}: the one constructor is `dh`, over a DH suite's `Channel`"
+            );
+            // Nor a derived one: the derive list carries no `Default`.
+            let lines: Vec<&str> = code.lines().collect();
+            let def = lines
+                .iter()
+                .position(|l| l.trim() == "pub(crate) struct AnchorCredit {")
+                .unwrap_or_else(|| panic!("{rel}: `pub(crate) struct AnchorCredit {{` is absent"));
+            let attrs = lines[..def]
+                .iter()
+                .rev()
+                .take_while(|l| l.trim().starts_with("#[") || l.trim().is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                attrs.contains("#[derive(") && count_words(&attrs, "Default") == 0,
+                "{rel}: AnchorCredit's derive list carries no `Default`: {attrs:?}"
             );
         } else {
             let code = code_of(text);
