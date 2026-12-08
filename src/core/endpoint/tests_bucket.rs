@@ -1031,3 +1031,22 @@ fn a_credit_past_u32_max_fills_the_bucket() {
     );
     assert_eq!(e.drops(), 0);
 }
+
+/// A `now` earlier than the refill instant neither credits nor moves the
+/// instant backwards.
+///
+/// Built at t + 10 s, rate 1, burst 1. Broken: without the guard, the charge
+/// at t moves the refill instant back to t, and the charge at t + 10 s is
+/// credited ten seconds the endpoint never had.
+#[test]
+fn an_earlier_now_does_not_move_the_refill_instant_back() {
+    let t = Instant::now();
+    let t10 = t + Duration::from_secs(10);
+    let mut e = Ep::responder(t10, Config::new().with_intro_rate(1).with_intro_burst(1));
+    assert!(e.ep.charge_message1(t));
+    assert!(
+        !e.ep.charge_message1(t10),
+        "no credit for time before the endpoint was built"
+    );
+    assert_eq!(e.drops(), 1);
+}
