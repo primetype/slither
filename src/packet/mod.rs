@@ -44,10 +44,20 @@ pub(crate) mod header;
 pub(crate) mod mac;
 pub(crate) mod payload;
 
+// The KEM packet family (rulings 288, 289): crate-private, and not called
+// from the DH path.
+pub(crate) mod fragment;
+pub(crate) mod kem_gate;
+pub(crate) mod kem_suite;
+
 #[cfg(test)]
 mod golden_vectors;
 #[cfg(test)]
 mod tests;
+
+// INTEGRATION (slice S1): uncomment when src/packet/kem_tests.rs exists.
+// #[cfg(test)]
+// mod kem_tests;
 
 use packtool::{Packed, View};
 
