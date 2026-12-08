@@ -6677,8 +6677,9 @@ enum ToEndpoint {
   initiator" is wrong on exactly that path. It fails silently: both ends
   still agree on every stream they open themselves, and disagree only on
   parity. It cannot be recovered afterwards from hiss — ruling 89 leaves
-  `Handshake::Seal` an associated type with no bounds — so the endpoint,
-  which is the only party that knows the tie-break's outcome, states it.
+  `SessionKeys::Seal` (the session half `Handshake` requires) an
+  associated type with no bounds — so the endpoint, which is the only
+  party that knows the tie-break's outcome, states it.
 - **The core's stream verbs are keyed by `StreamRef`, not `StreamId`.**
   **[RATIFIED 2026/08/15 — ruling 95]** §16.9 assigns wire stream IDs at
   establishment, because parity is fixed only then, and makes `id()`
