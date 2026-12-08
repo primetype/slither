@@ -32,9 +32,10 @@
 //! ```
 //!
 //! That one line is the whole import surface for what follows —
-//! [`prelude`] carries the golden path, hiss's curves, ciphers and
-//! `Blake2b` included, and everything else keeps one spelling at its module
-//! (`slither::error::ReadError`, `slither::constants::NO_ERROR`).
+//! [`prelude`] carries the golden path, hiss's curves, ciphers and hashes
+//! included (the suite is still yours to declare), and everything else
+//! keeps one spelling at its module (`slither::error::ReadError`,
+//! `slither::constants::NO_ERROR`).
 //!
 //! ## 1. Listen
 //!

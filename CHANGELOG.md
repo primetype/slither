@@ -36,10 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`P384`, `P521`, `X25519` and `X448` join the prelude** (ruling 287),
   beside `P256`: `use slither::prelude::*;` now covers a `channel!` or
-  `channel_psk!` declaration on any of the five curves. Hashes other than
-  `Blake2b` stay out — a P-384 / AES-256-GCM / SHA-512 suite imports
-  `hiss::noise::Sha512` — and slither still declares no suite type for the
-  new curves: the consumer declares its own. A downstream item named
+  `channel_psk!` declaration on any of the five curves (with any hash since
+  ruling 306, below), and slither still declares no suite type for the new
+  curves: the consumer declares its own. A downstream item named
   `P384`, `P521`, `X25519` or `X448` in a module that glob-imports the
   prelude shadows the re-export; where it too comes in by glob, naming it
   is now an ambiguity error.
@@ -49,8 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P-384 / AES-256-GCM / SHA-384 suite is
   `channel! { pub S<P384, AesGcm, Sha384>; }`, its protocol name
   `Noise_IK_P384_AESGCM_SHA384`. The usable hashes are now hiss's five:
-  `Blake2b`, `Blake2s`, `Sha256`, `Sha384` and `Sha512`. `Sha384` is not in
-  the prelude; import it from `hiss::noise`. It is **not** one of the Noise
+  `Blake2b`, `Blake2s`, `Sha256`, `Sha384` and `Sha512`, all five in the
+  prelude (ruling 306, below). It is **not** one of the Noise
   specification's hashes: its HASHLEN is 48, outside the specification's 32
   or 64, and hiss takes each cipher key as the first 32 bytes of its 48-byte
   HKDF output (`h` and the chaining key stay 48 bytes), so a SHA-384 suite
@@ -62,6 +61,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   curve, cipher, hash and pattern combination, 5 × 2 × 5 × 2 = 100, runs
   at Noise level and as a paused-clock shell story. The hiss requirement
   moves to 0.5.4 (Changed below).
+
+- **The prelude carries all five of hiss's hashes** (ruling 306):
+  `Blake2s`, `Sha256`, `Sha384` and `Sha512` join `Blake2b`, so
+  `use slither::prelude::*;` covers every type a `channel!` or
+  `channel_psk!` invocation can name — the five curves, the two ciphers
+  and the five hashes — and that is the rule that bounds the list (`Psk`,
+  there since ruling 280, is no invocation parameter: it is the key a
+  `channel_psk!` consumer passes to `connect_with`).
+  No suite or handshake type is pre-declared: which curve, cipher, hash
+  and pattern to combine is the consumer's choice, and
+  `slither::packet::ReferenceSuite` stays at its module, out of the
+  prelude. `Sha384` keeps its caveat (above): not a Noise specification
+  hash, interoperable only with an implementation that makes hiss's
+  choices. A consumer still depends on `hiss` directly. Compatibility:
+  these are common type names. A downstream `use other::Sha256;` shadows
+  the prelude's glob and compiles unchanged; a different `Sha256` brought
+  in by a second glob is an ambiguity error where the type is named — a
+  compile error, never a silent change of type. Importing the same hiss
+  item by two paths (`use slither::prelude::*;` beside
+  `use hiss::noise::Sha512;`) is not a conflict: existing code keeps
+  compiling.
 
 - **`testutil::CountingProvider` and `CountingIdentity` work on every curve
   `SoftwareIdentity` does** (feature `test-util`), so the DH-cost assertions

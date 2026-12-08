@@ -1404,3 +1404,343 @@ simultaneous_open!(
     x25519_simultaneous_open_converges_on_one_connection,
     X25519Suite
 );
+
+// ══════════════════════════════════════════════════════════════════════
+// Ruling 306 — the prelude carries all five hashes, and no suite
+// ══════════════════════════════════════════════════════════════════════
+//
+// Ruling 306: `slither::prelude` exports `Blake2s`, `Sha256`, `Sha384` and
+// `Sha512` beside `Blake2b`, so the one `use slither::prelude::*;` line
+// names every parameter a `channel!` / `channel_psk!` invocation can take
+// at hiss 0.5.4 (five curves, two ciphers, five hashes). Nothing else is
+// added; no suite or handshake type is pre-declared or exported, and
+// `slither::packet::ReferenceSuite` stays out of the prelude. Written from
+// the ruling's text, before the export exists (working rule 6).
+//
+// **A missing hash is a COMPILE failure of this whole file, and that is
+// the pin.** Each `prelude_<hash>` module below imports its suite
+// parameters through `use slither::prelude::*;` and nothing else, and
+// `prelude_hashes_are_hiss_own_types` names each hash by its full
+// `slither::prelude::` path: if any of the five is not exported, the name
+// does not resolve and no test in `story_curves` builds. Before ruling 306
+// is implemented this file is red for exactly that reason.
+//
+// What the broken preludes do (working rule 9), and which assertion
+// separates each from the ruled one:
+//
+// - **A hash missing** → unresolved name, compile error (above).
+// - **A hash aliased to another** (`pub use hiss::noise::Sha512 as Sha384;`)
+//   → compiles, but the suite's protocol name follows the hash's *type*
+//   (`Hash::NAME`), so `..._SHA384` reads `..._SHA512` and the literal
+//   assertion turns red; the `TypeId` equality with hiss's own item and
+//   the pairwise-distinct check turn red too; and the two-glob module
+//   (`use hiss::noise::*;` beside the prelude) stops compiling, since two
+//   globs supplying *different* items under one name is an ambiguity at
+//   the point of use.
+// - **A suite or handshake type added** under the names slither already
+//   has (`ReferenceSuite`, the `IK` its `channel!` stamps in
+//   `slither::packet::suite`, or an `IKpsk1`) → `prelude_exports_no_suite_
+//   or_handshake_name` stops compiling: a local glob supplying its own
+//   type under each of those names becomes ambiguous against the
+//   prelude's. This is the strongest positive pin available without
+//   `compile_fail`, and it is **name-bounded**: a suite exported under a
+//   name not listed here (say `P384AesSha512`) passes it. The general
+//   "no suite in the prelude" claim has no positive form in Rust — a
+//   module's exports cannot be enumerated — so it is the doctest's, not
+//   this file's.
+// - Note what does **not** separate anything: a local declaration
+//   shadowing a glob compiles whether or not the glob has the name, and
+//   so does an explicit `use` beside a glob. The compatibility module
+//   (`prelude_beside_explicit_hiss_import`) therefore pins the *ruling's
+//   compatibility claim* (it compiles, and names the same type), not the
+//   export — the export is pinned by the modules above it.
+
+/// `BLAKE2s` over X25519 and ChaChaPoly.
+mod prelude_blake2s {
+    use slither::prelude::*;
+    slither::channel! {
+        pub Blake2sSuite<X25519, ChaChaPoly, Blake2s>;
+    }
+}
+
+/// `SHA256` over P-256 and AES-GCM.
+mod prelude_sha256 {
+    use slither::prelude::*;
+    slither::channel! {
+        pub Sha256Suite<P256, AesGcm, Sha256>;
+    }
+}
+
+/// `SHA384` over P-384 and AES-GCM — the CNSA-shaped pair.
+mod prelude_sha384 {
+    use slither::prelude::*;
+    slither::channel! {
+        pub Sha384Suite<P384, AesGcm, Sha384>;
+    }
+}
+
+/// `SHA512` over X448 and ChaChaPoly.
+mod prelude_sha512 {
+    use slither::prelude::*;
+    slither::channel! {
+        pub Sha512Suite<X448, ChaChaPoly, Sha512>;
+    }
+}
+
+/// `BLAKE2b` (exported before ruling 306) over P-521 and AES-GCM — the
+/// fifth hash, so all five go through the one import line.
+mod prelude_blake2b {
+    use slither::prelude::*;
+    slither::channel! {
+        pub Blake2bSuite<P521, AesGcm, Blake2b>;
+    }
+}
+
+/// `channel_psk!` over `SHA384`, X25519 and AES-GCM.
+mod prelude_sha384_psk {
+    use slither::prelude::*;
+    slither::channel_psk! {
+        pub Sha384Pairing<X25519, AesGcm, Sha384>;
+    }
+}
+
+/// `channel_psk!` over `BLAKE2s`, P-256 and ChaChaPoly.
+mod prelude_blake2s_psk {
+    use slither::prelude::*;
+    slither::channel_psk! {
+        pub Blake2sPairing<P256, ChaChaPoly, Blake2s>;
+    }
+}
+
+/// `channel_psk!` over `SHA256`, P-521 and ChaChaPoly.
+mod prelude_sha256_psk {
+    use slither::prelude::*;
+    slither::channel_psk! {
+        pub Sha256Pairing<P521, ChaChaPoly, Sha256>;
+    }
+}
+
+/// `channel_psk!` over `SHA512`, P-384 and AES-GCM — the pair bubble uses,
+/// on the pairing pattern.
+mod prelude_sha512_psk {
+    use slither::prelude::*;
+    slither::channel_psk! {
+        pub Sha512Pairing<P384, AesGcm, Sha512>;
+    }
+}
+
+/// What consumers wrote before ruling 306: the prelude glob beside an
+/// explicit `hiss::noise` import of a hash the prelude now also carries.
+/// The ruling says this keeps compiling (the same item by two paths is not
+/// a conflict) and names the same type.
+mod prelude_beside_explicit_hiss_import {
+    use hiss::noise::Sha512;
+    use slither::prelude::*;
+    slither::channel! {
+        pub CompatSuite<P256, ChaChaPoly, Sha512>;
+    }
+
+    pub fn sha512() -> std::any::TypeId {
+        std::any::TypeId::of::<Sha512>()
+    }
+}
+
+/// Both globs at once. Every hash name below is supplied by *both* globs
+/// after ruling 306; that compiles only because each is the same item. A
+/// prelude exporting a different type under any of these names makes the
+/// name ambiguous here, a compile error.
+mod prelude_and_hiss_globs {
+    use hiss::noise::*;
+    use slither::prelude::*;
+    slither::channel! {
+        pub TwoGlobSuite<P256, ChaChaPoly, Sha256>;
+    }
+
+    pub fn hashes() -> [std::any::TypeId; 5] {
+        [
+            std::any::TypeId::of::<Blake2b>(),
+            std::any::TypeId::of::<Blake2s>(),
+            std::any::TypeId::of::<Sha256>(),
+            std::any::TypeId::of::<Sha384>(),
+            std::any::TypeId::of::<Sha512>(),
+        ]
+    }
+
+    /// One name only each glob has, so neither glob is an unused import
+    /// whichever one rustc credits with the names they share (before
+    /// ruling 306, `hiss::noise::*` alone supplied every suite parameter
+    /// here and the prelude glob was flagged unused).
+    pub fn each_glob_in_use() -> [std::any::TypeId; 2] {
+        [
+            std::any::TypeId::of::<Config>(),
+            std::any::TypeId::of::<HandshakeError>(),
+        ]
+    }
+}
+
+/// Types of this test's own under the suite and handshake names slither
+/// already has, glob-imported beside the prelude below.
+mod own_suite_names {
+    pub enum ReferenceSuite {}
+    pub enum IK {}
+    pub enum IKpsk1 {}
+}
+
+/// Ruling 306: no suite or handshake type is exported from the prelude.
+/// Naming each of these three resolves to `own_suite_names`' type only if
+/// the prelude glob has no item of that name in the type namespace; if it
+/// had one, two globs would supply different items and the use would be
+/// ambiguous (a compile error).
+mod prelude_exports_no_suite_or_handshake_name {
+    use super::own_suite_names::*;
+    use slither::prelude::*;
+
+    pub fn names() -> [std::any::TypeId; 3] {
+        [
+            std::any::TypeId::of::<ReferenceSuite>(),
+            std::any::TypeId::of::<IK>(),
+            std::any::TypeId::of::<IKpsk1>(),
+        ]
+    }
+
+    /// The prelude glob is in use here, so it is not an unused import:
+    /// `Config` is a prelude item.
+    pub fn prelude_in_scope() -> std::any::TypeId {
+        std::any::TypeId::of::<Config>()
+    }
+}
+
+/// Ruling 306, through the one import line: each hash names its suite's
+/// protocol, and the name follows the hash's *type* (`Hash::NAME`), so a
+/// prelude exporting the wrong type under a right name reads wrong here.
+/// Five hashes, five curves, both ciphers, both patterns.
+#[test]
+fn prelude_suites_over_every_hash_name_their_protocol() {
+    assert_eq!(
+        <prelude_blake2s::Blake2sSuite as Channel>::PROTOCOL_NAME,
+        "Noise_IK_25519_ChaChaPoly_BLAKE2s"
+    );
+    assert_eq!(
+        <prelude_sha256::Sha256Suite as Channel>::PROTOCOL_NAME,
+        "Noise_IK_P256_AESGCM_SHA256"
+    );
+    assert_eq!(
+        <prelude_sha384::Sha384Suite as Channel>::PROTOCOL_NAME,
+        "Noise_IK_P384_AESGCM_SHA384"
+    );
+    assert_eq!(
+        <prelude_sha512::Sha512Suite as Channel>::PROTOCOL_NAME,
+        "Noise_IK_448_ChaChaPoly_SHA512"
+    );
+    assert_eq!(
+        <prelude_blake2b::Blake2bSuite as Channel>::PROTOCOL_NAME,
+        "Noise_IK_P521_AESGCM_BLAKE2b"
+    );
+    assert_eq!(
+        <prelude_sha384_psk::Sha384Pairing as Channel>::PROTOCOL_NAME,
+        "Noise_IKpsk1_25519_AESGCM_SHA384"
+    );
+    assert_eq!(
+        <prelude_blake2s_psk::Blake2sPairing as Channel>::PROTOCOL_NAME,
+        "Noise_IKpsk1_P256_ChaChaPoly_BLAKE2s"
+    );
+    assert_eq!(
+        <prelude_sha256_psk::Sha256Pairing as Channel>::PROTOCOL_NAME,
+        "Noise_IKpsk1_P521_ChaChaPoly_SHA256"
+    );
+    assert_eq!(
+        <prelude_sha512_psk::Sha512Pairing as Channel>::PROTOCOL_NAME,
+        "Noise_IKpsk1_P384_AESGCM_SHA512"
+    );
+}
+
+/// Ruling 306: each of the five is hiss's own item re-exported, not a
+/// slither type and not a sibling under a borrowed name; and the five are
+/// five distinct types. A hash missing from the prelude fails to resolve
+/// here (compile error); one aliased to another fails both assertions.
+#[test]
+fn prelude_hashes_are_hiss_own_types() {
+    use std::any::TypeId;
+    let prelude = [
+        TypeId::of::<slither::prelude::Blake2b>(),
+        TypeId::of::<slither::prelude::Blake2s>(),
+        TypeId::of::<slither::prelude::Sha256>(),
+        TypeId::of::<slither::prelude::Sha384>(),
+        TypeId::of::<slither::prelude::Sha512>(),
+    ];
+    let hiss = [
+        TypeId::of::<hiss::noise::Blake2b>(),
+        TypeId::of::<hiss::noise::Blake2s>(),
+        TypeId::of::<hiss::noise::Sha256>(),
+        TypeId::of::<hiss::noise::Sha384>(),
+        TypeId::of::<hiss::noise::Sha512>(),
+    ];
+    assert_eq!(prelude, hiss, "Blake2b, Blake2s, Sha256, Sha384, Sha512");
+    let distinct: HashSet<TypeId> = prelude.into_iter().collect();
+    assert_eq!(distinct.len(), 5, "the five hashes are five types");
+}
+
+/// Ruling 306's compatibility claim: pre-ruling consumer code — the
+/// prelude glob plus an explicit `use hiss::noise::Sha512;` — still
+/// compiles (the module above), names the prelude's own `Sha512`, and its
+/// suite is the SHA-512 suite.
+#[test]
+fn prelude_beside_explicit_hiss_import_names_the_same_type() {
+    assert_eq!(
+        prelude_beside_explicit_hiss_import::sha512(),
+        std::any::TypeId::of::<slither::prelude::Sha512>()
+    );
+    assert_eq!(
+        <prelude_beside_explicit_hiss_import::CompatSuite as Channel>::PROTOCOL_NAME,
+        "Noise_IK_P256_ChaChaPoly_SHA512"
+    );
+}
+
+/// Ruling 306: `use slither::prelude::*;` beside `use hiss::noise::*;`
+/// compiles while naming every hash (the module above), and what each
+/// name resolves to is hiss's item.
+#[test]
+fn prelude_and_hiss_globs_agree_on_every_hash() {
+    use std::any::TypeId;
+    assert_eq!(
+        prelude_and_hiss_globs::hashes(),
+        [
+            TypeId::of::<hiss::noise::Blake2b>(),
+            TypeId::of::<hiss::noise::Blake2s>(),
+            TypeId::of::<hiss::noise::Sha256>(),
+            TypeId::of::<hiss::noise::Sha384>(),
+            TypeId::of::<hiss::noise::Sha512>(),
+        ]
+    );
+    assert_eq!(
+        <prelude_and_hiss_globs::TwoGlobSuite as Channel>::PROTOCOL_NAME,
+        "Noise_IK_P256_ChaChaPoly_SHA256"
+    );
+    assert_eq!(
+        prelude_and_hiss_globs::each_glob_in_use(),
+        [
+            TypeId::of::<slither::config::Config>(),
+            TypeId::of::<hiss::noise::HandshakeError>(),
+        ]
+    );
+}
+
+/// Ruling 306: the prelude exports no `ReferenceSuite`, `IK` or `IKpsk1`
+/// (the module above compiles only then); each name resolved to this
+/// test's own type, and the prelude glob was in scope while it did.
+#[test]
+fn prelude_exports_no_suite_or_handshake_name() {
+    use std::any::TypeId;
+    assert_eq!(
+        prelude_exports_no_suite_or_handshake_name::names(),
+        [
+            TypeId::of::<own_suite_names::ReferenceSuite>(),
+            TypeId::of::<own_suite_names::IK>(),
+            TypeId::of::<own_suite_names::IKpsk1>(),
+        ]
+    );
+    assert_eq!(
+        prelude_exports_no_suite_or_handshake_name::prelude_in_scope(),
+        TypeId::of::<slither::config::Config>()
+    );
+}

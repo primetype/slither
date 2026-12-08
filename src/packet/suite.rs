@@ -198,28 +198,28 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 /// ```
 ///
 /// The prelude folds hiss's curves (`P256`, `P384`, `P521`, `X25519`,
-/// `X448`), ciphers (`ChaChaPoly`, `AesGcm`) and the `Blake2b` hash in, so
-/// that one line covers the declaration (rulings 278, 279 and 287); any
-/// other hash is imported from `hiss::noise`. **It does not remove the
-/// Cargo.toml requirement below** — the expansion names `::hiss`
+/// `X448`), ciphers (`ChaChaPoly`, `AesGcm`) and hashes (`Blake2b`,
+/// `Blake2s`, `Sha256`, `Sha384`, `Sha512`) in, so that one line covers
+/// the declaration of any suite (rulings 278, 279, 287 and 306); it
+/// declares no suite itself — the combination is yours. **It does not
+/// remove the Cargo.toml requirement below** — the expansion names `::hiss`
 /// absolutely.
 ///
 /// # The usable hashes
 ///
-/// The hash is any of hiss's five: `Blake2b` (the reference suite's, and
-/// the only one in the prelude), `Blake2s`, `Sha256`, `Sha384` and
-/// `Sha512`, the last four imported from `hiss::noise`. The hash moves
-/// **no wire size**: §2.3's lengths follow the curve alone, and mac1 is
-/// keyed-BLAKE2b whatever the suite (§4.4). It does move the protocol
-/// name, and so the initial handshake hash — two suites differing only in
-/// hash fail closed at msg1's first AEAD open (§2.2).
+/// The hash is any of hiss's five, all five in the prelude (ruling 306):
+/// `Blake2b` (the reference suite's), `Blake2s`, `Sha256`, `Sha384` and
+/// `Sha512`. The hash moves **no wire size**: §2.3's lengths follow the
+/// curve alone, and mac1 is keyed-BLAKE2b whatever the suite (§4.4). It
+/// does move the protocol name, and so the initial handshake hash — two
+/// suites differing only in hash fail closed at msg1's first AEAD open
+/// (§2.2).
 ///
 /// `Sha384` (hiss 0.5.4) is for a policy that requires SHA-384, such as a
 /// P-384 / AES-256-GCM / SHA-384 suite:
 ///
 /// ```
 /// use slither::prelude::*;
-/// use hiss::noise::Sha384;
 ///
 /// slither::channel! { pub Cnsa384<P384, AesGcm, Sha384>; }
 ///
