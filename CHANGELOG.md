@@ -89,6 +89,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: `Seal`, `Open`, `next_counter`, `session_id`, `seal` and
+  `open` moved from `packet::Handshake` to the new `packet::SessionKeys`**,
+  which `Handshake` requires. Code bounded `S: Handshake` using `S::Seal`
+  or `S::next_counter` is unchanged. Paths through `Handshake`
+  (`<S as Handshake>::Seal`, E0576) and calls on a concrete suite with only
+  `Handshake` imported (E0599) must name `SessionKeys`: write
+  `<S as SessionKeys>::Seal`, or `use slither::packet::SessionKeys;`.
+  `Connection`, the streams and the compat adapters are bounded on
+  `SessionKeys`.
+
 - **Breaking: `SoftwareIdentity<S, R>` bounds `S` on the type**, as
   `S: Channel<Curve: SoftwareCurve>`; before, `S` was unbounded and only the
   `Identity` impl asked for a P-256 suite. Code that names a concrete suite
