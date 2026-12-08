@@ -124,7 +124,8 @@ pub(crate) fn resp_frag_len<K: KemChannel>(index: usize) -> Option<usize> {
 /// name `"pqIK"`, carrying §5.2's 12-byte payload on message 1) and a unit
 /// struct `Name` implementing [`KemChannel`], with compile-time assertions
 /// tying its sizes to hiss's. One invocation per module, since each stamps
-/// a type named `PqIK`. Crate-internal: no `#[macro_export]`.
+/// a type named `PqIK`. Crate-internal: never exported from the crate,
+/// reached only through this module's `pub(crate) use`.
 macro_rules! kem_channel {
     (
         $(#[$meta:meta])*

@@ -53,11 +53,9 @@ pub(crate) mod kem_suite;
 #[cfg(test)]
 mod golden_vectors;
 #[cfg(test)]
+mod kem_tests;
+#[cfg(test)]
 mod tests;
-
-// INTEGRATION (slice S1): uncomment when src/packet/kem_tests.rs exists.
-// #[cfg(test)]
-// mod kem_tests;
 
 use packtool::{Packed, View};
 
