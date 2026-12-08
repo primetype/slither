@@ -2731,3 +2731,34 @@ fn c_g4_a_w2_stale_reverts_cs_record_provisional_q12a() {
     );
 }
 
+/// **C-PSK2** — on an `IKpsk1` suite W2's read-only verification runs `ss`
+/// under the PSK c was authenticated with (W2: "ss with tail-tag
+/// verification under psk_c"; K3). C-R2's scenario on `WalkPskSuite`.
+///
+/// Broken: a W2 verification under any other PSK (mutant M15c): the genuine
+/// newer READ claim fails its tail, is not counted, and the fall-back
+/// answers #0 — the Ok-but-dead DECIDED 7.3 rules out (DH 4).
+#[test]
+fn c_psk2_w2_verifies_under_the_chains_own_psk_provisional_q13a() {
+    let t = t0();
+    let mut a = Ep::<WalkPskSuite>::new(t, 7, 0x11, v4(1, 1), Config::default());
+    let mut b = Ep::<WalkPskSuite>::new(t, 9, 0x22, v4(2, 2), Config::default());
+    let train = msg1_train(&mut a, t, &b, 2);
+    let (c, _t0) = ladder(&mut b, t, v4(9, 1), &train[0]);
+    let n = park(&mut b, t, v4(9, 2), &train[1]);
+    let (r, _) = read(&mut b, t, n);
+    r.expect("fixture: #1 reads");
+
+    let acc = accept(&mut b, t, c);
+    assert!(
+        is_stale(&acc),
+        "PROVISIONAL Q13(a) + K3: the genuine newer READ claim verifies under c's PSK"
+    );
+    assert_eq!(
+        acc.dh, 2,
+        "PROVISIONAL Q13(a): the verification's fresh es + ss"
+    );
+    assert!(acc.d.transmits().is_empty(), "PROVISIONAL Q13(a)");
+    assert!(b.present(n), "PROVISIONAL Q13(a): #1 untouched");
+}
+
