@@ -81,8 +81,10 @@
 //! **Unattested names**: the seam's shape is the form ruling 308 answer 6
 //! adopted, two new traits (the session trait, [`SessionKeys`], and a step
 //! trait parameterised by the key provider, [`HandshakeSteps<P>`]), with
-//! additions the maintainer has not ruled: the family item on `Channel`,
-//! and the classical-only `Proven` rung. Every name is a working name.
+//! additions the maintainer has not ruled: the family item and the two
+//! one-datagram length constants on `Channel`, the KEM outputs staying
+//! hiss's `Claimed` and `PendingTransport`, and the classical-only
+//! `Proven` rung. Every name is a working name.
 //!
 //! [`SessionKeys`]: crate::packet::SessionKeys
 //! [`HandshakeSteps<P>`]: crate::packet::HandshakeSteps
