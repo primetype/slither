@@ -354,9 +354,13 @@ pub enum Never {}
 /// [`KemOnlyOf`]). The witnesses are read off the suite's
 /// [`FamilyKind`](crate::packet::FamilyKind), which is sealed and tied to
 /// the suite's curve, so this holds for every suite, stamped or not: a DH
-/// suite cannot build the KEM arm. Generic code cannot see which arm is
-/// inhabited (the projection is opaque), so it must write both arms: the
-/// KEM arm of a path not built yet is mandatory and visible.
+/// suite cannot build the KEM arm. Generic code that does not fix the
+/// suite's family cannot see which arm is inhabited (the projection is
+/// opaque), so it must write both arms. Code that fixes it, bounded on
+/// `Family = hiss::curve::Dh` or `Family = hiss::curve::Kem`, sees the other
+/// arm's witness as [`Never`] and may leave that arm out of a match. The
+/// endpoint core is generic over its identity and fixes no family, so there
+/// the KEM arm of a path not built yet is mandatory and visible.
 ///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]

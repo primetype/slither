@@ -488,3 +488,35 @@
 //! }
 //! ```
 //!
+//! B12 one arm of a match, by whether the family is fixed. Generic code
+//! bounded on `Handshake` alone must write both arms: the witnesses are an
+//! opaque projection there.
+//!
+//! ```compile_fail,E0004
+//! use slither::packet::{ByFamily, Handshake};
+//! fn only_dh<S: Handshake>(x: ByFamily<S, u8, u16>) -> u8 {
+//!     match x {
+//!         ByFamily::Dh(v, _) => v,
+//!     }
+//! }
+//! ```
+//!
+//! twin: code that fixes the family sees the other arm's witness as
+//! `Never`, and may leave that arm out.
+//!
+//! ```
+//! use slither::hiss;
+//! use slither::packet::{ByFamily, Handshake};
+//! fn only_dh<S: Handshake<Family = hiss::curve::Dh>>(x: ByFamily<S, u8, u16>) -> u8 {
+//!     match x {
+//!         ByFamily::Dh(v, _) => v,
+//!     }
+//! }
+//! fn only_kem<S: Handshake<Family = hiss::curve::Kem>>(x: ByFamily<S, u8, u16>) -> u16 {
+//!     match x {
+//!         ByFamily::Kem(v, _) => v,
+//!     }
+//! }
+//! assert_eq!(only_dh::<slither::packet::ReferenceSuite>(ByFamily::Dh(7, ())), 7);
+//! ```
+//!
