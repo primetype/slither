@@ -97,7 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Handshake` imported (E0599) must name `SessionKeys`: write
   `<S as SessionKeys>::Seal`, or `use slither::packet::SessionKeys;`.
   `Connection`, the streams and the compat adapters are bounded on
-  `SessionKeys`.
+  `SessionKeys`. `SessionKeys::RemoteStatic` is the peer's static key
+  type; on every DH suite it is the curve's public key, so
+  `Connection::remote_static` returns the same type as before.
 
 - **Breaking: `SoftwareIdentity<S, R>` bounds `S` on the type**, as
   `S: Channel<Curve: SoftwareCurve>`; before, `S` was unbounded and only the

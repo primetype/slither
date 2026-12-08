@@ -1258,6 +1258,10 @@ impl<S: SessionKeys> Connection<S> {
     /// A synchronous read of the shared cell (§16.8), never a driver
     /// round-trip. It keeps answering after the connection has died, so a
     /// post-mortem handle can still say who it was talking to.
+    ///
+    /// The type is the suite's [`SessionKeys::RemoteStatic`]: on every DH
+    /// suite that is the curve's public key, the type this returned
+    /// before the session half had a trait of its own.
     pub fn remote_static(&self) -> PublicKeyFor<S> {
         self.remote_static.clone()
     }
