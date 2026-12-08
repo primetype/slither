@@ -59,6 +59,7 @@
 | 283 | §5.7, §7.5, Appendix B | ruling 282's one-loss validation counts two shell-lateness allowances because each successive keepalive firing can independently be late; defaults and wire remain unchanged |
 | 284 | §5.7, §7.5, §13.3, §16.4, §16.5, §17.5, Appendix B | every deadline derivation checks all `Duration` intermediates and the final `Instant + Duration`; a sum beyond the platform horizon remains logically enabled where state requires but is unreachable and unannounced — never panicked, wrapped, saturated, or replaced by an earlier timeout; later state changes recompute it; constructor-time profile rejection remains, and representable/default/wire behaviour is unchanged |
 | 286 | amendment table (row 282) | ruling 282's row understated its blast radius — working rule 8's defect class, found by review: sixteen touched sections went unlisted, among them §6.8, where the restart-resolution bound became profile-dependent; the row is completed and the normative caveat stated. (Ruling 285, same round, prices the unreachable-deadline residue at the three arm-once timer sites; it amends no spec text) |
+| 287 | §2.1, §2.2, §2.3, §2.4, §16.4, §17.5, Appendix A, Appendix B | suites over P-384, P-521, X25519 and X448 are offered beside the reference suite, chosen at compile time by the endpoint's type (one suite per endpoint, no suite identifier on the wire within a handshake family, no negotiation); their sizes, canonical encodings and pins; an IKpsk1 suite's sizes are its curve's; `P384 / AesGcm / Sha512` is the second same-curve sibling; the software identity follows the suite's curve, and its all-zero X25519 and X448 key is accepted and stated; the hiss requirement rises; the staged mid-state figures (§17.5, A.1) are scoped to the reference suite. **No byte of the reference suite moves.** |
 | 288 | status block, §1.1, §2.2, §2.3, §3.1, §3.6, §4.2, §4.4, §6.1, §19, Appendix B, Named constants | a second handshake family, KEM: pqIK and pqIKpsk1 over ML-KEM-768 or ML-KEM-1024, each with any cipher and hash pair hiss offers; two packet type codes added, `INIT_FRAG` `0x06` and `RESP_FRAG` `0x07`, and their layouts; `0x05` keeps its cookie reservation and is not assigned to any KEM-family handshake layout; every code from `0x08` up stays reserved; the KEM family admits `0x03` and its two fragment types only; within a family there is no suite identifier, and sizes are per suite. **No existing byte moves** — every DH-family golden vector is byte-identical. |
 | 289 | §1.1, §2.2, §2.4, §3.1, §3.5, §3.6, §4.1, §4.2, §19, Appendix B, Named constants | KEM message 1 and message 2 split into fixed near-equal fragments — 5 and 3 on ML-KEM-1024, 3 and 2 on ML-KEM-768 — with an exact per-fragment length gate and mac1 on every fragment; no mac2 field and no reserved byte; the ML-KEM-768 counts and lengths are derived by arithmetic and confirmed by real handshakes in the test suite, which ruling 308 (answer 5) accepts as fixing them. No existing byte moves |
 > This document is the complete specification of the slither protocol at
@@ -587,8 +588,11 @@ a ruling is the same signal a red wire vector is.
 
 ### 2.1 The hiss contract
 
-slither rides hiss 0.3.x: the IK handshake is declared through the `noise!`
-macro, and the data path rides the datagram transport
+slither rides hiss 0.5.x — its manifest requires 0.5.4 (Appendix A)
+**[AMENDED 2026/12/07 — ruling 287: this read *"hiss 0.3.x"*; ruling 287
+set the requirement at 0.5.3, the release that carries P-384 and P-521;
+the manifest has since moved to 0.5.4]**: the IK handshake is declared
+through the `noise!` macro, and the data path rides the datagram transport
 (`DatagramSend`/`DatagramRecv`). slither never touches curve or AEAD
 primitives itself (the one exception is §4's mac1). The following hiss facts
 are load-bearing for the wire; each row states what hiss fixes and how the
@@ -616,6 +620,25 @@ hardcoded in the macro. The reference suite is
 **`P256 / ChaChaPoly / Blake2b`**, and its Noise protocol name —
 `Noise_IK_P256_ChaChaPoly_BLAKE2b` — is pinned by test.
 
+**The offered curves.** **[RATIFIED 2026/12/07 — ruling 287]** Beside the
+reference suite and ruling 279's `P256 / AesGcm / Blake2b`, suites over
+`P384`, `P521`, `X25519` and `X448` are offered. The triples ruling 287
+names, each pinned by test with its protocol name and its §2.3 sizes
+(Appendix B), are
+`P384 / ChaChaPoly / Blake2b` (`Noise_IK_P384_ChaChaPoly_BLAKE2b`),
+`P521 / ChaChaPoly / Blake2b` (`Noise_IK_P521_ChaChaPoly_BLAKE2b`),
+`X25519 / ChaChaPoly / Blake2b` (`Noise_IK_25519_ChaChaPoly_BLAKE2b`),
+`X448 / ChaChaPoly / Blake2b` (`Noise_IK_448_ChaChaPoly_BLAKE2b`) and
+`P384 / AesGcm / Sha512` (`Noise_IK_P384_AESGCM_SHA512`). A consumer
+declares such a suite with `channel!` — or with `channel_psk!`, which
+gives the `IKpsk1` suite over the same triple (below) — exactly as it
+declares the reference suite; slither pre-declares no suite type but the
+reference suite's. The choice is the consumer's and is made at compile
+time, by the endpoint's type: one suite per endpoint, no suite identifier
+on the wire within a handshake family (below), and no negotiation
+(§1.1). The reference suite is unchanged, every pinned byte with it: the
+six wire pins and the golden vectors are the reference suite's.
+
 **[RATIFIED 2026/12/07 — ruling 288]** The KEM family is declared the
 same way: its declaration takes the cipher and the hash as parameters, as
 `channel!` and `channel_psk!` do, and its ML-KEM parameter set is fixed
@@ -641,7 +664,12 @@ rather than the 2 DH a lookup at the `psk` token would cost.
 
 Three things about the second pattern are consequences rather than choices.
 Its `psk` token **puts no bytes on the wire**, so §2.3's derivation holds for
-it exactly as written and all four sizes equal the reference suite's. Its
+it exactly as written and all four sizes equal those of the IK suite on the
+same curve — on P-256, the reference suite's (§2.3) **[AMENDED 2026/12/07
+— ruling 287: this read *"all four sizes equal the reference suite's"*,
+written while every offered suite was on P-256; ruling 287 offers
+`channel_psk!` over every offered curve, and within the DH family §2.3's
+sizes depend only on `PK` and `TAG`]**. Its
 protocol name is `Noise_IKpsk1_<curve>_<cipher>_<hash>` — a different name
 seeding a different initial handshake hash, which is the only separation the
 two patterns get and the only one they need. And **endpoints remain
@@ -692,7 +720,9 @@ sections elide the parameters). A mismatched-suite packet dies silently:
 - **within the DH family**, at the length gate or at mac1 when the suites
   differ in curve — the same fate as garbage — and, for a same-curve
   sibling suite (`P256 / AesGcm / Blake2b` against the reference suite,
-  the first such pair), at msg1's first AEAD open on the staged ladder:
+  the first such pair; `P384 / AesGcm / Sha512` against
+  `P384 / ChaChaPoly / Blake2b`, the second **[AMENDED 2026/12/07 —
+  ruling 287]**), at msg1's first AEAD open on the staged ladder:
   the lengths coincide (§2.3 — within the DH family `PK` is the only
   per-suite quantity) and §4.1's mac1 key carries no suite, so both
   gates pass and §6.9's mac1-valid rows price the spend **[AMENDED
@@ -744,6 +774,27 @@ is **not** a reference-suite value: per ruling 68 it is 16 on every suite:
 | `RESP_PACKET_LEN` | **107** |
 | `AEAD_TAG_LEN` | 16 |
 
+**[RATIFIED 2026/12/07 — ruling 287]** Per curve, by the same formulas
+(`TAG` = 16, `MSG1_PAYLOAD_LEN` = 12), each pinned by test as a literal
+per suite:
+
+| Curve | `PK` | `IK_MSG1_LEN` | `IK_MSG2_LEN` | `INIT_PACKET_LEN` | `RESP_PACKET_LEN` |
+|---|---|---|---|---|---|
+| X25519 | 32 | 108 (= 32 + 48 + 28) | 48 | 130 | 74 |
+| X448 | 56 | 156 (= 56 + 72 + 28) | 72 | 178 | 98 |
+| P-256 (reference) | 65 | 174 | 81 | 196 | 107 |
+| P-384 | 97 | 238 (= 97 + 113 + 28) | 113 | 260 | 139 |
+| P-521 | 133 | 310 (= 133 + 149 + 28) | 149 | 332 | 175 |
+
+These sizes depend on the curve alone, so two suites on one curve share
+them: `P256 / AesGcm / Blake2b` has the reference suite's, and
+`P384 / AesGcm / Sha512` those of `P384 / ChaChaPoly / Blake2b`. Every
+curve in the table has a different `PK`, so suites on two different
+curves differ in both handshake lengths, and a cross-curve handshake
+packet dies at §3.1's exact-length gate, before mac1 and before any DH.
+The largest DH-family handshake packet, P-521's HandshakeInit, is 332 B,
+inside `MAX_DATAGRAM`.
+
 **The KEM family.** **[RATIFIED 2026/12/07 — ruling 288]** With `TAG`
 = 16 as above, `PK` is the encapsulation-key length and `CT` the
 ciphertext length of the suite's ML-KEM parameter set — `PK` = 1184 and
@@ -772,10 +823,13 @@ of `INIT_PACKET_LEN` and `RESP_PACKET_LEN`.
 The **canonical encoding of a static public key is the `AsRef<[u8]>` octets
 of `Curve::PublicKey`** — for P-256, the 65-byte uncompressed SEC1 storage
 form (`0x04 ‖ X ‖ Y`, normalisation enforced by hiss regardless of the
-encoding a key was parsed from); for X25519, the raw 32 bytes; for an
+encoding a key was parsed from); for P-384 and P-521, 97 and 133 bytes
+of uncompressed SEC1 (`0x04 ‖ X ‖ Y`); for X25519
+and X448, the raw 32 and 56 bytes; for an
 ML-KEM static, its encapsulation-key encoding — 1184 bytes on ML-KEM-768,
 1568 on ML-KEM-1024. **[AMENDED 2026/12/07 — ruling 289: the ML-KEM
-statics added; the list named P-256 and X25519 only.]** One encoding,
+statics added; the list named P-256 and X25519 only.]** **[AMENDED
+2026/12/07 — ruling 287: P-384, P-521 and X448 added.]** One encoding,
 three uses: mac1 is keyed over it (§4), the simultaneous-open tie-break
 compares it (§6.7), and identity maps and accept policies key on it. Within
 a suite all canonical encodings are equal-length, so the tie-break compares
@@ -6520,6 +6574,20 @@ static does not hold up to `INTRO_QUEUE_CAP` concurrent provider handles
 for introductions nobody has inspected yet. No `Send` bound appears
 anywhere on `Provider`, deliberately (§16.3, S21).
 
+**The software identity.** **[RATIFIED 2026/12/07 — ruling 287]**
+slither's `Identity` for a static key held in memory is
+`slither::identity::SoftwareIdentity<S, R>`, and it follows the suite's
+curve: it requires `S: Channel<Curve: SoftwareCurve>` (and
+`S: Handshake<Curve: SoftwareCurve>` for its `Identity` impl), where
+`SoftwareCurve` is a sealed trait implemented for exactly `P256`, `P384`,
+`P521`, `X25519` and `X448`, and its error `SoftwareIdentityError<E>` is
+generic over the curve's key error (`E = hiss::curve::p256::Error` by
+default). On the NIST curves (P-256, P-384, P-521) zero is refused; on
+X25519 and X448 every 32- or 56-byte string is accepted, the all-zero
+string included. A zeroed key buffer therefore fails closed on the NIST
+curves and silently becomes a key on X25519 and X448; this is accepted,
+and stated here rather than guarded.
+
 ```rust
 enum Disposition { ForConnection(ConnectionId), Done }
 
@@ -7463,7 +7531,7 @@ policy:
 | State | Ceiling | Worst case |
 |---|---|---|
 | stage-0 entries + consumed chains | one budget of `INTRO_QUEUE_CAP` (1024) slots | ≈ 484 B each — 288 B struct + 196 B msg1 heap, measured (ruling 272; the pre-272 ≈ 220 B counted the raw bytes alone) — ≈ 496 KB |
-| staged mid-states (consumed chains + carried pre-read entries) | ≤ `INTRO_QUEUE_CAP` | ≈ 0.5–1 KB live key material each, ≈ 1 MB — and each holds the endpoint's static provider: for a hardware/enclave static this is up to 1024 concurrent provider handles, an operationally scarce resource the TTL bounds in time |
+| staged mid-states (consumed chains + carried pre-read entries) | ≤ `INTRO_QUEUE_CAP` | ≈ 0.5–1 KB live key material each on the reference suite, ≈ 1 MB; the size differs by curve **[AMENDED 2026/12/07 — ruling 287]** — and each holds the endpoint's static provider: for a hardware/enclave static this is up to 1024 concurrent provider handles, an operationally scarce resource the TTL bounds in time |
 | timestamp-guard map | `TS_GUARD_ORPHAN_CAP` (1024) orphans + pinned (≤ connections + pendings + mid-states) | ≈ 45 B each |
 | established connections | **application-governed — unbounded by the protocol**, with the caveat below | per connection, the receive commitment is the advertised credit — ≤ the advertised connection window (`INITIAL_MAX_DATA`, 1 MiB, unless config raised it — ruling 259(viii), the operator's deliberate purchase) plus per-stream book-keeping and reassembly metadata bounded by §10.6's ceiling — `REASSEMBLY_CHUNKS_MAX` at the ratified window and `window / REASSEMBLY_MIN_CONFORMING_FRAME + 1` above it (ruling 270), ~40 B per stored range: ~40 KiB against 256 KiB of credit at the ratified window, ~320 KiB against 8 MiB at a raised one — under 4 % either way, which is what makes the credit term the dominant term rather than a 25–50× underestimate — plus the datagram queues (≈ 146 KiB, §11.3), the replay window (256 B), a sent map bounded by cwnd **plus the §14.5 admission exemptions in flight** (the one-packet PTO probe of §13.4 and, at most, one contested-connection probe — each ≤ `MAX_DATAGRAM`, so the overshoot is ≤ 2 400 B and never grows with the attack), the contested mark itself, one `(probe_floor, deadline)` state per connection whose concrete deadline may be unreachable under §16.5, **§7.3's amplification state — two byte counters, one 8-byte outstanding challenge and one validated flag (an `Option<[u8; 8]>` carries both), plus at most one 8-byte `PATH_RESPONSE` owed to the peer, overwritten by a newer challenge and never queued; per connection and never per address (rulings 170, 208)** — and ruling 46's notification slots (one per kind, §16.2 — O(1) by construction, which is why they need no queue bound here); the credit term dominates |
 
@@ -7703,14 +7771,18 @@ hiss tree rather than taking the delivery report. A.1 was the one hard
 gate; A.2's interim is superseded; A.3 resolved to documentation and
 was delivered as executable pins.
 
-**[AMENDED 2026/08/23 — ruling 280.]** The dependency floor is
-**`hiss = "0.4.1"`**, and this sentence previously read *"the dependency
-line stays `hiss = "0.3"`; the floor rises to `0.3.2` when slither's
-code first calls the staged read."* It rose twice since: to 0.4.0 for
-`AesGcm` (ruling 279) and to 0.4.1 for the trailing-`psk` staged read
-this appendix's *Qualifying scope* paragraph now describes. `Cargo.toml`
-is the authority for the pin; this appendix is non-normative and records
-only what the gates were reconciled against.
+**[AMENDED 2026/08/23 — ruling 280; 2026/12/07 — ruling 287.]** The
+dependency floor is **`hiss = "0.5.4"`**, with hiss's default feature on
+(it selects the cryptoxide X25519 backend), and this sentence previously
+read *"the dependency line stays `hiss = "0.3"`; the floor rises to
+`0.3.2` when slither's code first calls the staged read."* It has risen
+since: to 0.4.0 for `AesGcm` (ruling 279); to 0.4.1 for the
+trailing-`psk` staged read this appendix's *Qualifying scope* paragraph
+now describes; to 0.4.3; to 0.5, the line whose 0.5.0 added `P384` and
+`P521` as DH curves with the staged read; to 0.5.3, with hiss's default
+feature turned on (ruling 287); and to 0.5.4. `Cargo.toml` is the
+authority for the pin; this appendix is non-normative and records only
+what the gates were reconciled against.
 
 **A.1 The split msg1 read — SHIPPED.** The API as built:
 
@@ -7785,7 +7857,10 @@ Cacophony IK vectors replay byte-identical through the split path.
 itself. The delta over the pre-read state slither already holds is only
 **32 B** — not state-plus-message. At `INTRO_QUEUE_CAP` = 1024 parked
 mid-states that is ≈ **0.77 MiB**, inside §6.3/§17.5's ≈ 0.5–1 KB
-per-entry estimate, which therefore **stands unamended**.
+per-entry estimate, which therefore **stands unamended**. **[AMENDED
+2026/12/07 — ruling 287]** The 784 B and ≈ 0.77 MiB figures are the
+reference suite's, and the conclusion that the estimate stands is drawn
+for the reference suite only: a parked mid-state's size differs by curve.
 
 *The rejected fallback, recorded so it is not re-proposed:* the
 `read_message_1_with` Verify closure does hand the claimed static to a
@@ -7818,6 +7893,13 @@ uncompressed tag, and that a compressed input normalises to the same 65
 canonical bytes). mac1 keying, the tie-break and the golden vectors all
 rest on that encoding, so an executable pin is worth more than a promise.
 
+**[AMENDED 2026/12/07 — ruling 287]** The sentence above describes hiss
+as it was reconciled and names the curves it then had. P-384 and P-521,
+added in hiss 0.5.0, are pinned on slither's side (`tests/spec_curves.rs`):
+the canonical encoding's length and leading `0x04`, and RFC 5903 §8.2 and
+§8.3 known answers for the static key and the shared secret; X25519 and
+X448 are pinned there too, against RFC 7748 §6.1 and §6.2.
+
 **Wart resolved.** `SymmetricState::drop` now zeroes `h` alongside `ck`,
 as its comment had always promised. Pre-existing, affected every dropped
 handshake; `h` is not secret, so this is defence in depth rather than a
@@ -7844,6 +7926,17 @@ clock (§16.10); no test sleeps.
   then held byte-identical.
 - Compile-time size/constant asserts for every §3/§2.3 length and every
   frame-layout constant.
+- **The offered DH suites** (§2.2–§2.4). **[RATIFIED 2026/12/07 — ruling
+  287]** For each suite ruling 287 pins — `P384`, `P521`, `X25519` and
+  `X448` over `ChaChaPoly / Blake2b`, and `P384 / AesGcm / Sha512` — its
+  protocol name and its four §2.3 sizes as literals, and a paused-clock
+  story in which it establishes, prices the ladder at 0 → 1 → 2 → 4 DH
+  and carries traffic (S22); per curve, the canonical encoding's length
+  and form, and RFC 5903 §8.2/§8.3 (P-384, P-521) and RFC 7748 §6.1/§6.2
+  (X25519, X448) known answers for the static key and the shared secret;
+  a cross-curve mismatch dying at 0 DH; and `P384 / AesGcm / Sha512`
+  against `P384 / ChaChaPoly / Blake2b` dying at msg1's first AEAD open,
+  after 1 DH.
 - DH-cost pins: 1 DH per rejected probe, 2 per authenticate, 4 total per
   accept (§6.1).
 
