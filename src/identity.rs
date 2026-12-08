@@ -79,6 +79,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::{CryptoRng, Rng, SeedableRng};
 
 use crate::packet::{Channel, Handshake};
+pub(crate) mod kem;
 
 /// The DH curve an identity's suite uses.
 pub type CurveOf<I> = <<I as Identity>::Suite as Channel>::Curve;

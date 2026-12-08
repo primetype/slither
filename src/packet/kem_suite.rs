@@ -11,11 +11,15 @@
 //! against hiss's own computed message sizes.
 //!
 //! **Crate-private.** Nothing in this module is reachable from slither's
-//! public API, and nothing on the DH path calls it: the trait, the two
-//! macros and the two length functions are used only by the KEM fragment
-//! codec, the KEM gate and their tests until a later slice publishes them.
-//! There is no handshake seam here, no provider bound and no method — that
-//! is ruling 288 item 8's trait seam, and a later slice's.
+//! public API, and nothing on the DH path calls it. [`KemChannel`] is named
+//! by the KEM fragment codec, the KEM gate, the KEM handshake seam and the
+//! KEM identity; the two length functions by the codec and the gate; and
+//! the macros are invoked only by tests until an endpoint declares a KEM
+//! suite. Each declaration also stamps its suite's
+//! [`KemHandshake`](super::kem_handshake::KemHandshake) impl through
+//! `__kem_handshake_impl!`: that trait is the handshake seam (ruling 288
+//! item 8's), and it lives in its own module. Its public shape is ruling
+//! 291 open point 2, which is not yet ruled.
 //!
 //! # The fragment-index bound lives here, once
 //!
@@ -148,6 +152,18 @@ macro_rules! kem_channel {
             $vis $name < $kem, $cipher, $hash >;
             machine = PqIK;
         }
+
+        $crate::packet::kem_suite::__kem_handshake_impl! {
+            $name < $kem >;
+            kind           = no_psk;
+            psk_ty         = ();
+            machine        = PqIK;
+            initiator      = PqIKInitiatorMsg1;
+            initiator_sent = PqIKInitiatorMsg2;
+            responder      = PqIKResponderMsg1;
+            intro          = PqIKResponderMsg1Intro;
+            responder_read = PqIKResponderMsg2;
+        }
     };
 }
 
@@ -177,6 +193,18 @@ macro_rules! kem_channel_psk {
             $(#[$meta])*
             $vis $name < $kem, $cipher, $hash >;
             machine = PqIKpsk1;
+        }
+
+        $crate::packet::kem_suite::__kem_handshake_impl! {
+            $name < $kem >;
+            kind           = psk;
+            psk_ty         = ::hiss::psk::Psk;
+            machine        = PqIKpsk1;
+            initiator      = PqIKpsk1InitiatorMsg1;
+            initiator_sent = PqIKpsk1InitiatorMsg2;
+            responder      = PqIKpsk1ResponderMsg1;
+            intro          = PqIKpsk1ResponderMsg1Intro;
+            responder_read = PqIKpsk1ResponderMsg2;
         }
     };
 }
@@ -307,4 +335,221 @@ macro_rules! __kem_channel_impl {
     };
 }
 
-pub(crate) use {__kem_channel_impl, kem_channel, kem_channel_psk};
+/// The [`KemHandshake`](super::kem_handshake::KemHandshake) impl that both
+/// KEM declarations stamp, beside the marker that `__kem_channel_impl!`
+/// declares. Rulings 291 and 292.
+///
+/// Each verb is the one hiss call the trait documents. The two message reads
+/// convert the slice to hiss's fixed-size array first and answer a wrong
+/// length with `HandshakeError::MessageTooShort` without calling hiss, as
+/// the classical stamp does. The responder's split is
+/// `into_unverified()` then `into_datagram_with_epoch`, written as one
+/// expression so the unverified transport is never bound to a name.
+///
+/// The five state names are passed in because `macro_rules` cannot
+/// concatenate identifiers, the same reason `__channel_impl!` takes them;
+/// `kind` picks the PSK arm of the two helpers below.
+macro_rules! __kem_handshake_impl {
+    (
+        $name:ident < $kem:ty >;
+        kind           = $kind:ident;
+        psk_ty         = $psk_ty:ty;
+        machine        = $mach:ident;
+        initiator      = $init:ident;
+        initiator_sent = $init_sent:ident;
+        responder      = $resp:ident;
+        intro          = $intro:ident;
+        responder_read = $resp_read:ident;
+    ) => {
+        impl $crate::packet::kem_handshake::KemHandshake for $name {
+            type Initiator<P: ::hiss::provider::KemProvider<$kem>> = $init<P>;
+            type InitiatorSent<P: ::hiss::provider::KemProvider<$kem>> = $init_sent<P>;
+            type Responder<P: ::hiss::provider::KemProvider<$kem>> = $resp<P>;
+            type Msg1Intro<P: ::hiss::provider::KemProvider<$kem>> = $intro<P>;
+            type ResponderRead<P: ::hiss::provider::KemProvider<$kem>> = $resp_read<P>;
+
+            type Psk = $psk_ty;
+
+            type Transport = ::hiss::noise::Transport<$mach>;
+            type Pending = ::hiss::noise::PendingTransport<$mach>;
+            type Seal = ::hiss::noise::DatagramSend<$mach>;
+            type Open = ::hiss::noise::DatagramRecv<$mach>;
+
+            fn initiator<P: ::hiss::provider::KemProvider<$kem>>(
+                provider: P,
+                prologue: &[u8],
+                remote_static: <$kem as ::hiss::curve::Curve>::PublicKey,
+            ) -> $init<P> {
+                $mach::initiator(provider, prologue, remote_static)
+            }
+
+            fn write_msg1<P: ::hiss::provider::KemProvider<$kem>>(
+                state: $init<P>,
+                static_key: <P as ::hiss::provider::CryptoKeyProvider<$kem>>::PrivateKey,
+                psk: &Self::Psk,
+                payload: &[u8; $crate::constants::MSG1_PAYLOAD_LEN],
+            ) -> ::core::result::Result<
+                (::std::vec::Vec<u8>, $init_sent<P>),
+                ::hiss::noise::HandshakeError,
+            > {
+                let (bytes, next) = $crate::packet::kem_suite::__kem_write_msg1!(
+                    $kind, state, static_key, psk, payload
+                )?;
+                ::core::result::Result::Ok((bytes.to_vec(), next))
+            }
+
+            fn read_msg2<P: ::hiss::provider::KemProvider<$kem>>(
+                state: $init_sent<P>,
+                msg2: &[u8],
+            ) -> ::core::result::Result<
+                ::hiss::noise::Transport<$mach>,
+                ::hiss::noise::HandshakeError,
+            > {
+                let exact: &[u8; $mach::MSG2_SIZE] = match ::core::convert::TryFrom::try_from(msg2)
+                {
+                    ::core::result::Result::Ok(exact) => exact,
+                    ::core::result::Result::Err(_) => {
+                        return ::core::result::Result::Err(
+                            ::hiss::noise::HandshakeError::MessageTooShort,
+                        );
+                    }
+                };
+                state.read_message_2(exact)
+            }
+
+            fn responder<P: ::hiss::provider::KemProvider<$kem>>(
+                provider: P,
+                prologue: &[u8],
+                static_key: <P as ::hiss::provider::CryptoKeyProvider<$kem>>::PrivateKey,
+            ) -> ::core::result::Result<$resp<P>, ::hiss::noise::HandshakeError> {
+                $mach::responder(provider, prologue, static_key)
+            }
+
+            fn read_msg1_intro<P: ::hiss::provider::KemProvider<$kem>>(
+                state: $resp<P>,
+                msg1: &[u8],
+            ) -> ::core::result::Result<
+                (
+                    ::hiss::noise::Claimed<<$kem as ::hiss::curve::Curve>::PublicKey>,
+                    $intro<P>,
+                ),
+                ::hiss::noise::HandshakeError,
+            > {
+                let exact: &[u8; $mach::MSG1_SIZE] = match ::core::convert::TryFrom::try_from(msg1)
+                {
+                    ::core::result::Result::Ok(exact) => exact,
+                    ::core::result::Result::Err(_) => {
+                        return ::core::result::Result::Err(
+                            ::hiss::noise::HandshakeError::MessageTooShort,
+                        );
+                    }
+                };
+                state.read_message_1_intro(exact)
+            }
+
+            fn complete<P: ::hiss::provider::KemProvider<$kem>>(
+                mid: $intro<P>,
+                psk: &Self::Psk,
+            ) -> ::core::result::Result<
+                (
+                    ::hiss::noise::Claimed<[u8; $crate::constants::MSG1_PAYLOAD_LEN]>,
+                    $resp_read<P>,
+                ),
+                ::hiss::noise::HandshakeError,
+            > {
+                $crate::packet::kem_suite::__kem_complete!($kind, mid, psk)
+            }
+
+            fn write_msg2<P: ::hiss::provider::KemProvider<$kem>>(
+                state: $resp_read<P>,
+            ) -> ::core::result::Result<
+                (::std::vec::Vec<u8>, ::hiss::noise::PendingTransport<$mach>),
+                ::hiss::noise::HandshakeError,
+            > {
+                let (bytes, pending) = state.write_message_2()?;
+                ::core::result::Result::Ok((bytes.to_vec(), pending))
+            }
+
+            fn into_unverified_halves(
+                pending: ::hiss::noise::PendingTransport<$mach>,
+                epoch_size: ::core::num::NonZeroU64,
+            ) -> (
+                ::hiss::noise::DatagramSend<$mach>,
+                ::hiss::noise::DatagramRecv<$mach>,
+            ) {
+                pending
+                    .into_unverified()
+                    .into_datagram_with_epoch(epoch_size)
+            }
+
+            fn into_datagram(
+                transport: ::hiss::noise::Transport<$mach>,
+                epoch_size: ::core::num::NonZeroU64,
+            ) -> (
+                ::hiss::noise::DatagramSend<$mach>,
+                ::hiss::noise::DatagramRecv<$mach>,
+            ) {
+                transport.into_datagram_with_epoch(epoch_size)
+            }
+
+            fn next_counter(seal: &::hiss::noise::DatagramSend<$mach>) -> u64 {
+                seal.next_counter()
+            }
+
+            fn session_id(seal: &::hiss::noise::DatagramSend<$mach>) -> &::hiss::noise::SessionId {
+                seal.session_id()
+            }
+
+            fn seal(
+                seal: &mut ::hiss::noise::DatagramSend<$mach>,
+                ad: &[u8],
+                plaintext: &[u8],
+                out: &mut [u8],
+            ) -> ::core::result::Result<(u64, usize), ::hiss::noise::HandshakeError> {
+                seal.encrypt_next(ad, plaintext, out)
+            }
+
+            fn open(
+                open: &mut ::hiss::noise::DatagramRecv<$mach>,
+                counter: u64,
+                ad: &[u8],
+                ciphertext: &[u8],
+                out: &mut [u8],
+            ) -> ::core::result::Result<usize, ::hiss::noise::HandshakeError> {
+                open.decrypt_at(counter, ad, ciphertext, out)
+            }
+        }
+    };
+}
+
+/// `write_message_1`'s argument list per pattern: pqIKpsk1's takes the PSK
+/// before the payload, pqIK's takes none. On `no_psk` the `&()` binding
+/// makes the arm compile only where `Psk = ()`, so a pqIK stamp cannot be
+/// handed a PSK it would silently ignore.
+macro_rules! __kem_write_msg1 {
+    (no_psk, $state:expr, $key:expr, $psk:expr, $payload:expr) => {{
+        let _: &() = $psk;
+        $state.write_message_1($key, $payload)
+    }};
+    (psk, $state:expr, $key:expr, $psk:expr, $payload:expr) => {
+        $state.write_message_1($key, $psk, $payload)
+    };
+}
+
+/// `complete`'s argument list per pattern: pqIKpsk1's takes the PSK (its
+/// `psk` token follows the `s`, so hiss asks for it here), pqIK's takes
+/// none. The `&()` binding does what it does in `__kem_write_msg1!`.
+macro_rules! __kem_complete {
+    (no_psk, $mid:expr, $psk:expr) => {{
+        let _: &() = $psk;
+        $mid.complete()
+    }};
+    (psk, $mid:expr, $psk:expr) => {
+        $mid.complete($psk)
+    };
+}
+
+pub(crate) use {
+    __kem_channel_impl, __kem_complete, __kem_handshake_impl, __kem_write_msg1, kem_channel,
+    kem_channel_psk,
+};

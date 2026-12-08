@@ -75,6 +75,8 @@
 //! bound creep into the driver unnoticed.
 
 mod capture;
+#[cfg(test)]
+pub(crate) mod kem;
 pub use self::capture::{Capture, CapturedEvent};
 
 use std::cell::{Cell, RefCell};
