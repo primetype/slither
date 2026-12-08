@@ -41,8 +41,9 @@
 //!   outside it. `Handshake::Transport` is the initiator's alone: its
 //!   responder is proven when message 2 opens. Ruling 292 item 3 is the
 //!   reason the two are kept apart: no type reached before confirmation may
-//!   say the initiator is proven, and `ByFamily`'s witnesses make the
-//!   DH arm uninhabited on a KEM suite. This seam calls none of hiss's
+//!   say the initiator is proven, and `ByFamily`'s witnesses, read off
+//!   the suite's sealed family, make the DH arm uninhabited on a KEM
+//!   suite. This seam calls none of hiss's
 //!   `confirm`, `vouch` or `remote_static`.
 //! * **No `Send` bound and no `Sync` bound**, on the traits, their
 //!   associated types or any provider they are generic over: the identity

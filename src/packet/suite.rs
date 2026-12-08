@@ -43,21 +43,62 @@ use crate::constants;
 /// for the ML-KEM pqIK / pqIKpsk1 suites. Sealed: only those two markers
 /// implement it.
 ///
+/// It also carries the two family witnesses that sort a ladder output into
+/// its arm of [`ByFamily`](crate::packet::ByFamily). Because the trait is
+/// sealed and [`Channel::Family`] is tied to the suite's curve by hiss's
+/// sealed `CurveFamily`, a suite's family alone decides which arm is
+/// inhabited: no suite, stamped or hand-written, can choose its witnesses.
+///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]
 pub trait FamilyKind: family_kind_sealed::Sealed {
     /// `true` on [`Kem`](hiss::curve::Kem), `false` on
     /// [`Dh`](hiss::curve::Dh).
     const IS_KEM: bool;
+    /// The witness of [`ByFamily::Dh`](crate::packet::ByFamily::Dh): `()` on
+    /// [`Dh`](hiss::curve::Dh), [`Never`](crate::packet::Never) on
+    /// [`Kem`](hiss::curve::Kem).
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type DhOnly: Copy;
+    /// The witness of [`ByFamily::Kem`](crate::packet::ByFamily::Kem):
+    /// [`Never`](crate::packet::Never) on [`Dh`](hiss::curve::Dh), `()` on
+    /// [`Kem`](hiss::curve::Kem).
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type KemOnly: Copy;
 }
 
 impl FamilyKind for hiss::curve::Dh {
     const IS_KEM: bool = false;
+    type DhOnly = ();
+    type KemOnly = crate::packet::Never;
 }
 
 impl FamilyKind for hiss::curve::Kem {
     const IS_KEM: bool = true;
+    type DhOnly = crate::packet::Never;
+    type KemOnly = ();
 }
+
+/// A suite's witness for the DH arm of
+/// [`ByFamily`](crate::packet::ByFamily): `()` on a DH suite,
+/// [`Never`](crate::packet::Never) on a KEM suite. Read off the suite's
+/// sealed family.
+///
+/// Not public API: may change until the KEM publication slice.
+#[doc(hidden)]
+pub type DhOnlyOf<S> = <<S as Channel>::Family as FamilyKind>::DhOnly;
+
+/// A suite's witness for the KEM arm of
+/// [`ByFamily`](crate::packet::ByFamily): [`Never`](crate::packet::Never) on
+/// a DH suite, `()` on a KEM suite. Read off the suite's sealed family.
+///
+/// Not public API: may change until the KEM publication slice.
+#[doc(hidden)]
+pub type KemOnlyOf<S> = <<S as Channel>::Family as FamilyKind>::KemOnly;
 
 mod family_kind_sealed {
     /// Seals [`FamilyKind`](super::FamilyKind) to hiss's two family markers.
@@ -92,7 +133,8 @@ pub trait Channel {
     /// checked against it by hiss's sealed `CurveFamily`, so a KEM curve
     /// declared with the classical family does not compile. The endpoint's
     /// packet gate, its dial refusal and the anti-amplification credit read
-    /// it.
+    /// it, and so does [`ByFamily`](crate::packet::ByFamily): its two
+    /// witnesses are [`FamilyKind`]'s.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
@@ -574,11 +616,9 @@ macro_rules! __channel_impl {
 
             type Transport = ::hiss::noise::Transport<$mach>;
 
-            // The DH family's outputs are today's types; the
-            // KEM-only witness and the pending end are uninhabited.
+            // The DH family's outputs are today's types; the pending end
+            // is uninhabited.
             type Pending = $crate::packet::Never;
-            type DhOnly = ();
-            type KemOnly = $crate::packet::Never;
             type ClaimedStatic = <$curve as ::hiss::curve::Curve>::PublicKey;
             type ClaimedPayload = [u8; $crate::constants::MSG1_PAYLOAD_LEN];
             type ResponderEnd = ::hiss::noise::Transport<$mach>;

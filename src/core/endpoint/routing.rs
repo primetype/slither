@@ -261,7 +261,8 @@ impl<I: Identity> Endpoint<I> {
             // KEM arm, built by slice S4/S7 (KEM stage-0, simultaneous open).
             // A KEM claim may be used only to refuse (ruling
             // 290); it is not carried. Answered as a malformed message 1.
-            // Never reached on a DH suite.
+            // Never reached on a DH suite (the sealed family, tied to the
+            // curve, makes `KemOnlyOf` uninhabited there).
             Ok((ByFamily::Kem(..), _)) | Err(_) => EagerRead::Malformed,
         }
     }
@@ -498,7 +499,8 @@ impl<I: Identity> Endpoint<I> {
             // KEM arm, built by slice S7 (simultaneous open).
             // A KEM payload is still a claim (ruling 291): a
             // silent drop, the pending untouched. Never reached on a DH
-            // suite.
+            // suite (the sealed family, tied to the curve, makes
+            // `KemOnlyOf` uninhabited there).
             ByFamily::Kem(..) => return,
         };
         let timestamp = Timestamp::decode(&payload);
@@ -563,7 +565,8 @@ impl<I: Identity> Endpoint<I> {
             // KEM arm, built by slice S7 (simultaneous open).
             // A KEM responder ends unconfirmed (ruling 292): a
             // silent drop before anything is committed, the pending
-            // untouched. Never reached on a DH suite.
+            // untouched. Never reached on a DH suite (the sealed family,
+            // tied to the curve, makes `KemOnlyOf` uninhabited there).
             ByFamily::Kem(..) => return,
         };
 

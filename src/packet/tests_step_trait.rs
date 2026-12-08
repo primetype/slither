@@ -6,6 +6,7 @@
 //! Written from the slice contract, blind to the implementation. Every
 //! test names the broken build it exists to turn red.
 
+use std::any::TypeId;
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
 
@@ -14,8 +15,8 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 
 use super::{
-    ByFamily, Channel, FamilyKind, Handshake, HandshakeSteps, Never, ReferenceSuite, SessionKeys,
-    classify,
+    ByFamily, Channel, DhOnlyOf, FamilyKind, Handshake, HandshakeSteps, KemOnlyOf, Never,
+    ReferenceSuite, SessionKeys, classify,
 };
 use crate::constants;
 use crate::identity::kem::{SoftwareKemIdentity, SoftwareKemProvider};
@@ -509,16 +510,18 @@ fn one_generic_handshake_runs_on_both_families() {
     );
 }
 
-/// A7. Broken: a KEM stamp with `DhOnly = ()`, which makes the DH arm
-/// inhabited on a KEM suite.
+/// A7. The witnesses live on the suite's family, read here through the
+/// family projection. Broken: the KEM family with `DhOnly = ()`, which
+/// makes the DH arm inhabited on every KEM suite; or a stamp whose family
+/// is not the one its curve belongs to.
 #[test]
 fn family_witnesses_are_uninhabited_on_the_other_family() {
     same(
-        PhantomData::<<ReferenceSuite as Handshake>::DhOnly>,
+        PhantomData::<<<ReferenceSuite as Channel>::Family as FamilyKind>::DhOnly>,
         PhantomData::<()>,
     );
     same(
-        PhantomData::<<ReferenceSuite as Handshake>::KemOnly>,
+        PhantomData::<<<ReferenceSuite as Channel>::Family as FamilyKind>::KemOnly>,
         PhantomData::<Never>,
     );
     same(
@@ -527,37 +530,153 @@ fn family_witnesses_are_uninhabited_on_the_other_family() {
     );
 
     same(
-        PhantomData::<<K768 as Handshake>::DhOnly>,
+        PhantomData::<<<K768 as Channel>::Family as FamilyKind>::DhOnly>,
         PhantomData::<Never>,
     );
     same(
-        PhantomData::<<K768 as Handshake>::KemOnly>,
+        PhantomData::<<<K768 as Channel>::Family as FamilyKind>::KemOnly>,
         PhantomData::<()>,
     );
     same(
-        PhantomData::<<K768P as Handshake>::DhOnly>,
+        PhantomData::<<<K768P as Channel>::Family as FamilyKind>::DhOnly>,
         PhantomData::<Never>,
     );
     same(
-        PhantomData::<<K768P as Handshake>::KemOnly>,
+        PhantomData::<<<K768P as Channel>::Family as FamilyKind>::KemOnly>,
         PhantomData::<()>,
     );
     same(
-        PhantomData::<<K1024 as Handshake>::DhOnly>,
+        PhantomData::<<<K1024 as Channel>::Family as FamilyKind>::DhOnly>,
         PhantomData::<Never>,
     );
     same(
-        PhantomData::<<K1024 as Handshake>::KemOnly>,
+        PhantomData::<<<K1024 as Channel>::Family as FamilyKind>::KemOnly>,
         PhantomData::<()>,
     );
     same(
-        PhantomData::<<K1024P as Handshake>::DhOnly>,
+        PhantomData::<<<K1024P as Channel>::Family as FamilyKind>::DhOnly>,
         PhantomData::<Never>,
     );
     same(
-        PhantomData::<<K1024P as Handshake>::KemOnly>,
+        PhantomData::<<<K1024P as Channel>::Family as FamilyKind>::KemOnly>,
         PhantomData::<()>,
     );
+}
+
+/// The witnesses as generic code reads them, through the two aliases,
+/// checked at run time so that a degenerate family turns this test red
+/// with a message rather than the module silently failing elsewhere.
+/// Broken: both families answering `()` for both witnesses (every arm of
+/// `ByFamily` inhabited on every suite, the defect this shape removes);
+/// the two witnesses swapped on either family; or an alias that names
+/// something other than the family's witness.
+#[test]
+fn the_family_alone_decides_which_witness_is_inhabited() {
+    fn id<T: 'static>() -> TypeId {
+        TypeId::of::<T>()
+    }
+    let unit = id::<()>();
+    let never = id::<Never>();
+    assert_ne!(unit, never, "the two witness types must differ");
+
+    // The families themselves.
+    assert_eq!(
+        id::<<hiss::curve::Dh as FamilyKind>::DhOnly>(),
+        unit,
+        "Dh: DhOnly"
+    );
+    assert_eq!(
+        id::<<hiss::curve::Dh as FamilyKind>::KemOnly>(),
+        never,
+        "Dh: KemOnly"
+    );
+    assert_eq!(
+        id::<<hiss::curve::Kem as FamilyKind>::DhOnly>(),
+        never,
+        "Kem: DhOnly"
+    );
+    assert_eq!(
+        id::<<hiss::curve::Kem as FamilyKind>::KemOnly>(),
+        unit,
+        "Kem: KemOnly"
+    );
+
+    // Two DH stamps on two curves and every KEM stamp, through the
+    // aliases.
+    let rows: [(&str, TypeId, TypeId, TypeId, TypeId); 6] = [
+        (
+            "ReferenceSuite",
+            id::<DhOnlyOf<ReferenceSuite>>(),
+            id::<KemOnlyOf<ReferenceSuite>>(),
+            unit,
+            never,
+        ),
+        (
+            "X448Suite",
+            id::<DhOnlyOf<X448Suite>>(),
+            id::<KemOnlyOf<X448Suite>>(),
+            unit,
+            never,
+        ),
+        (
+            "K768",
+            id::<DhOnlyOf<K768>>(),
+            id::<KemOnlyOf<K768>>(),
+            never,
+            unit,
+        ),
+        (
+            "K768P",
+            id::<DhOnlyOf<K768P>>(),
+            id::<KemOnlyOf<K768P>>(),
+            never,
+            unit,
+        ),
+        (
+            "K1024",
+            id::<DhOnlyOf<K1024>>(),
+            id::<KemOnlyOf<K1024>>(),
+            never,
+            unit,
+        ),
+        (
+            "K1024P",
+            id::<DhOnlyOf<K1024P>>(),
+            id::<KemOnlyOf<K1024P>>(),
+            never,
+            unit,
+        ),
+    ];
+    for (suite, dh_only, kem_only, want_dh, want_kem) in rows {
+        assert_eq!(dh_only, want_dh, "{suite}: DhOnlyOf");
+        assert_eq!(kem_only, want_kem, "{suite}: KemOnlyOf");
+        assert_ne!(
+            dh_only, kem_only,
+            "{suite}: both witnesses one type, so both arms are inhabited or neither is"
+        );
+    }
+
+    // The aliases are the family projection for every suite, not only
+    // for the ones listed above: these compile only if they are.
+    fn dh_alias_is_projection<S: Handshake>(
+        w: DhOnlyOf<S>,
+    ) -> <<S as Channel>::Family as FamilyKind>::DhOnly {
+        w
+    }
+    fn kem_alias_is_projection<S: Handshake>(
+        w: KemOnlyOf<S>,
+    ) -> <<S as Channel>::Family as FamilyKind>::KemOnly {
+        w
+    }
+    dh_alias_is_projection::<ReferenceSuite>(());
+    kem_alias_is_projection::<K768>(());
+
+    // A DH suite's value can be sorted only into the DH arm, and a KEM
+    // suite's only into the KEM arm: these compile only on that shape.
+    let dh: ByFamily<ReferenceSuite, u8, u16> = ByFamily::Dh(1, ());
+    let kem: ByFamily<K768, u8, u16> = ByFamily::Kem(2, ());
+    assert!(matches!(dh, ByFamily::Dh(1, ())));
+    assert!(matches!(kem, ByFamily::Kem(2, ())));
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -737,7 +856,7 @@ fn no_send_or_sync_bound_on_the_family_seam() {
         (
             "src/packet/suite.rs",
             block(&suite, "pub trait FamilyKind", "src/packet/suite.rs"),
-            vec!["const IS_KEM"],
+            vec!["const IS_KEM", "type DhOnly", "type KemOnly"],
         ),
         (
             "src/packet/handshake.rs",
@@ -802,6 +921,113 @@ fn no_send_or_sync_bound_on_the_family_seam() {
     }
 }
 
+/// Declarations of the associated type `name`: the whole word directly
+/// after the keyword `type`, whatever follows (`:` in a trait, `=` in an
+/// impl).
+fn count_type_decls(hay: &str, name: &str) -> usize {
+    word_positions(hay, name)
+        .into_iter()
+        .filter(|&at| {
+            let before = hay[..at].trim_end();
+            before.ends_with("type")
+                && before
+                    .len()
+                    .checked_sub(5)
+                    .is_none_or(|i| !is_word_byte(before.as_bytes()[i]))
+        })
+        .count()
+}
+
+/// The family witnesses are declared on the sealed family trait and
+/// nowhere else: not on `Handshake`, and not by either stamp. Broken:
+/// `Handshake` keeping `type DhOnly` / `type KemOnly` (a hand-written
+/// suite outside the crate can then set both to `()` and answer the KEM
+/// arm on a DH suite); a stamp still setting them; or `FamilyKind`
+/// without them.
+#[test]
+fn the_witnesses_are_declared_on_the_family_alone() {
+    let handshake = code_of(include_str!("handshake.rs"));
+    let suite = code_of(include_str!("suite.rs"));
+    let kem_suite = code_of(include_str!("kem_suite.rs"));
+
+    // `Handshake` declares neither witness.
+    let trait_handshake = block(&handshake, "pub trait Handshake", "src/packet/handshake.rs");
+    for anchor in [
+        "type Pending",
+        "type ResponderEnd",
+        "fn end_by_family(",
+        "fn into_unverified_halves(",
+    ] {
+        assert!(
+            trait_handshake.contains(anchor),
+            "src/packet/handshake.rs: the scanned `Handshake` block lacks `{anchor}`, so the scan is not of that trait"
+        );
+    }
+    for name in ["DhOnly", "KemOnly"] {
+        assert_eq!(
+            count_type_decls(trait_handshake, name),
+            0,
+            "src/packet/handshake.rs: `Handshake` still declares `type {name}`"
+        );
+    }
+
+    // `FamilyKind` declares each exactly once.
+    let trait_family = block(&suite, "pub trait FamilyKind", "src/packet/suite.rs");
+    assert!(
+        trait_family.contains("const IS_KEM"),
+        "src/packet/suite.rs: the scanned `FamilyKind` block lacks `const IS_KEM`"
+    );
+    for name in ["DhOnly", "KemOnly"] {
+        assert_eq!(
+            count_type_decls(trait_family, name),
+            1,
+            "src/packet/suite.rs: `FamilyKind` must declare `type {name}` once"
+        );
+    }
+
+    // Each family's impl sets each exactly once; outside those two impls
+    // and the trait, neither stamp sets either.
+    let mut rest = suite.clone();
+    for family in ["Dh", "Kem"] {
+        let anchor = format!("impl FamilyKind for hiss::curve::{family}");
+        let imp = block(&suite, &anchor, "src/packet/suite.rs");
+        for name in ["DhOnly", "KemOnly"] {
+            assert_eq!(
+                count_type_decls(imp, name),
+                1,
+                "src/packet/suite.rs: `{anchor}` must set `type {name}` once"
+            );
+        }
+        assert_eq!(rest.matches(imp).count(), 1, "{anchor}: one block");
+        rest = rest.replacen(imp, "", 1);
+    }
+    assert_eq!(
+        rest.matches(trait_family).count(),
+        1,
+        "FamilyKind: one block"
+    );
+    rest = rest.replacen(trait_family, "", 1);
+
+    let stamp_header = "impl $crate::packet::Handshake for $name";
+    for (file, code) in [
+        ("src/packet/suite.rs", &rest),
+        ("src/packet/kem_suite.rs", &kem_suite),
+    ] {
+        assert_eq!(
+            code.matches(stamp_header).count(),
+            1,
+            "{file}: the stamp's `{stamp_header}` is not where the scan expects it, so it would pass on nothing"
+        );
+        for name in ["DhOnly", "KemOnly"] {
+            assert_eq!(
+                count_type_decls(code, name),
+                0,
+                "{file}: `type {name}` is declared outside the family trait and its two impls"
+            );
+        }
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // The seam's visibility: hidden items stay hidden, KEM items stay private
 // ═══════════════════════════════════════════════════════════════════════
@@ -832,79 +1058,153 @@ fn attributes_above<'a>(src: &'a str, anchor: &str, file: &str) -> Vec<&'a str> 
         .collect()
 }
 
-/// Answer 21 ("hidden until publication") for every item of the slice
-/// contract's sections 3.1-3.3 that it marks doc-hidden: each one keeps
-/// `#[doc(hidden)]` and the not-public-API sentence. Broken: the attribute
-/// dropped from any of them. `packet::suite` is a public module, so
-/// `slither::packet::suite::FamilyKind` renders even while the packet
-/// root's re-export stays hidden; no other gate notices.
-#[test]
-fn the_seam_items_stay_doc_hidden() {
-    let items: [(&str, &str, &[&str]); 3] = [
-        (
-            "src/packet/suite.rs",
-            include_str!("suite.rs"),
-            &[
-                "pub trait FamilyKind",
-                "type Family: FamilyKind;",
-                "const INIT_DATAGRAM_LEN: Option<usize>",
-                "const RESP_DATAGRAM_LEN: Option<usize>",
-            ],
-        ),
-        (
-            "src/packet/handshake.rs",
-            include_str!("handshake.rs"),
-            &[
-                "type Pending;",
-                "type DhOnly: Copy;",
-                "type KemOnly: Copy;",
-                "type ClaimedStatic: Clone;",
-                "type ClaimedPayload;",
-                "type ResponderEnd;",
-                "fn static_view(",
-                "fn static_by_family(",
-                "fn payload_by_family(",
-                "fn end_by_family(",
-                "fn into_unverified_halves(",
-                "pub enum Never",
-                "pub enum ByFamily<",
-                "pub fn unverified(",
-                "pub type ClaimedStaticByFamily<",
-                "pub type ClaimedPayloadByFamily<",
-                "pub type ResponderEndByFamily<",
-            ],
-        ),
-        (
-            "src/packet/mod.rs",
-            include_str!("mod.rs"),
-            &["pub use self::suite::FamilyKind;"],
-        ),
-    ];
-    let mut checked = 0;
-    for (file, src, anchors) in items {
-        for anchor in anchors {
-            let above = attributes_above(src, anchor, file);
-            assert!(
-                above.contains(&"#[doc(hidden)]"),
-                "{file}: `{anchor}` lost #[doc(hidden)]: {above:?}"
-            );
-            if !anchor.starts_with("pub use") {
-                let doc = above
-                    .iter()
-                    .rev()
-                    .filter_map(|l| l.strip_prefix("///"))
-                    .map(str::trim)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                assert!(
-                    doc.contains(NOT_PUBLIC_API),
-                    "{file}: `{anchor}`'s doc lacks \"{NOT_PUBLIC_API}\": {doc:?}"
-                );
-            }
-            checked += 1;
+/// The attribute and doc lines directly above the one `pub use`
+/// statement of `src` that names `item` as a whole word, nearest first.
+/// A grouped `pub use a::{X, Y};` is one statement naming both.
+fn attributes_above_reexport<'a>(src: &'a str, item: &str, file: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = src.lines().collect();
+    let code_lines: Vec<String> = lines
+        .iter()
+        .map(|l| l.find("//").map_or(*l, |at| &l[..at]).to_string())
+        .collect();
+    let mut sites = Vec::new();
+    for (i, line) in code_lines.iter().enumerate() {
+        if !line.trim_start().starts_with("pub use ") {
+            continue;
+        }
+        let statement: String = code_lines[i..]
+            .iter()
+            .scan(false, |done, l| {
+                if *done {
+                    return None;
+                }
+                *done = l.contains(';');
+                Some(l.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if count_words(&statement, item) > 0 {
+            sites.push(i);
         }
     }
-    assert_eq!(checked, 22, "the contract's doc-hidden list, every item");
+    assert_eq!(
+        sites.len(),
+        1,
+        "{file}: exactly one `pub use` must name `{item}`, so the fence reads the right re-export"
+    );
+    lines[..sites[0]]
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .take_while(|l| l.starts_with("///") || l.starts_with("#["))
+        .collect()
+}
+
+/// Answer 21 ("hidden until publication") for every item of the slice
+/// contract's sections 3.1-3.3 that it marks doc-hidden, and for the two
+/// witnesses and their aliases now on the family trait: each one keeps
+/// `#[doc(hidden)]` and the not-public-API sentence, and each packet-root
+/// re-export of a family item keeps `#[doc(hidden)]`. Broken: the
+/// attribute or the sentence dropped from any of them. `packet::suite` is
+/// a public module, so `slither::packet::suite::FamilyKind` renders even
+/// while the packet root's re-export stays hidden; no other gate notices.
+#[test]
+fn the_seam_items_stay_doc_hidden() {
+    let suite = ("src/packet/suite.rs", include_str!("suite.rs"));
+    let handshake = ("src/packet/handshake.rs", include_str!("handshake.rs"));
+    // Each anchor with the files it may live in; it must start exactly one
+    // line across them. The two aliases may sit beside the family trait or
+    // beside the other `ByFamily` aliases.
+    let items: [(&str, &[(&str, &str)]); 23] = [
+        ("pub trait FamilyKind", &[suite]),
+        ("type DhOnly: Copy;", &[suite]),
+        ("type KemOnly: Copy;", &[suite]),
+        ("type Family: FamilyKind;", &[suite]),
+        ("const INIT_DATAGRAM_LEN: Option<usize>", &[suite]),
+        ("const RESP_DATAGRAM_LEN: Option<usize>", &[suite]),
+        ("pub type DhOnlyOf<", &[suite, handshake]),
+        ("pub type KemOnlyOf<", &[suite, handshake]),
+        ("type Pending;", &[handshake]),
+        ("type ClaimedStatic: Clone;", &[handshake]),
+        ("type ClaimedPayload;", &[handshake]),
+        ("type ResponderEnd;", &[handshake]),
+        ("fn static_view(", &[handshake]),
+        ("fn static_by_family(", &[handshake]),
+        ("fn payload_by_family(", &[handshake]),
+        ("fn end_by_family(", &[handshake]),
+        ("fn into_unverified_halves(", &[handshake]),
+        ("pub enum Never", &[handshake]),
+        ("pub enum ByFamily<", &[handshake]),
+        ("pub fn unverified(", &[handshake]),
+        ("pub type ClaimedStaticByFamily<", &[handshake]),
+        ("pub type ClaimedPayloadByFamily<", &[handshake]),
+        ("pub type ResponderEndByFamily<", &[handshake]),
+    ];
+    let mut checked = 0;
+    for (anchor, candidates) in items {
+        let homes: Vec<(&str, &str)> = candidates
+            .iter()
+            .copied()
+            .filter(|(_, src)| src.lines().any(|l| l.trim_start().starts_with(anchor)))
+            .collect();
+        assert_eq!(
+            homes.len(),
+            1,
+            "`{anchor}` must be declared in exactly one of {:?}",
+            candidates.iter().map(|(f, _)| *f).collect::<Vec<_>>()
+        );
+        let (file, src) = homes[0];
+        let above = attributes_above(src, anchor, file);
+        assert!(
+            above.contains(&"#[doc(hidden)]"),
+            "{file}: `{anchor}` lost #[doc(hidden)]: {above:?}"
+        );
+        let doc = above
+            .iter()
+            .rev()
+            .filter_map(|l| l.strip_prefix("///"))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            doc.contains(NOT_PUBLIC_API),
+            "{file}: `{anchor}`'s doc lacks \"{NOT_PUBLIC_API}\": {doc:?}"
+        );
+        checked += 1;
+    }
+
+    // The packet root's re-exports of the family items, in whatever
+    // grouping: each named by exactly one `pub use`, under `#[doc(hidden)]`.
+    let mut reexports = 0;
+    for item in ["FamilyKind", "DhOnlyOf", "KemOnlyOf"] {
+        let above = attributes_above_reexport(include_str!("mod.rs"), item, "src/packet/mod.rs");
+        assert!(
+            above.contains(&"#[doc(hidden)]"),
+            "src/packet/mod.rs: the re-export of `{item}` lost #[doc(hidden)]: {above:?}"
+        );
+        if item == "FamilyKind" {
+            checked += 1;
+        } else {
+            reexports += 1;
+        }
+    }
+    assert_eq!(
+        checked, 24,
+        "the contract's doc-hidden list with the family witnesses and their aliases, every item"
+    );
+    assert_eq!(reexports, 2, "the two aliases' re-exports");
+}
+
+/// `hay` with every whole-word occurrence of `token` removed.
+fn without_word(hay: &str, token: &str) -> String {
+    let mut out = String::with_capacity(hay.len());
+    let mut from = 0;
+    for at in word_positions(hay, token) {
+        out.push_str(&hay[from..at]);
+        from = at + token.len();
+    }
+    out.push_str(&hay[from..]);
+    out
 }
 
 /// "No KEM item is exported": every module that holds a KEM item stays
@@ -914,6 +1214,11 @@ fn the_seam_items_stay_doc_hidden() {
 /// `#[macro_export]` on a stamp, or a `pub use` of a KEM item. Only
 /// `cargo doc -D warnings` sees the first two, and only while those
 /// modules' docs happen to link private items.
+///
+/// One name is exempt, in `src/packet/mod.rs` only: `KemOnlyOf`, the
+/// family's KEM witness. It is defined for every suite of either family
+/// (`Never` on a DH suite) and names no KEM type, so it is not a KEM item;
+/// everything else in its statement is still scanned.
 #[test]
 fn no_kem_item_is_exported() {
     let declarations = [
@@ -987,8 +1292,13 @@ fn no_kem_item_is_exported() {
     for (file, code) in &roots {
         for (at, _) in code.match_indices("pub use ") {
             let statement = &code[at..at + code[at..].find(';').expect("a `use` ends")];
+            let scanned = if *file == "src/packet/mod.rs" {
+                without_word(statement, "KemOnlyOf")
+            } else {
+                statement.to_string()
+            };
             assert!(
-                !statement.to_ascii_lowercase().contains("kem"),
+                !scanned.to_ascii_lowercase().contains("kem"),
                 "{file}: a public re-export names a KEM item: {statement}"
             );
             reexports += 1;

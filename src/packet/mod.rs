@@ -80,7 +80,11 @@ pub use self::handshake::{
     ResponderEndByFamily, SessionKeys,
 };
 #[doc(hidden)]
+pub use self::suite::DhOnlyOf;
+#[doc(hidden)]
 pub use self::suite::FamilyKind;
+#[doc(hidden)]
+pub use self::suite::KemOnlyOf;
 pub use self::suite::{Channel, ReferenceSuite};
 
 /// A datagram that survived §3.1's gate.

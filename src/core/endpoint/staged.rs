@@ -513,8 +513,9 @@ impl<I: Identity> Endpoint<I> {
             // used only to refuse (ruling 290); storing or surfacing it is a
             // later slice's design. Until then it takes the refusal arm
             // below: the entry is destroyed and the verb answers
-            // `Malformed`. Never reached on a DH suite (`KemOnly` is
-            // uninhabited there).
+            // `Malformed`. Never reached on a DH suite: its `KemOnlyOf`
+            // witness is `Never`, read off the sealed family tied to the
+            // curve.
             Ok((ByFamily::Kem(..), _)) | Err(_) => {
                 // Ruling 72, the other half: the peer's bytes are at fault,
                 // 1 DH is spent and the verdict is definitive — so this arm
@@ -1169,7 +1170,8 @@ impl<I: Identity> Endpoint<I> {
             // KEM arm, built by slice S5 (to confirmation).
             // A KEM payload is still the claimed initiator's word
             // (ruling 291): it is refused here as a failed proof. Never
-            // reached on a DH suite.
+            // reached on a DH suite (the sealed family, tied to the curve,
+            // makes `KemOnlyOf` uninhabited there).
             ByFamily::Kem(..) => return Proof::TailFailed,
         };
         let timestamp = Timestamp::decode(&payload);
@@ -1360,7 +1362,8 @@ impl<I: Identity> Endpoint<I> {
             // A KEM responder ends unconfirmed (ruling 292: no
             // Connection before the initiator's first authenticated
             // packet). Refused as W8's write failure is; no connection is
-            // built. Never reached on a DH suite.
+            // built. Never reached on a DH suite (the sealed family, tied
+            // to the curve, makes `KemOnlyOf` uninhabited there).
             ByFamily::Kem(..) => {
                 self.discard_chain(now, chain);
                 self.dispose_superseded(now, superseded);

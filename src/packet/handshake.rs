@@ -56,7 +56,7 @@ use hiss::noise::HandshakeError;
 use hiss::provider::CryptoKeyProvider;
 
 use crate::constants;
-use crate::packet::Channel;
+use crate::packet::{Channel, DhOnlyOf, KemOnlyOf};
 
 /// A suite's static public key type — §2.4's canonical encoding is
 /// `AsRef<[u8]>` on it.
@@ -270,22 +270,6 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     #[doc(hidden)]
     type Pending;
 
-    /// The family witnesses. A DH suite sets
-    /// `DhOnly = ()` and `KemOnly = Never`; a KEM suite the
-    /// reverse. They are what makes the other family's arm of
-    /// [`ByFamily`] uninhabited on a given suite, so a stamp cannot
-    /// hand generic code the wrong family's value (the compiler refuses it
-    /// with E0271).
-    ///
-    /// Not public API: may change until the KEM publication slice.
-    #[doc(hidden)]
-    type DhOnly: Copy;
-    /// See [`DhOnly`](Self::DhOnly).
-    ///
-    /// Not public API: may change until the KEM publication slice.
-    #[doc(hidden)]
-    type KemOnly: Copy;
-
     /// The initiator's static as message 1 names it. On a DH
     /// suite today's type, the public key itself (`complete` proves it). On
     /// a KEM suite hiss's `Claimed<PublicKey>` (ruling 291).
@@ -354,28 +338,30 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     ) -> (Self::Seal, Self::Open);
 }
 
-/// The uninhabited type. A suite's
-/// witness for the family it is not.
+/// The uninhabited type. A suite's witness for the family it is not, as
+/// its [`FamilyKind`](crate::packet::FamilyKind) sets it.
 ///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Never {}
 
-/// A ladder output, sorted by family. On
-/// any one suite exactly one arm is inhabited, because the other arm's
-/// witness is [`Never`] ([`Handshake::DhOnly`] /
-/// [`Handshake::KemOnly`]). Generic code cannot see which (the
-/// projection is opaque), so it must write both arms: the KEM arm of a
-/// path not built yet is mandatory and visible.
+/// A ladder output, sorted by family. On any one suite exactly one arm is
+/// inhabited, because the other arm's witness is [`Never`] ([`DhOnlyOf`] /
+/// [`KemOnlyOf`]). The witnesses are read off the suite's
+/// [`FamilyKind`](crate::packet::FamilyKind), which is sealed and tied to
+/// the suite's curve, so this holds for every suite, stamped or not: a DH
+/// suite cannot build the KEM arm. Generic code cannot see which arm is
+/// inhabited (the projection is opaque), so it must write both arms: the
+/// KEM arm of a path not built yet is mandatory and visible.
 ///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]
 pub enum ByFamily<S: Handshake + ?Sized, D, K> {
     /// A DH suite's value.
-    Dh(D, S::DhOnly),
+    Dh(D, DhOnlyOf<S>),
     /// A KEM suite's value.
-    Kem(K, S::KemOnly),
+    Kem(K, KemOnlyOf<S>),
 }
 
 impl<S: Handshake + ?Sized, D: Clone, K: Clone> Clone for ByFamily<S, D, K> {

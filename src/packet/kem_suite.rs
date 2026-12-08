@@ -401,11 +401,8 @@ macro_rules! __kem_handshake_impl {
 
             // The KEM family's outputs. The responder's claims
             // stay hiss `Claimed` values and its end stays hiss's
-            // `PendingTransport` (rulings 291 and 292); the DH-only witness
-            // is uninhabited.
+            // `PendingTransport` (rulings 291 and 292).
             type Pending = ::hiss::noise::PendingTransport<$mach>;
-            type DhOnly = $crate::packet::Never;
-            type KemOnly = ();
             type ClaimedStatic = ::hiss::noise::Claimed<<$kem as ::hiss::curve::Curve>::PublicKey>;
             type ClaimedPayload = ::hiss::noise::Claimed<[u8; $crate::constants::MSG1_PAYLOAD_LEN]>;
             type ResponderEnd = ::hiss::noise::PendingTransport<$mach>;
