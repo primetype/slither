@@ -244,6 +244,7 @@ impl<I: Identity> Claimed<I> {
     pub async fn authenticate(self) -> Result<Proven<I>, AuthError>
     where
         I::Suite: crate::packet::Handshake<Psk = ()>,
+        crate::identity::CurveOf<I>: hiss::curve::DhCurve,
     {
         self.authenticate_with(()).await
     }
@@ -278,7 +279,10 @@ impl<I: Identity> Claimed<I> {
     pub async fn authenticate_with(
         mut self,
         psk: crate::identity::PskOf<I>,
-    ) -> Result<Proven<I>, AuthError> {
+    ) -> Result<Proven<I>, AuthError>
+    where
+        crate::identity::CurveOf<I>: hiss::curve::DhCurve,
+    {
         let shell = self.shell.clone();
         let id = self.id;
         let result = round_trip(&shell, move |reply| Command::Authenticate(id, psk, reply)).await;
@@ -326,7 +330,10 @@ impl<I: Identity> std::fmt::Debug for Claimed<I> {
 /// stage's drop meaningful: *prove an identity, then still decline*.
 #[must_use = "dropping a staged accept object silently rejects the inbound \
               connection; call accept(), or drop it deliberately"]
-pub struct Proven<I: Identity> {
+pub struct Proven<I: Identity>
+where
+    crate::identity::CurveOf<I>: hiss::curve::DhCurve,
+{
     shell: Shell<I>,
     id: IntroId,
     peer_static: PublicKeyOf<I>,
@@ -334,7 +341,10 @@ pub struct Proven<I: Identity> {
     consumed: bool,
 }
 
-impl<I: Identity> Proven<I> {
+impl<I: Identity> Proven<I>
+where
+    crate::identity::CurveOf<I>: hiss::curve::DhCurve,
+{
     /// The peer's static — **proven**, and safe to authorise or deny on.
     pub fn peer_static(&self) -> &PublicKeyOf<I> {
         &self.peer_static
@@ -380,7 +390,10 @@ impl<I: Identity> Proven<I> {
     }
 }
 
-impl<I: Identity> Drop for Proven<I> {
+impl<I: Identity> Drop for Proven<I>
+where
+    crate::identity::CurveOf<I>: hiss::curve::DhCurve,
+{
     fn drop(&mut self) {
         if !self.consumed {
             self.shell.send(Command::Reject(self.id));
@@ -388,7 +401,10 @@ impl<I: Identity> Drop for Proven<I> {
     }
 }
 
-impl<I: Identity> std::fmt::Debug for Proven<I> {
+impl<I: Identity> std::fmt::Debug for Proven<I>
+where
+    crate::identity::CurveOf<I>: hiss::curve::DhCurve,
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Proven")
             .field("timestamp", &self.timestamp)

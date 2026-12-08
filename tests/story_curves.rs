@@ -337,6 +337,7 @@ async fn establish_and_carry<I>(tap: &Tap, a: Node<I>, b: Node<I>, w: WireShape,
 where
     I: Identity + 'static,
     I::Suite: Handshake<Psk = ()>,
+    slither::identity::CurveOf<I>: hiss::curve::DhCurve,
 {
     assert_eq!(a.pk.as_ref().len(), w.pk, "{label}: §2.4 canonical length");
     if w.sec1 {
@@ -900,6 +901,7 @@ async fn psk_pairs<I>(tap: &Tap, device: Node<I>, window: Node<I>, w: WireShape,
 where
     I: Identity + 'static,
     I::Suite: Handshake<Psk = Psk>,
+    slither::identity::CurveOf<I>: hiss::curve::DhCurve,
 {
     let dial = device
         .ep
@@ -977,6 +979,7 @@ async fn psk_refuses_wrong_key<I>(tap: &Tap, uninvited: Node<I>, window: Node<I>
 where
     I: Identity + 'static,
     I::Suite: Handshake<Psk = Psk>,
+    slither::identity::CurveOf<I>: hiss::curve::DhCurve,
 {
     let _dial = uninvited
         .ep

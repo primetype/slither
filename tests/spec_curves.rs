@@ -885,7 +885,8 @@ fn p521_rfc5903_section_8_3_known_answer() {
 /// return `DhProvider::dh(provider, key, peer)`'s bytes.
 fn dh_through_open<I>(id: &I, peer: &[u8]) -> Vec<u8>
 where
-    I: Identity,
+    I: Identity<Provider: DhProvider<CurveOf<I>>>,
+    CurveOf<I>: DhCurve,
     <CurveOf<I> as DhCurve>::SharedSecret: AsRef<[u8]>,
 {
     let (provider, key) = id.open().unwrap_or_else(|e| panic!("open() failed: {e}"));
@@ -899,7 +900,8 @@ where
 /// `dh(id, peer) = k`, and `dh(id, id's own public key) ≠ k`.
 fn assert_dh_known_answer<I>(what: &str, id: &I, peer: &str, k: &str)
 where
-    I: Identity,
+    I: Identity<Provider: DhProvider<CurveOf<I>>>,
+    CurveOf<I>: DhCurve,
     PublicKeyOf<I>: AsRef<[u8]>,
     <CurveOf<I> as DhCurve>::SharedSecret: AsRef<[u8]>,
 {

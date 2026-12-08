@@ -45,9 +45,10 @@ pub(crate) mod mac;
 pub(crate) mod payload;
 
 // The KEM packet family (rulings 288, 289) and its handshake seam (ruling
-// 291): crate-private, and not called from the DH path. `kem_handshake`'s
-// `KemHandshake` is `Handshake`'s crate-private counterpart: it names
-// hiss's KEM state machines the same way, without stepping them.
+// 291): crate-private, and not called from the DH path. a
+// KEM suite now implements the same public traits a DH suite does
+// (`Channel`, `SessionKeys`, `Handshake`, `HandshakeSteps<P>`);
+// `kem_handshake` keeps only type aliases and a test-only alias trait.
 pub(crate) mod fragment;
 pub(crate) mod kem_gate;
 pub(crate) mod kem_handshake;
@@ -72,7 +73,12 @@ use crate::constants;
 pub(crate) use self::header::{DataHeader, InitHeader, RespHeader};
 pub(crate) use self::{mac::Mac1Key, payload::Msg1Payload};
 
-pub use self::handshake::{Handshake, SessionKeys};
+pub use self::handshake::{
+    ByFamily, ClaimedPayloadByFamily, ClaimedStaticByFamily, Handshake, HandshakeSteps, Never,
+    ResponderEndByFamily, SessionKeys,
+};
+#[doc(hidden)]
+pub use self::suite::FamilyKind;
 pub use self::suite::{Channel, ReferenceSuite};
 
 /// A datagram that survived §3.1's gate.
@@ -190,7 +196,13 @@ pub(crate) fn classify<C: Channel>(dgram: &[u8]) -> Option<Inbound<'_>> {
     //    the two fixed-size handshake types, a range for Data.
     match packet_type {
         constants::PKT_HANDSHAKE_INIT => {
-            if dgram.len() != C::INIT_PACKET_LEN {
+            // KEM arm, built by slice S4. A suite with no classical
+            // initiation packet admits none: the `?` is the drop.
+            if <C::Family as FamilyKind>::IS_KEM {
+                return None;
+            }
+            let init_packet_len = C::INIT_DATAGRAM_LEN?;
+            if dgram.len() != init_packet_len {
                 return None;
             }
 
@@ -206,7 +218,13 @@ pub(crate) fn classify<C: Channel>(dgram: &[u8]) -> Option<Inbound<'_>> {
         }
 
         constants::PKT_HANDSHAKE_RESP => {
-            if dgram.len() != C::RESP_PACKET_LEN {
+            // KEM arm, built by slice S6. A suite with no classical
+            // response packet admits none: the `?` is the drop.
+            if <C::Family as FamilyKind>::IS_KEM {
+                return None;
+            }
+            let resp_packet_len = C::RESP_DATAGRAM_LEN?;
+            if dgram.len() != resp_packet_len {
                 return None;
             }
 

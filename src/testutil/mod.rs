@@ -1069,7 +1069,9 @@ impl<S: Channel<Curve: SoftwareCurve>> CountingIdentity<S> {
 
 impl<S> crate::identity::Identity for CountingIdentity<S>
 where
-    S: crate::packet::Handshake<Curve: SoftwareCurve>,
+    S: crate::packet::Handshake<Curve: SoftwareCurve>
+        + crate::packet::HandshakeSteps<crate::identity::SoftwareProvider>
+        + crate::packet::HandshakeSteps<CountingProvider<crate::identity::SoftwareProvider>>,
 {
     type Suite = S;
     type Provider = CountingProvider<crate::identity::SoftwareProvider>;

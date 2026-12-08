@@ -483,8 +483,8 @@ pub(crate) fn handshake_pair() -> (EstablishedSession<Suite>, EstablishedSession
     let (ap, ask) = a.open().expect("identity opens");
     let (bp, bsk) = b.open().expect("identity opens");
 
-    let init = <Suite as Handshake>::initiator(ap, PROLOGUE, b_pub);
-    let (msg1, sent) = <Suite as Handshake>::write_msg1(
+    let init = <Suite as crate::packet::HandshakeSteps<_>>::initiator(ap, PROLOGUE, b_pub);
+    let (msg1, sent) = <Suite as crate::packet::HandshakeSteps<_>>::write_msg1(
         init,
         ask,
         &(),
@@ -492,11 +492,16 @@ pub(crate) fn handshake_pair() -> (EstablishedSession<Suite>, EstablishedSession
     )
     .expect("msg1");
 
-    let resp = <Suite as Handshake>::responder(bp, PROLOGUE, bsk).expect("responder");
-    let (_claimed, mid) = <Suite as Handshake>::read_msg1_intro(resp, &msg1).expect("msg1 intro");
-    let (_payload, read) = <Suite as Handshake>::complete(mid, &()).expect("complete");
-    let (msg2, b_transport) = <Suite as Handshake>::write_msg2(read).expect("msg2");
-    let a_transport = <Suite as Handshake>::read_msg2(sent, &msg2).expect("read msg2");
+    let resp = <Suite as crate::packet::HandshakeSteps<_>>::responder(bp, PROLOGUE, bsk)
+        .expect("responder");
+    let (_claimed, mid) = <Suite as crate::packet::HandshakeSteps<_>>::read_msg1_intro(resp, &msg1)
+        .expect("msg1 intro");
+    let (_payload, read) =
+        <Suite as crate::packet::HandshakeSteps<_>>::complete(mid, &()).expect("complete");
+    let (msg2, b_transport) =
+        <Suite as crate::packet::HandshakeSteps<_>>::write_msg2(read).expect("msg2");
+    let a_transport =
+        <Suite as crate::packet::HandshakeSteps<_>>::read_msg2(sent, &msg2).expect("read msg2");
 
     let (a_seal, a_open) = <Suite as Handshake>::into_datagram(a_transport, epoch);
     let (b_seal, b_open) = <Suite as Handshake>::into_datagram(b_transport, epoch);

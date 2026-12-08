@@ -1,19 +1,23 @@
-//! The KEM family's identity seam and its software identity (crate-private;
-//! rulings 291, 296, 298 and 303).
+//! The KEM family's software identity (crate-private; rulings 291, 296,
+//! 298 and 303).
 //!
-//! [`KemIdentity`] is [`Identity`](super::Identity)'s counterpart for the
-//! KEM suites, with the same factory shape and for the same reason: hiss
-//! consumes a provider and our static private key **by value** in every
-//! handshake, so the seam mints a fresh pair per handshake. Its provider is
-//! bounded `KemProvider` where `Identity`'s is bounded `DhProvider`, and it
-//! carries **no `Send` bound and no `Sync` bound**, by the identity seam's
-//! rule of no `Send` bound (`src/identity.rs`'s module documentation, "No
-//! `Send`, deliberately"). A consumer's hardware-backed identity therefore
-//! owes neither; ruling 291 notes that hiss-apple's provider is `Send` and
-//! `Sync` anyway, which this rule neither requires nor forbids. (hiss itself
-//! requires every provider's error type to be `Send + Sync + 'static` and
-//! every private-key type to be `Send`; those are hiss's bounds, not ones
-//! slither adds.)
+//! there is **one** identity trait,
+//! [`Identity`](super::Identity), for both families. A KEM identity
+//! implements it with a KEM suite and a provider that is
+//! `CryptoKeyProvider` for the parameter set; the suite's
+//! [`HandshakeSteps`](crate::packet::HandshakeSteps) impl is what requires the
+//! provider to be `KemProvider`. The factory shape is the same, for the
+//! same reason: hiss consumes a provider and our static private key **by
+//! value** in every handshake, so the seam mints a fresh pair per
+//! handshake. Slice 2's separate crate-private identity trait no longer
+//! exists. The rule of **no `Send` bound and no `Sync` bound**
+//! (`src/identity.rs`'s module documentation, "No `Send`, deliberately")
+//! is `Identity`'s own, so a consumer's hardware-backed KEM identity owes
+//! neither; ruling 291 notes that hiss-apple's provider is `Send` and
+//! `Sync` anyway, which this rule neither requires nor forbids. (hiss
+//! itself requires every provider's error type to be `Send + Sync +
+//! 'static` and every private-key type to be `Send`; those are hiss's
+//! bounds, not ones slither adds.)
 //!
 //! [`SoftwareKemIdentity`] holds its static **once**, in hiss's
 //! `SharedKemStatic`, and hands each handshake a `SharedKemKey` handle to
@@ -39,43 +43,14 @@ use hiss::provider::{
 use rand_chacha::ChaCha20Rng;
 use rand_core::{CryptoRng, Rng};
 
-use super::SoftwareProvider;
-use crate::packet::kem_handshake::{KemHandshake, KemPublicKeyFor};
+use super::{Identity, PrivateKeyOf, PublicKeyOf, SoftwareProvider};
+use crate::packet::HandshakeSteps;
 use crate::packet::kem_suite::KemChannel;
 
 /// The private-key handle a KEM identity's provider mints: what
-/// [`KemIdentity::open`] hands one handshake.
-pub(crate) type KemPrivateKeyOf<I> = <<I as KemIdentity>::Provider as CryptoKeyProvider<
-    <<I as KemIdentity>::Suite as KemChannel>::Kem,
->>::PrivateKey;
-
-/// A KEM endpoint's long-term static identity, as a **factory** for the
-/// `(provider, static private key)` pair one handshake consumes.
-/// Crate-private.
-///
-/// The KEM counterpart of [`Identity`](super::Identity), and like it
-/// `&self` and fallible: a hardware provider can fail, and the alternative
-/// is a panic. No bound in this trait asks for `Send` or `Sync`.
-pub(crate) trait KemIdentity {
-    /// The KEM suite this identity's static belongs to.
-    type Suite: KemHandshake;
-
-    /// The KEM provider one handshake runs on. Neither `Send` nor `Sync` is
-    /// required of it.
-    type Provider: KemProvider<<Self::Suite as KemChannel>::Kem>;
-
-    /// Why [`open`](KemIdentity::open) failed.
-    type Error: ::core::error::Error + 'static;
-
-    /// Our static public key: the parameter set's encapsulation key, whose
-    /// encoding mac1 keys on. Cheap, cached and infallible.
-    fn public_static(&self) -> &KemPublicKeyFor<Self::Suite>;
-
-    /// Mint the provider and the static-key handle for **one** handshake.
-    /// For a software identity this draws fresh coins and makes no
-    /// provider call.
-    fn open(&self) -> Result<(Self::Provider, KemPrivateKeyOf<Self>), Self::Error>;
-}
+/// [`Identity::open`] hands one handshake. now the same
+/// projection as [`PrivateKeyOf`], kept as an alias for slice 2's tests.
+pub(crate) type KemPrivateKeyOf<I> = PrivateKeyOf<I>;
 
 mod sealed {
     /// Closes [`SoftwareKem`](super::SoftwareKem) to hiss's two ML-KEM
@@ -330,16 +305,16 @@ where
     }
 }
 
-impl<S, R> KemIdentity for SoftwareKemIdentity<S, R>
+impl<S, R> Identity for SoftwareKemIdentity<S, R>
 where
-    S: KemHandshake<Kem: SoftwareKem>,
+    S: KemChannel<Kem: SoftwareKem> + HandshakeSteps<SoftwareKemProvider>,
     R: CryptoRng,
 {
     type Suite = S;
     type Provider = SoftwareKemProvider;
     type Error = Infallible;
 
-    fn public_static(&self) -> &KemPublicKeyFor<S> {
+    fn public_static(&self) -> &PublicKeyOf<Self> {
         &self.public
     }
 

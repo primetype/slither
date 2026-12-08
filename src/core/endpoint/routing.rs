@@ -85,7 +85,7 @@ use crate::core::{
 };
 use crate::error::ConnectError;
 use crate::identity::{Identity, PublicKeyOf};
-use crate::packet::{Handshake, Mac1Key};
+use crate::packet::{ByFamily, Handshake, HandshakeSteps, Mac1Key};
 
 use super::Endpoint;
 use super::guard::{ChainPin, PinKind};
@@ -232,26 +232,37 @@ impl<I: Identity> Endpoint<I> {
                 return EagerRead::Local;
             }
         };
-        let responder =
-            match <I::Suite as Handshake>::responder(provider, constants::PROLOGUE, our_key) {
-                Ok(responder) => responder,
-                Err(error) => {
-                    tracing::warn!(
-                        target: "slither::io",
-                        verb,
-                        stage = "Handshake::responder",
-                        %error,
-                        "the responder machine would not build on our static"
-                    );
-                    return EagerRead::Local;
-                }
-            };
-        match <I::Suite as Handshake>::read_msg1_intro(responder, msg1) {
-            Ok((claimed, mid)) => EagerRead::Read {
+        let responder = match <I::Suite as HandshakeSteps<I::Provider>>::responder(
+            provider,
+            constants::PROLOGUE,
+            our_key,
+        ) {
+            Ok(responder) => responder,
+            Err(error) => {
+                tracing::warn!(
+                    target: "slither::io",
+                    verb,
+                    // An operator-facing label, kept as it was when the verbs lived on
+                    // `Handshake` (working call P2.4), whichever trait carries them now.
+                    stage = "Handshake::responder",
+                    %error,
+                    "the responder machine would not build on our static"
+                );
+                return EagerRead::Local;
+            }
+        };
+        match <I::Suite as HandshakeSteps<I::Provider>>::read_msg1_intro(responder, msg1)
+            .map(|(claimed, mid)| (<I::Suite as Handshake>::static_by_family(claimed), mid))
+        {
+            Ok((ByFamily::Dh(claimed, _), mid)) => EagerRead::Read {
                 claimed,
                 mid: Box::new(mid),
             },
-            Err(_) => EagerRead::Malformed,
+            // KEM arm, built by slice S4/S7 (KEM stage-0, simultaneous open)
+            // (rulings 290-292). A KEM claim may be read only to refuse (ruling
+            // 291); it is not carried. Answered as a malformed message 1.
+            // Never reached on a DH suite.
+            Ok((ByFamily::Kem(..), _)) | Err(_) => EagerRead::Malformed,
         }
     }
 
@@ -471,7 +482,7 @@ impl<I: Identity> Endpoint<I> {
                 );
                 return;
             };
-            <I::Suite as Handshake>::complete(mid, &pending.psk)
+            <I::Suite as HandshakeSteps<I::Provider>>::complete(mid, &pending.psk)
         };
         let Ok((payload, read)) = completed else {
             tracing::debug!(
@@ -481,6 +492,14 @@ impl<I: Identity> Endpoint<I> {
                 "an initiation claiming a pending static failed msg1's tail tag"
             );
             return;
+        };
+        let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
+            ByFamily::Dh(payload, _) => payload,
+            // KEM arm, built by slice S7 (simultaneous open)
+            // (rulings 290-292). A KEM payload is still a claim (ruling 291): a
+            // silent drop, the pending untouched. Never reached on a DH
+            // suite.
+            ByFamily::Kem(..) => return,
         };
         let timestamp = Timestamp::decode(&payload);
         // The `ss` has proven possession: the claim is now the peer static.
@@ -529,7 +548,8 @@ impl<I: Identity> Endpoint<I> {
         // recorded". No observable ordering changes on the success path —
         // the record and the cancellation are not observable relative to
         // each other, and the transmit is emitted last either way.
-        let Ok((msg2, transport)) = <I::Suite as Handshake>::write_msg2(read) else {
+        let Ok((msg2, transport)) = <I::Suite as HandshakeSteps<I::Provider>>::write_msg2(read)
+        else {
             tracing::debug!(
                 target: "slither::policy",
                 event = "tiebreak_msg2_failed",
@@ -537,6 +557,14 @@ impl<I: Identity> Endpoint<I> {
                 "msg2 would not write on a lost tie-break; the pending is untouched"
             );
             return;
+        };
+        let transport = match <I::Suite as Handshake>::end_by_family(transport) {
+            ByFamily::Dh(transport, _) => transport,
+            // KEM arm, built by slice S7 (simultaneous open)
+            // (rulings 290-292). A KEM responder ends unconfirmed (ruling 292): a
+            // silent drop before anything is committed, the pending
+            // untouched. Never reached on a DH suite.
+            ByFamily::Kem(..) => return,
         };
 
         // The record is a **full admission** (§17.1's third write site) and

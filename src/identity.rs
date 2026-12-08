@@ -44,9 +44,12 @@
 //!
 //! # `DhProviderAsync` is excluded on purpose
 //!
-//! [`Identity::Provider`] is bounded on `DhProvider` — the **synchronous**
+//! A DH suite's provider must be `DhProvider` — the **synchronous**
 //! surface — and `hiss::provider::DhProviderAsync` is deliberately not
-//! accommodated. Three independent reasons, so no one of them lapsing
+//! accommodated. ([`Identity::Provider`] itself is bounded
+//! on `CryptoKeyProvider` only; the DH stamp's `HandshakeSteps<P>` impl is
+//! what requires `P: DhProvider`, and the KEM stamp's requires
+//! `P: KemProvider`, likewise synchronous.) Three independent reasons, so no one of them lapsing
 //! reopens the question:
 //!
 //! 1. **hiss cannot drive it.** The state machines `noise!` generates are
@@ -78,7 +81,7 @@ use hiss::provider::{CryptoKeyProvider, DhProvider, EphemeralOnly};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{CryptoRng, Rng, SeedableRng};
 
-use crate::packet::{Channel, Handshake};
+use crate::packet::{Channel, Handshake, HandshakeSteps};
 pub(crate) mod kem;
 
 /// The DH curve an identity's suite uses.
@@ -104,15 +107,19 @@ pub type PskOf<I> = <<I as Identity>::Suite as Handshake>::Psk;
 pub trait Identity {
     /// The crypto suite this identity's key belongs to.
     ///
-    /// Bounded on [`Handshake`] rather than [`Channel`] so the core needs
-    /// no second `where` clause: [`Handshake`] is a supertrait extension of
-    /// [`Channel`], and `slither::channel!` stamps both.
-    type Suite: Handshake;
+    /// Bounded on [`HandshakeSteps<Self::Provider>`](crate::packet::HandshakeSteps)
+    /// rather than [`Channel`] so the core needs no second `where`
+    /// clause: `HandshakeSteps` extends [`Handshake`], which extends [`Channel`]
+    /// and `SessionKeys`, and `slither::channel!` stamps all four (as
+    /// does the crate-private KEM stamp, P-ii).
+    type Suite: HandshakeSteps<Self::Provider>;
 
-    /// The DH provider one handshake runs on.
+    /// The provider one handshake runs on. bounded only on
+    /// `CryptoKeyProvider`; which family's provider trait it must meet is
+    /// carried by the suite's `HandshakeSteps<Self::Provider>` impl.
     ///
     /// **No `Send` bound, ever** — see the module docs.
-    type Provider: DhProvider<CurveOf<Self>>;
+    type Provider: CryptoKeyProvider<CurveOf<Self>>;
 
     /// Why [`open`](Identity::open) failed.
     type Error: ::core::error::Error + 'static;
@@ -824,7 +831,7 @@ where
 
 impl<S, R> Identity for SoftwareIdentity<S, R>
 where
-    S: Handshake<Curve: SoftwareCurve>,
+    S: Handshake<Curve: SoftwareCurve> + HandshakeSteps<SoftwareProvider>,
     R: CryptoRng,
 {
     type Suite = S;

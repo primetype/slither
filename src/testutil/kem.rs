@@ -29,9 +29,10 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
 
 use crate::identity::kem::{
-    KemIdentity, KemPrivateKeyOf, SoftwareKem, SoftwareKemIdentity, SoftwareKemProvider,
+    KemPrivateKeyOf, SoftwareKem, SoftwareKemIdentity, SoftwareKemProvider,
 };
-use crate::packet::kem_handshake::{KemHandshake, KemPublicKeyFor};
+use crate::identity::{Identity, PublicKeyOf};
+use crate::packet::kem_handshake::KemHandshake;
 
 #[derive(Debug, Default)]
 struct Counts {
@@ -217,12 +218,12 @@ impl<S: KemHandshake<Kem: SoftwareKem>> CountingKemIdentity<S> {
     }
 }
 
-impl<S: KemHandshake<Kem: SoftwareKem>> KemIdentity for CountingKemIdentity<S> {
+impl<S: KemHandshake<Kem: SoftwareKem>> Identity for CountingKemIdentity<S> {
     type Suite = S;
     type Provider = CountingKemProvider<SoftwareKemProvider>;
     type Error = ::core::convert::Infallible;
 
-    fn public_static(&self) -> &KemPublicKeyFor<S> {
+    fn public_static(&self) -> &PublicKeyOf<Self> {
         self.inner.public_static()
     }
 

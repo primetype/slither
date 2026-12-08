@@ -175,9 +175,24 @@ const PAYLOAD_LEN: usize = 8 << 10;
 /// every wire length and the mac1 key, so the mismatch can only die at the
 /// first AEAD open, never at the length gate or mac1. `'static` is
 /// `spawn_local`'s bound on the driver task, not a `Send` bound (§16.3).
-trait FixtureSuite: Handshake<Curve = P256> + 'static {}
+trait FixtureSuite:
+    Handshake<Curve = P256>
+    + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>
+    + slither::packet::HandshakeSteps<
+        slither::testutil::CountingProvider<slither::identity::SoftwareProvider>,
+    > + 'static
+{
+}
 
-impl<S: Handshake<Curve = P256> + 'static> FixtureSuite for S {}
+impl<
+    S: Handshake<Curve = P256>
+        + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>
+        + slither::packet::HandshakeSteps<
+            slither::testutil::CountingProvider<slither::identity::SoftwareProvider>,
+        > + 'static,
+> FixtureSuite for S
+{
+}
 
 /// One endpoint on a shared [`Network`], with the bookkeeping the
 /// assertions need.

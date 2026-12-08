@@ -30,7 +30,8 @@ use super::testfix::{Wire, handshake_pair, parse_frames};
 use super::{AnchorCredit, ConnOutput, Connection};
 use crate::constants::{MSG1_PAYLOAD_LEN, PROLOGUE, REKEY_EPOCH_MSGS};
 use crate::core::{EstablishedSession, Install, Role, Transmit};
-use crate::identity::kem::{KemIdentity, KemPrivateKeyOf, SoftwareKem};
+use crate::identity::Identity;
+use crate::identity::kem::{KemPrivateKeyOf, SoftwareKem};
 use crate::packet::kem_handshake::{KemHandshake, KemPublicKeyFor};
 use crate::packet::{Inbound, ReferenceSuite, SessionKeys, classify, classify_data};
 use crate::testutil::kem::CountingKemIdentity;
@@ -103,7 +104,7 @@ fn epoch() -> NonZeroU64 {
 }
 
 /// An identity's `open()`, infallible for the counting identity.
-fn open_id<I: KemIdentity>(id: &I) -> (I::Provider, KemPrivateKeyOf<I>) {
+fn open_id<I: Identity>(id: &I) -> (I::Provider, KemPrivateKeyOf<I>) {
     match id.open() {
         Ok(pair) => pair,
         Err(e) => panic!("KemIdentity::open failed: {e}"),

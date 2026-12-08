@@ -88,7 +88,7 @@ use crate::core::{
 };
 use crate::error::ConnectError;
 use crate::identity::{Identity, PublicKeyOf};
-use crate::packet::{Handshake, Inbound, Mac1Key, classify};
+use crate::packet::{Handshake, HandshakeSteps, Inbound, Mac1Key, classify};
 
 use self::guard::TimestampGuard;
 use self::intro_queue::{Arrival, IntroEntry, IntroQueue};
@@ -478,6 +478,24 @@ impl<I: Identity> Endpoint<I> {
         remote_static: PublicKeyOf<I>,
         psk: crate::identity::PskOf<I>,
     ) -> Result<(ConnectionId, Connection<I::Suite>), ConnectError> {
+        // KEM arm, built by slice S6 (the KEM initiator dial). The
+        // dial below frames message 1 into one classical Init packet; a KEM
+        // message 1 does not fit one datagram (ruling 288) and is sent as
+        // fragments, which this core does not build yet. Without this arm
+        // a KEM identity's dial put a 3 522-byte 0x01 datagram on the wire
+        // (P-ii P3 notes). Refused before any state is touched or any key
+        // opened. `Local` is a labelled placeholder until S6 (working call
+        // P2.3): its doc promises the cause on `slither::io`, which this
+        // WARN line supplies.
+        if <<I::Suite as crate::packet::Channel>::Family as crate::packet::FamilyKind>::IS_KEM {
+            tracing::warn!(
+                target: "slither::io",
+                verb = "connect",
+                stage = "kem dial",
+                "the ML-KEM dial is not built yet (slice S6): refused"
+            );
+            return Err(ConnectError::Local);
+        }
         let key = remote_static.as_ref().to_vec();
         if self.statics.get(&key).is_some() {
             return Err(ConnectError::AlreadyConnected);
@@ -603,14 +621,14 @@ impl<I: Identity> Endpoint<I> {
                 return;
             }
         };
-        let state = <I::Suite as Handshake>::initiator(
+        let state = <I::Suite as HandshakeSteps<I::Provider>>::initiator(
             provider,
             constants::PROLOGUE,
             pending.remote_static.clone(),
         );
         // Also local: this is our own static's DH under hiss, not anything
         // the peer contributed — nothing has been received at this point.
-        let (msg1, sent) = match <I::Suite as Handshake>::write_msg1(
+        let (msg1, sent) = match <I::Suite as HandshakeSteps<I::Provider>>::write_msg1(
             state,
             our_key,
             &pending.psk,
@@ -621,6 +639,8 @@ impl<I: Identity> Endpoint<I> {
                 tracing::warn!(
                     target: "slither::io",
                     verb = "connect",
+                    // An operator-facing label, kept as it was when the verbs lived on
+                    // `Handshake` (working call P2.4), whichever trait carries them now.
                     stage = "Handshake::write_msg1",
                     conn = ?pending.conn,
                     %error,
@@ -797,7 +817,8 @@ impl<I: Identity> Endpoint<I> {
             )
         };
 
-        let Ok(transport) = <I::Suite as Handshake>::read_msg2(*state, msg2) else {
+        let Ok(transport) = <I::Suite as HandshakeSteps<I::Provider>>::read_msg2(*state, msg2)
+        else {
             // The attempt stays spent and the state is gone — `read_msg2`
             // consumes it either way. Not fatal: the next scheduled
             // retransmit builds a completely fresh initiation, and the

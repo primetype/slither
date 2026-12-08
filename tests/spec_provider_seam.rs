@@ -224,8 +224,15 @@ where
     I: Identity<Suite: Handshake<Psk = ()>>,
 {
     let (provider, key) = opened;
-    let state = <I::Suite as Handshake>::initiator(provider, PROLOGUE, remote);
-    match <I::Suite as Handshake>::write_msg1(state, key, &(), &PAYLOAD) {
+    let state = <I::Suite as slither::packet::HandshakeSteps<I::Provider>>::initiator(
+        provider, PROLOGUE, remote,
+    );
+    match <I::Suite as slither::packet::HandshakeSteps<I::Provider>>::write_msg1(
+        state,
+        key,
+        &(),
+        &PAYLOAD,
+    ) {
         Ok(out) => out,
         Err(e) => panic!("write_msg1 failed: {e:?}"),
     }
@@ -234,14 +241,16 @@ where
 /// `responder` + `read_msg1_intro`: the claimed static and the parked state.
 fn intro<I>(opened: Opened<I>, msg1: &[u8]) -> (PublicKeyOf<I>, Parked<I>)
 where
-    I: Identity<Suite: Handshake<Psk = ()>>,
+    I: Identity<Suite: Handshake<Psk = (), ClaimedStatic = PublicKeyOf<I>>>,
 {
     let (provider, key) = opened;
-    let state = match <I::Suite as Handshake>::responder(provider, PROLOGUE, key) {
+    let state = match <I::Suite as slither::packet::HandshakeSteps<I::Provider>>::responder(
+        provider, PROLOGUE, key,
+    ) {
         Ok(state) => state,
         Err(e) => panic!("responder failed: {e:?}"),
     };
-    match <I::Suite as Handshake>::read_msg1_intro(state, msg1) {
+    match <I::Suite as slither::packet::HandshakeSteps<I::Provider>>::read_msg1_intro(state, msg1) {
         Ok(out) => out,
         Err(e) => panic!("read_msg1_intro failed: {e:?}"),
     }
@@ -250,17 +259,18 @@ where
 /// `complete` + `write_msg2`: msg2. Also checks msg1's payload arrived.
 fn finish<I>(parked: Parked<I>) -> Vec<u8>
 where
-    I: Identity<Suite: Handshake<Psk = ()>>,
+    I: Identity<Suite: Handshake<Psk = (), ClaimedPayload = [u8; MSG1_PAYLOAD_LEN]>>,
 {
-    let (payload, read) = match <I::Suite as Handshake>::complete(parked, &()) {
-        Ok(out) => out,
-        Err(e) => panic!("complete failed: {e:?}"),
-    };
+    let (payload, read) =
+        match <I::Suite as slither::packet::HandshakeSteps<I::Provider>>::complete(parked, &()) {
+            Ok(out) => out,
+            Err(e) => panic!("complete failed: {e:?}"),
+        };
     assert_eq!(
         payload, PAYLOAD,
         "complete() decrypted the wrong msg1 payload"
     );
-    match <I::Suite as Handshake>::write_msg2(read) {
+    match <I::Suite as slither::packet::HandshakeSteps<I::Provider>>::write_msg2(read) {
         Ok((msg2, _transport)) => msg2,
         Err(e) => panic!("write_msg2 failed: {e:?}"),
     }
@@ -271,7 +281,9 @@ fn accept<I>(sent: Sent<I>, msg2: &[u8])
 where
     I: Identity<Suite: Handshake<Psk = ()>>,
 {
-    if let Err(e) = <I::Suite as Handshake>::read_msg2(sent, msg2) {
+    if let Err(e) =
+        <I::Suite as slither::packet::HandshakeSteps<I::Provider>>::read_msg2(sent, msg2)
+    {
         panic!("read_msg2 failed: {e:?}");
     }
 }
@@ -291,7 +303,13 @@ fn exchange<I>(
     initiator_static: &[u8],
 ) -> Trace
 where
-    I: Identity<Suite: Handshake<Psk = ()>>,
+    I: Identity<
+        Suite: Handshake<
+            Psk = (),
+            ClaimedStatic = PublicKeyOf<I>,
+            ClaimedPayload = [u8; MSG1_PAYLOAD_LEN],
+        >,
+    >,
 {
     let (msg1, sent) = dial::<I>(initiator, responder_static);
     let (claimed, parked) = intro::<I>(responder, &msg1);
@@ -319,7 +337,8 @@ where
 /// X448 — which would break `HandshakeError::Crypto` downcasts).
 fn types_are_slither_owned_for_every_suite_and_parent<S, R>()
 where
-    S: Handshake<Curve: SoftwareCurve>,
+    S: Handshake<Curve: SoftwareCurve>
+        + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
     R: CryptoRng,
 {
     same(
@@ -518,7 +537,8 @@ fn identity_rs_keeps_no_route_to_reimport_a_key() {
 /// hands out a fresh key instead of the identity's static.
 fn sub_seed_derivation<S>(static_pin: &str, ephemeral_pins: [&str; 2])
 where
-    S: Handshake<Curve: SoftwareCurve>,
+    S: Handshake<Curve: SoftwareCurve>
+        + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
     EphemeralOnly<ChaCha20Rng>: CryptoKeyProvider<S::Curve>,
 {
     let id = ident::<S>(TAG_A, P2_SEED);
@@ -593,7 +613,8 @@ where
 /// draws from a different generator, or one that draws an extra time.
 fn static_generation_follows_the_sub_seed<S>()
 where
-    S: Handshake<Curve: SoftwareCurve>,
+    S: Handshake<Curve: SoftwareCurve>
+        + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
     EphemeralOnly<ChaCha20Rng>: CryptoKeyProvider<S::Curve>,
 {
     let id = ident::<S>(TAG_A, P2_SEED);
@@ -634,7 +655,8 @@ where
 /// a generator not seeded from `R` at all (0).
 fn open_draws_exactly_one_sub_seed<S>()
 where
-    S: Handshake<Curve: SoftwareCurve>,
+    S: Handshake<Curve: SoftwareCurve>
+        + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
 {
     let mut parent = ChaCha20Rng::from_seed(P2_SEED);
     {
@@ -666,7 +688,8 @@ where
 /// `EphemeralOnly` is not `Debug`.)
 fn debug_prints_no_key_bytes<S>()
 where
-    S: Handshake<Curve: SoftwareCurve>,
+    S: Handshake<Curve: SoftwareCurve>
+        + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
 {
     let scalar = secret::<S::Curve>(TAG_A);
     let scalar_bytes = scalar.as_ref().to_vec();
@@ -703,7 +726,12 @@ where
 /// The CONTROL run: both identities alive throughout.
 fn control_trace<S>() -> Trace
 where
-    S: Handshake<Psk = (), Curve: SoftwareCurve>,
+    S: Handshake<
+            Psk = (),
+            Curve: SoftwareCurve,
+            ClaimedStatic = <<S as Channel>::Curve as Curve>::PublicKey,
+            ClaimedPayload = [u8; MSG1_PAYLOAD_LEN],
+        > + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
 {
     let ida = ident::<S>(TAG_A, SEED_A);
     let idb = ident::<S>(TAG_B, SEED_B);
@@ -730,7 +758,12 @@ where
 /// this is its behavioural half.
 fn completes_after_identities_dropped_before_start<S>()
 where
-    S: Handshake<Psk = (), Curve: SoftwareCurve>,
+    S: Handshake<
+            Psk = (),
+            Curve: SoftwareCurve,
+            ClaimedStatic = <<S as Channel>::Curve as Curve>::PublicKey,
+            ClaimedPayload = [u8; MSG1_PAYLOAD_LEN],
+        > + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
 {
     let control = control_trace::<S>();
 
@@ -766,7 +799,12 @@ where
 /// a retired identity, and a dial in flight when its identity goes.
 fn completes_after_identities_dropped_mid_flight<S>()
 where
-    S: Handshake<Psk = (), Curve: SoftwareCurve>,
+    S: Handshake<
+            Psk = (),
+            Curve: SoftwareCurve,
+            ClaimedStatic = <<S as Channel>::Curve as Curve>::PublicKey,
+            ClaimedPayload = [u8; MSG1_PAYLOAD_LEN],
+        > + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
 {
     let control = control_trace::<S>();
 
@@ -814,7 +852,12 @@ where
 /// opens (equal responder ephemerals).
 fn one_responder_identity_serves_two_parked_handshakes<S>()
 where
-    S: Handshake<Psk = (), Curve: SoftwareCurve>,
+    S: Handshake<
+            Psk = (),
+            Curve: SoftwareCurve,
+            ClaimedStatic = <<S as Channel>::Curve as Curve>::PublicKey,
+            ClaimedPayload = [u8; MSG1_PAYLOAD_LEN],
+        > + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
 {
     let srv = ident::<S>(TAG_R, SEED_R);
     let ida = ident::<S>(TAG_A, SEED_A);
@@ -865,7 +908,12 @@ where
 /// a take-once or moved-out static (the second dial fails).
 fn one_initiator_identity_dials_twice<S>()
 where
-    S: Handshake<Psk = (), Curve: SoftwareCurve>,
+    S: Handshake<
+            Psk = (),
+            Curve: SoftwareCurve,
+            ClaimedStatic = <<S as Channel>::Curve as Curve>::PublicKey,
+            ClaimedPayload = [u8; MSG1_PAYLOAD_LEN],
+        > + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>,
 {
     let srv = ident::<S>(TAG_R, SEED_R);
     let ida = ident::<S>(TAG_A, SEED_A);

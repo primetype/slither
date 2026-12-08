@@ -40,7 +40,7 @@ use crate::core::{
 };
 use crate::error::{AcceptError, AuthError, IntroError};
 use crate::identity::{Identity, PskOf, PublicKeyOf};
-use crate::packet::{Handshake, Mac1Key};
+use crate::packet::{ByFamily, Handshake, HandshakeSteps, Mac1Key};
 
 use super::Endpoint;
 use super::guard::{ChainPin, PinKind};
@@ -451,28 +451,35 @@ impl<I: Identity> Endpoint<I> {
                 return Err(IntroError::Local);
             }
         };
-        let responder =
-            match <I::Suite as Handshake>::responder(provider, constants::PROLOGUE, our_key) {
-                Ok(responder) => responder,
-                Err(error) => {
-                    // Also `Local`, and also ours: this is hiss refusing to
-                    // build a responder on *our* static, with nothing of the
-                    // peer's involved yet. `stage` says which of the two it
-                    // was, so §18.2's row — which names `Identity::open()` —
-                    // stays legible beside it.
-                    tracing::warn!(
-                        target: "slither::io",
-                        verb,
-                        stage = "Handshake::responder",
-                        %error,
-                        "the responder machine would not build on our static"
-                    );
-                    return Err(IntroError::Local);
-                }
-            };
+        let responder = match <I::Suite as HandshakeSteps<I::Provider>>::responder(
+            provider,
+            constants::PROLOGUE,
+            our_key,
+        ) {
+            Ok(responder) => responder,
+            Err(error) => {
+                // Also `Local`, and also ours: this is hiss refusing to
+                // build a responder on *our* static, with nothing of the
+                // peer's involved yet. `stage` says which of the two it
+                // was, so §18.2's row — which names `Identity::open()` —
+                // stays legible beside it.
+                tracing::warn!(
+                    target: "slither::io",
+                    verb,
+                    // An operator-facing label, kept as it was when the verbs lived on
+                    // `Handshake` (working call P2.4), whichever trait carries them now.
+                    stage = "Handshake::responder",
+                    %error,
+                    "the responder machine would not build on our static"
+                );
+                return Err(IntroError::Local);
+            }
+        };
 
-        match <I::Suite as Handshake>::read_msg1_intro(responder, &msg1) {
-            Ok((claimed, mid)) => {
+        match <I::Suite as HandshakeSteps<I::Provider>>::read_msg1_intro(responder, &msg1)
+            .map(|(claimed, mid)| (<I::Suite as Handshake>::static_by_family(claimed), mid))
+        {
+            Ok((ByFamily::Dh(claimed, _), mid)) => {
                 // §17.1: a staged mid-state pins its static's guard entry,
                 // and the pin **never creates** one — for a static no
                 // key-holder has ever written, this is a no-op.
@@ -501,7 +508,14 @@ impl<I: Identity> Endpoint<I> {
                 }
                 Ok(claimed)
             }
-            Err(_) => {
+            // KEM arm, built by slice S4 (KEM stage-0)
+            // (rulings 290-292). A KEM suite's claim is a hiss `Claimed` that may be
+            // read only to refuse (ruling 291); storing or surfacing it is a
+            // later slice's design. Until then it takes the refusal arm
+            // below: the entry is destroyed and the verb answers
+            // `Malformed`. Never reached on a DH suite (`KemOnly` is
+            // uninhabited there).
+            Ok((ByFamily::Kem(..), _)) | Err(_) => {
                 // Ruling 72, the other half: the peer's bytes are at fault,
                 // 1 DH is spent and the verdict is definitive — so this arm
                 // alone destroys the entry and frees its stage-0 slot.
@@ -1146,8 +1160,17 @@ impl<I: Identity> Endpoint<I> {
         key: &[u8],
         floor: Option<Timestamp>,
     ) -> Proof<I> {
-        let Ok((payload, read)) = <I::Suite as Handshake>::complete(mid, psk) else {
+        let Ok((payload, read)) = <I::Suite as HandshakeSteps<I::Provider>>::complete(mid, psk)
+        else {
             return Proof::TailFailed;
+        };
+        let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
+            ByFamily::Dh(payload, _) => payload,
+            // KEM arm, built by slice S5 (to confirmation)
+            // (rulings 290-292). A KEM payload is still the claimed initiator's word
+            // (ruling 291): it is refused here as a failed proof. Never
+            // reached on a DH suite.
+            ByFamily::Kem(..) => return Proof::TailFailed,
         };
         let timestamp = Timestamp::decode(&payload);
         if !self.guard.admits(key, timestamp) {
@@ -1324,11 +1347,25 @@ impl<I: Identity> Endpoint<I> {
         let sub_seed = self.mint_conn_seed();
         let our_index = self.indices.mint(&mut self.rng);
 
-        let Ok((msg2, transport)) = <I::Suite as Handshake>::write_msg2(read) else {
+        let Ok((msg2, transport)) = <I::Suite as HandshakeSteps<I::Provider>>::write_msg2(read)
+        else {
             // W8's write failure: ours (PROVISIONAL Q7(w)). No fall-back.
             self.discard_chain(now, chain);
             self.dispose_superseded(now, superseded);
             return Err(AcceptError::Stale);
+        };
+        let transport = match <I::Suite as Handshake>::end_by_family(transport) {
+            ByFamily::Dh(transport, _) => transport,
+            // KEM arm, built by slice S5 (to confirmation)
+            // (rulings 290-292). A KEM responder ends unconfirmed (ruling 292: no
+            // Connection before the initiator's first authenticated
+            // packet). Refused as W8's write failure is; no connection is
+            // built. Never reached on a DH suite.
+            ByFamily::Kem(..) => {
+                self.discard_chain(now, chain);
+                self.dispose_superseded(now, superseded);
+                return Err(AcceptError::Stale);
+            }
         };
         let (seal, open) = <I::Suite as Handshake>::into_datagram(transport, self.epoch_size());
 

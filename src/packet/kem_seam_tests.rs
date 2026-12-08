@@ -23,13 +23,14 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 
 use crate::constants;
+use crate::identity::Identity;
 use crate::identity::kem::{
-    KemIdentity, KemPrivateKeyOf, SoftwareKem, SoftwareKemIdentity, SoftwareKemProvider,
+    KemPrivateKeyOf, SoftwareKem, SoftwareKemIdentity, SoftwareKemProvider,
 };
-use crate::packet::Mac1Key;
 use crate::packet::fragment::{chunk_offset, frame_init_frags, frame_resp_frags};
 use crate::packet::kem_gate::{KemInbound, classify_kem};
 use crate::packet::kem_handshake::{ClaimedPayload, ClaimedStatic, KemHandshake, KemPublicKeyFor};
+use crate::packet::{Handshake, HandshakeSteps, Mac1Key};
 use crate::testutil::kem::{CountingKemIdentity, CountingKemProvider, KemCounter, KemFault};
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -135,7 +136,7 @@ fn tri(c: &KemCounter) -> (u32, u32, u32) {
 }
 
 /// An identity's `open()`, which is infallible for every identity here.
-fn open_id<I: KemIdentity>(id: &I) -> (I::Provider, KemPrivateKeyOf<I>) {
+fn open_id<I: Identity>(id: &I) -> (I::Provider, KemPrivateKeyOf<I>) {
     match id.open() {
         Ok(pair) => pair,
         Err(e) => panic!("KemIdentity::open failed: {e}"),
@@ -159,8 +160,8 @@ fn begin<S, I>(
     psk: &S::Psk,
 ) -> (Vec<u8>, S::InitiatorSent<I::Provider>)
 where
-    S: KemHandshake,
-    I: KemIdentity<Suite = S>,
+    S: KemHandshake + crate::packet::HandshakeSteps<I::Provider>,
+    I: Identity<Suite = S>,
 {
     let (provider, key) = open_id(ini);
     let state = S::initiator(provider, constants::PROLOGUE, to.clone());
@@ -171,8 +172,8 @@ where
 /// responder, read message 1's intro.
 fn intro<S, I>(res: &I, msg1: &[u8]) -> (ClaimedStatic<S>, S::Msg1Intro<I::Provider>)
 where
-    S: KemHandshake,
-    I: KemIdentity<Suite = S>,
+    S: KemHandshake + crate::packet::HandshakeSteps<I::Provider>,
+    I: Identity<Suite = S>,
 {
     let (provider, key) = open_id(res);
     let state = S::responder(provider, constants::PROLOGUE, key).expect("responder");
@@ -180,7 +181,10 @@ where
 }
 
 /// Responder side, from the staged read to the split halves.
-fn finish<S: KemHandshake, P: hiss::provider::KemProvider<S::Kem>>(
+fn finish<
+    S: KemHandshake + crate::packet::HandshakeSteps<P>,
+    P: hiss::provider::KemProvider<S::Kem>,
+>(
     mid: S::Msg1Intro<P>,
     psk: &S::Psk,
 ) -> (ClaimedPayload, Vec<u8>, S::Seal, S::Open) {
@@ -499,8 +503,8 @@ where
     let after = tri(&rc);
     eprintln!(
         "pattern mismatch {} -> {}: {e:?}",
-        <A as crate::packet::kem_suite::KemChannel>::PROTOCOL_NAME,
-        <B as crate::packet::kem_suite::KemChannel>::PROTOCOL_NAME
+        <A as crate::packet::Channel>::PROTOCOL_NAME,
+        <B as crate::packet::Channel>::PROTOCOL_NAME
     );
     assert!(
         !matches!(e, HandshakeError::Crypto(_)),
@@ -1396,17 +1400,31 @@ fn seam_split_ratchets_on_the_epoch_it_is_given() {
 /// so this fence is what catches it.
 #[test]
 fn no_send_or_sync_bound_on_the_kem_seam() {
+    const HANDSHAKE_SRC: &str = include_str!("handshake.rs");
+    const IDENTITY_SRC: &str = include_str!("../identity.rs");
     for (path, src, start, anchor) in [
         (
-            "src/packet/kem_handshake.rs",
-            KEM_HANDSHAKE_SRC,
-            "pub(crate) trait KemHandshake",
+            "src/packet/handshake.rs",
+            HANDSHAKE_SRC,
+            "pub trait SessionKeys",
+            "fn open",
+        ),
+        (
+            "src/packet/handshake.rs",
+            HANDSHAKE_SRC,
+            "pub trait Handshake",
+            "fn into_unverified_halves",
+        ),
+        (
+            "src/packet/handshake.rs",
+            HANDSHAKE_SRC,
+            "pub trait HandshakeSteps",
             "fn read_msg1_intro",
         ),
         (
-            "src/identity/kem.rs",
-            IDENTITY_KEM_SRC,
-            "pub(crate) trait KemIdentity",
+            "src/identity.rs",
+            IDENTITY_SRC,
+            "pub trait Identity",
             "fn open",
         ),
     ] {

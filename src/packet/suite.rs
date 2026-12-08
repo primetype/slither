@@ -38,6 +38,35 @@ use hiss::noise::{Blake2b, ChaChaPoly, P256};
 
 use crate::constants;
 
+/// The handshake family a suite belongs to: hiss's [`Dh`](hiss::curve::Dh)
+/// marker for the classical IK / IKpsk1 suites, [`Kem`](hiss::curve::Kem)
+/// for the ML-KEM pqIK / pqIKpsk1 suites. Sealed: only those two markers
+/// implement it.
+///
+/// Not public API: may change until the KEM publication slice.
+#[doc(hidden)]
+pub trait FamilyKind: family_kind_sealed::Sealed {
+    /// `true` on [`Kem`](hiss::curve::Kem), `false` on
+    /// [`Dh`](hiss::curve::Dh).
+    const IS_KEM: bool;
+}
+
+impl FamilyKind for hiss::curve::Dh {
+    const IS_KEM: bool = false;
+}
+
+impl FamilyKind for hiss::curve::Kem {
+    const IS_KEM: bool = true;
+}
+
+mod family_kind_sealed {
+    /// Seals [`FamilyKind`](super::FamilyKind) to hiss's two family markers.
+    /// Seals [`FamilyKind`](super::FamilyKind) to hiss's two family markers.
+    pub trait Sealed {}
+    impl Sealed for hiss::curve::Dh {}
+    impl Sealed for hiss::curve::Kem {}
+}
+
 /// A crypto suite: one `<Curve, Cipher, Hash>` triple, plus the four wire
 /// sizes §2.3 derives from it. Declared by [`crate::channel!`]. §2.2.
 ///
@@ -59,6 +88,17 @@ use crate::constants;
 /// designed where it is used; freezing a guess for it in a public trait
 /// here would be the expensive kind of wrong.
 pub trait Channel {
+    /// The suite's handshake family: `hiss::curve::Dh` on a classical suite,
+    /// `hiss::curve::Kem` on an ML-KEM suite. [`Curve`](Self::Curve) is
+    /// checked against it by hiss's sealed `CurveFamily`, so a KEM curve
+    /// declared with the classical family does not compile. The endpoint's
+    /// packet gate, its dial refusal and the anti-amplification credit read
+    /// it.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type Family: FamilyKind;
+
     /// The DH curve.
     ///
     /// `PublicKey: AsRef<[u8]>` is §2.4's canonical-encoding requirement,
@@ -69,7 +109,7 @@ pub trait Channel {
     /// **not** required (Appendix A.3): the tie-break compares
     /// equal-length octet strings, which needs no ordering on the key
     /// type.
-    type Curve: hiss::curve::DhCurve<PublicKey: AsRef<[u8]>>;
+    type Curve: hiss::curve::Curve<PublicKey: AsRef<[u8]>> + hiss::curve::CurveFamily<Self::Family>;
 
     /// The AEAD.
     type Cipher: hiss::noise::Cipher;
@@ -114,6 +154,30 @@ pub trait Channel {
     /// §3.1's gate accepts a `PKT_HANDSHAKE_RESP` of **exactly** this
     /// length and nothing else (ruling 65).
     const RESP_PACKET_LEN: usize;
+
+    /// the length §3.1's gate admits for a
+    /// `PKT_HANDSHAKE_INIT` on this suite, or `None` when the suite has no
+    /// classical (single-datagram) initiation packet at all.
+    ///
+    /// Defaults to `Some(INIT_PACKET_LEN)`, so every classical suite gets
+    /// today's value without a line of its own. The KEM stamp sets `None`
+    /// and leaves [`INIT_PACKET_LEN`](Self::INIT_PACKET_LEN) a compile-time
+    /// tripwire: what that constant means on a KEM suite is OPEN (ruling
+    /// 307), and this item decides nothing about it. It exists so that the
+    /// endpoint core, which is generic over every identity, can drop a
+    /// classical packet on a KEM suite without reading the tripwire. The
+    /// name and the item itself are placeholders.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    const INIT_DATAGRAM_LEN: Option<usize> = Some(Self::INIT_PACKET_LEN);
+
+    /// [`INIT_DATAGRAM_LEN`](Self::INIT_DATAGRAM_LEN)'s
+    /// twin for a `PKT_HANDSHAKE_RESP`. Defaults to `Some(RESP_PACKET_LEN)`.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    const RESP_DATAGRAM_LEN: Option<usize> = Some(Self::RESP_PACKET_LEN);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -430,6 +494,7 @@ macro_rules! __channel_impl {
         $vis struct $name;
 
         impl $crate::packet::Channel for $name {
+            type Family = ::hiss::curve::Dh;
             type Curve = $curve;
             type Cipher = $cipher;
             type Hash = $hash;
@@ -488,17 +553,75 @@ macro_rules! __channel_impl {
         // Purely additive: no item of the `Channel` impl above moves, so
         // slice 1's frozen wire tests are untouched.
         impl $crate::packet::Handshake for $name {
-            type Initiator<P: ::hiss::provider::DhProvider<$curve>> = $init<P>;
-            type InitiatorSent<P: ::hiss::provider::DhProvider<$curve>> = $init_sent<P>;
-            type Responder<P: ::hiss::provider::DhProvider<$curve>> = $resp<P>;
-            type Msg1Intro<P: ::hiss::provider::DhProvider<$curve>> = $intro<P>;
-            type ResponderRead<P: ::hiss::provider::DhProvider<$curve>> = $resp_read<P>;
+            type Initiator<P: ::hiss::provider::CryptoKeyProvider<$curve>> = $init<P>;
+            type InitiatorSent<P: ::hiss::provider::CryptoKeyProvider<$curve>> = $init_sent<P>;
+            type Responder<P: ::hiss::provider::CryptoKeyProvider<$curve>> = $resp<P>;
+            type Msg1Intro<P: ::hiss::provider::CryptoKeyProvider<$curve>> = $intro<P>;
+            type ResponderRead<P: ::hiss::provider::CryptoKeyProvider<$curve>> = $resp_read<P>;
 
             type Psk = $psk_ty;
 
             type Transport = ::hiss::noise::Transport<$mach>;
 
-            fn initiator<P: ::hiss::provider::DhProvider<$curve>>(
+            // the DH family's outputs are today's types; the
+            // KEM-only witness and the pending end are uninhabited.
+            type Pending = $crate::packet::Never;
+            type DhOnly = ();
+            type KemOnly = $crate::packet::Never;
+            type ClaimedStatic = <$curve as ::hiss::curve::Curve>::PublicKey;
+            type ClaimedPayload = [u8; $crate::constants::MSG1_PAYLOAD_LEN];
+            type ResponderEnd = ::hiss::noise::Transport<$mach>;
+
+            fn static_view(
+                claimed: &<$curve as ::hiss::curve::Curve>::PublicKey,
+            ) -> &<$curve as ::hiss::curve::Curve>::PublicKey {
+                claimed
+            }
+
+            fn static_by_family(
+                claimed: <$curve as ::hiss::curve::Curve>::PublicKey,
+            ) -> $crate::packet::ClaimedStaticByFamily<Self> {
+                $crate::packet::ByFamily::Dh(claimed, ())
+            }
+
+            fn payload_by_family(
+                payload: [u8; $crate::constants::MSG1_PAYLOAD_LEN],
+            ) -> $crate::packet::ClaimedPayloadByFamily<Self> {
+                $crate::packet::ByFamily::Dh(payload, ())
+            }
+
+            fn end_by_family(
+                end: ::hiss::noise::Transport<$mach>,
+            ) -> $crate::packet::ResponderEndByFamily<Self> {
+                $crate::packet::ByFamily::Dh(end, ())
+            }
+
+            fn into_datagram(
+                transport: ::hiss::noise::Transport<$mach>,
+                epoch_size: ::core::num::NonZeroU64,
+            ) -> (
+                ::hiss::noise::DatagramSend<$mach>,
+                ::hiss::noise::DatagramRecv<$mach>,
+            ) {
+                transport.into_datagram_with_epoch(epoch_size)
+            }
+
+            fn into_unverified_halves(
+                pending: $crate::packet::Never,
+                _epoch_size: ::core::num::NonZeroU64,
+            ) -> (
+                ::hiss::noise::DatagramSend<$mach>,
+                ::hiss::noise::DatagramRecv<$mach>,
+            ) {
+                match pending {}
+            }
+        }
+
+        // the provider-dependent half, one impl per provider
+        // family. The `DhProvider` bound is in scope here, so hiss's
+        // inherent methods are callable (what ii-2 lacked).
+        impl<P: ::hiss::provider::DhProvider<$curve>> $crate::packet::HandshakeSteps<P> for $name {
+            fn initiator(
                 provider: P,
                 prologue: &[u8],
                 remote_static: <$curve as ::hiss::curve::Curve>::PublicKey,
@@ -506,7 +629,7 @@ macro_rules! __channel_impl {
                 $mach::initiator(provider, prologue, remote_static)
             }
 
-            fn write_msg1<P: ::hiss::provider::DhProvider<$curve>>(
+            fn write_msg1(
                 state: $init<P>,
                 static_key: <P as ::hiss::provider::CryptoKeyProvider<$curve>>::PrivateKey,
                 psk: &Self::Psk,
@@ -520,7 +643,7 @@ macro_rules! __channel_impl {
                 ::core::result::Result::Ok((bytes.to_vec(), next))
             }
 
-            fn read_msg2<P: ::hiss::provider::DhProvider<$curve>>(
+            fn read_msg2(
                 state: $init_sent<P>,
                 msg2: &[u8],
             ) -> ::core::result::Result<
@@ -543,7 +666,7 @@ macro_rules! __channel_impl {
                 state.read_message_2(exact)
             }
 
-            fn responder<P: ::hiss::provider::DhProvider<$curve>>(
+            fn responder(
                 provider: P,
                 prologue: &[u8],
                 static_key: <P as ::hiss::provider::CryptoKeyProvider<$curve>>::PrivateKey,
@@ -551,7 +674,7 @@ macro_rules! __channel_impl {
                 $mach::responder(provider, prologue, static_key)
             }
 
-            fn read_msg1_intro<P: ::hiss::provider::DhProvider<$curve>>(
+            fn read_msg1_intro(
                 state: $resp<P>,
                 msg1: &[u8],
             ) -> ::core::result::Result<
@@ -572,7 +695,7 @@ macro_rules! __channel_impl {
                 state.read_message_1_intro(exact)
             }
 
-            fn complete<P: ::hiss::provider::DhProvider<$curve>>(
+            fn complete(
                 mid: $intro<P>,
                 psk: &Self::Psk,
             ) -> ::core::result::Result<
@@ -585,7 +708,7 @@ macro_rules! __channel_impl {
                 $crate::__channel_complete!($kind, mid, psk)
             }
 
-            fn write_msg2<P: ::hiss::provider::DhProvider<$curve>>(
+            fn write_msg2(
                 state: $resp_read<P>,
             ) -> ::core::result::Result<
                 (::std::vec::Vec<u8>, ::hiss::noise::Transport<$mach>),
@@ -593,16 +716,6 @@ macro_rules! __channel_impl {
             > {
                 let (bytes, transport) = state.write_message_2()?;
                 ::core::result::Result::Ok((bytes.to_vec(), transport))
-            }
-
-            fn into_datagram(
-                transport: ::hiss::noise::Transport<$mach>,
-                epoch_size: ::core::num::NonZeroU64,
-            ) -> (
-                ::hiss::noise::DatagramSend<$mach>,
-                ::hiss::noise::DatagramRecv<$mach>,
-            ) {
-                transport.into_datagram_with_epoch(epoch_size)
             }
         }
 

@@ -18,6 +18,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 
 use crate::constants::{self, kem};
+use crate::packet::Channel;
 use crate::packet::fragment::{self, frame_init_frags, frame_resp_frags};
 use crate::packet::kem_gate::{KemInbound, classify_kem};
 use crate::packet::kem_suite::{KemChannel, init_frag_len, resp_frag_len};
@@ -626,27 +627,21 @@ fn kem_sizes_per_parameter_set() {
     each_suite!(check);
 
     // The rulings' own literals, unrouted through the table.
-    assert_eq!(<ik_768_chacha_blake2b::Suite as KemChannel>::MSG1_LEN, 3500);
-    assert_eq!(<ik_768_chacha_blake2b::Suite as KemChannel>::MSG2_LEN, 2208);
-    assert_eq!(
-        <psk_1024_aesgcm_sha512::Suite as KemChannel>::MSG1_LEN,
-        4748
-    );
-    assert_eq!(
-        <psk_1024_aesgcm_sha512::Suite as KemChannel>::MSG2_LEN,
-        3168
-    );
+    assert_eq!(<ik_768_chacha_blake2b::Suite as Channel>::MSG1_LEN, 3500);
+    assert_eq!(<ik_768_chacha_blake2b::Suite as Channel>::MSG2_LEN, 2208);
+    assert_eq!(<psk_1024_aesgcm_sha512::Suite as Channel>::MSG1_LEN, 4748);
+    assert_eq!(<psk_1024_aesgcm_sha512::Suite as Channel>::MSG2_LEN, 3168);
 
     // Against hiss's stamped machines, at run time.
     macro_rules! machine {
         ($m:ident :: $mach:ident) => {
             assert_eq!(
-                <$m::Suite as KemChannel>::MSG1_LEN,
+                <$m::Suite as Channel>::MSG1_LEN,
                 $m::$mach::MSG1_SIZE,
                 stringify!($m)
             );
             assert_eq!(
-                <$m::Suite as KemChannel>::MSG2_LEN,
+                <$m::Suite as Channel>::MSG2_LEN,
                 $m::$mach::MSG2_SIZE,
                 stringify!($m)
             );
@@ -676,56 +671,56 @@ fn kem_protocol_names() {
     // Four names, verbatim: ruling 288 item 10 writes the two AES-GCM /
     // SHA-512 ML-KEM-1024 ones; the other two follow item 5's name form.
     assert_eq!(
-        <ik_1024_aesgcm_sha512::Suite as KemChannel>::PROTOCOL_NAME,
+        <ik_1024_aesgcm_sha512::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIK_MLKEM1024_AESGCM_SHA512"
     );
     assert_eq!(
-        <psk_1024_aesgcm_sha512::Suite as KemChannel>::PROTOCOL_NAME,
+        <psk_1024_aesgcm_sha512::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIKpsk1_MLKEM1024_AESGCM_SHA512"
     );
     assert_eq!(
-        <ik_768_chacha_blake2b::Suite as KemChannel>::PROTOCOL_NAME,
+        <ik_768_chacha_blake2b::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIK_MLKEM768_ChaChaPoly_BLAKE2b"
     );
     assert_eq!(
-        <psk_768_aesgcm_sha512::Suite as KemChannel>::PROTOCOL_NAME,
+        <psk_768_aesgcm_sha512::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIKpsk1_MLKEM768_AESGCM_SHA512"
     );
 
     // The rest of the test suites.
     assert_eq!(
-        <psk_768_chacha_blake2b::Suite as KemChannel>::PROTOCOL_NAME,
+        <psk_768_chacha_blake2b::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIKpsk1_MLKEM768_ChaChaPoly_BLAKE2b"
     );
     assert_eq!(
-        <ik_768_aesgcm_sha512::Suite as KemChannel>::PROTOCOL_NAME,
+        <ik_768_aesgcm_sha512::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIK_MLKEM768_AESGCM_SHA512"
     );
     assert_eq!(
-        <ik_1024_chacha_blake2b::Suite as KemChannel>::PROTOCOL_NAME,
+        <ik_1024_chacha_blake2b::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIK_MLKEM1024_ChaChaPoly_BLAKE2b"
     );
     assert_eq!(
-        <psk_1024_chacha_blake2b::Suite as KemChannel>::PROTOCOL_NAME,
+        <psk_1024_chacha_blake2b::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIKpsk1_MLKEM1024_ChaChaPoly_BLAKE2b"
     );
     assert_eq!(
-        <ik_1024_chacha_sha384::Suite as KemChannel>::PROTOCOL_NAME,
+        <ik_1024_chacha_sha384::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIK_MLKEM1024_ChaChaPoly_SHA384"
     );
     assert_eq!(
-        <psk_1024_chacha_sha384::Suite as KemChannel>::PROTOCOL_NAME,
+        <psk_1024_chacha_sha384::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIKpsk1_MLKEM1024_ChaChaPoly_SHA384"
     );
 
     // pqIK != pqIKpsk1 over the same triple.
     assert_ne!(
-        <ik_768_chacha_blake2b::Suite as KemChannel>::PROTOCOL_NAME,
-        <psk_768_chacha_blake2b::Suite as KemChannel>::PROTOCOL_NAME
+        <ik_768_chacha_blake2b::Suite as Channel>::PROTOCOL_NAME,
+        <psk_768_chacha_blake2b::Suite as Channel>::PROTOCOL_NAME
     );
     assert_ne!(
-        <ik_1024_aesgcm_sha512::Suite as KemChannel>::PROTOCOL_NAME,
-        <psk_1024_aesgcm_sha512::Suite as KemChannel>::PROTOCOL_NAME
+        <ik_1024_aesgcm_sha512::Suite as Channel>::PROTOCOL_NAME,
+        <psk_1024_aesgcm_sha512::Suite as Channel>::PROTOCOL_NAME
     );
 }
 

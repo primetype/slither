@@ -60,7 +60,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::time::Instant;
 
-use hiss::provider::{CryptoKeyProvider, DhProvider, EphemeralOnly};
+use hiss::provider::{CryptoKeyProvider, EphemeralOnly};
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng;
 
@@ -122,8 +122,9 @@ fn responder_session<C>(
     mut pb: EphemeralOnly<ChaCha20Rng>,
 ) -> (EstablishedSession<C>, usize, usize)
 where
-    C: Handshake<Psk = ()>,
-    EphemeralOnly<ChaCha20Rng>: DhProvider<C::Curve>,
+    C: Handshake<Psk = (), ResponderEnd = <C as Handshake>::Transport>,
+    C: crate::packet::HandshakeSteps<EphemeralOnly<ChaCha20Rng>>,
+    EphemeralOnly<ChaCha20Rng>: CryptoKeyProvider<C::Curve>,
 {
     let epoch = NonZeroU64::new(REKEY_EPOCH_MSGS).expect("REKEY_EPOCH_MSGS is nonzero");
     let ask = pa.generate_static_key().expect("initiator static");
@@ -221,8 +222,9 @@ const P521_EXPECT: Expect = Expect {
 
 fn build<C>(now: Instant, path: Path, expect: &Expect) -> Connection<C>
 where
-    C: Handshake<Psk = ()>,
-    EphemeralOnly<ChaCha20Rng>: DhProvider<C::Curve>,
+    C: Handshake<Psk = (), ResponderEnd = <C as Handshake>::Transport>,
+    C: crate::packet::HandshakeSteps<EphemeralOnly<ChaCha20Rng>>,
+    EphemeralOnly<ChaCha20Rng>: CryptoKeyProvider<C::Curve>,
 {
     let (session, msg1, msg2) = responder_session::<C>(provider(0x41), provider(0x42));
     // Fixture self-check: the per-suite table in this file's header is
@@ -289,8 +291,9 @@ fn drain_bytes<C: Handshake>(conn: &mut Connection<C>) -> (u64, usize) {
 /// measured on its base commit that it does not, for any of the suites (the reference control below reads exactly `(107, 196)`).
 fn state_pin<C>(path: Path, expect: &Expect, want: (u64, u64))
 where
-    C: Handshake<Psk = ()>,
-    EphemeralOnly<ChaCha20Rng>: DhProvider<C::Curve>,
+    C: Handshake<Psk = (), ResponderEnd = <C as Handshake>::Transport>,
+    C: crate::packet::HandshakeSteps<EphemeralOnly<ChaCha20Rng>>,
+    EphemeralOnly<ChaCha20Rng>: CryptoKeyProvider<C::Curve>,
 {
     let now = Instant::now();
     let conn = build::<C>(now, path, expect);
@@ -395,8 +398,9 @@ const UNSPENT_SLACK: u64 = 64;
 /// `resp` and `cap` arrive as literals at each call site.
 fn behavioural<C>(path: Path, expect: &Expect, resp: u64, cap: u64)
 where
-    C: Handshake<Psk = ()>,
-    EphemeralOnly<ChaCha20Rng>: DhProvider<C::Curve>,
+    C: Handshake<Psk = (), ResponderEnd = <C as Handshake>::Transport>,
+    C: crate::packet::HandshakeSteps<EphemeralOnly<ChaCha20Rng>>,
+    EphemeralOnly<ChaCha20Rng>: CryptoKeyProvider<C::Curve>,
 {
     let now = Instant::now();
     let mut conn = build::<C>(now, path, expect);

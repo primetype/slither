@@ -868,7 +868,18 @@ pub fn wrong_psk() -> Psk {
 /// one generic body serves both patterns through `connect_with` /
 /// `authenticate_with` (on an `IK` suite `connect` and `authenticate` are
 /// exactly these calls with `()`).
-pub trait Keyed: Handshake<Curve: SoftwareCurve> + 'static {
+pub trait Keyed:
+    Handshake<
+        Curve: SoftwareCurve,
+        ClaimedStatic = <<Self as slither::packet::Channel>::Curve as hiss::curve::Curve>::PublicKey,
+        ClaimedPayload = [u8; MSG1_PAYLOAD],
+        ResponderEnd = <Self as Handshake>::Transport,
+    >
+    + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>
+    + slither::packet::HandshakeSteps<
+        slither::testutil::CountingProvider<slither::identity::SoftwareProvider>,
+    > + 'static
+{
     fn psk() -> Self::Psk;
 }
 

@@ -77,7 +77,15 @@ crate::channel_psk! {
 
 /// A suite this file can drive: the software curve every fixture uses, plus
 /// the PSK both ends of a walk test hold.
-trait WalkSuite: Handshake<Curve: SoftwareCurve> + Sized {
+trait WalkSuite:
+    Handshake<Curve: SoftwareCurve>
+    + crate::packet::HandshakeSteps<crate::identity::SoftwareProvider>
+    + crate::packet::HandshakeSteps<
+        crate::testutil::CountingProvider<crate::identity::SoftwareProvider>,
+    > + crate::packet::HandshakeSteps<
+        WalkProvider<crate::testutil::CountingProvider<crate::identity::SoftwareProvider>>,
+    > + Sized
+{
     fn walk_psk() -> <Self as Handshake>::Psk;
 }
 

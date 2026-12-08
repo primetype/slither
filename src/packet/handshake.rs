@@ -19,8 +19,8 @@
 //!
 //! # The staged pair is the point
 //!
-//! [`read_msg1_intro`](Handshake::read_msg1_intro) /
-//! [`complete`](Handshake::complete) are hiss's suspending read
+//! [`read_msg1_intro`](HandshakeSteps::read_msg1_intro) /
+//! [`complete`](HandshakeSteps::complete) are hiss's suspending read
 //! (`read_message_1_intro` → `IKResponderMsg1Intro::complete`). They are
 //! what makes §6.1's **1 DH to inspect, 2 to authenticate** ladder real
 //! rather than aspirational: the `es` is paid by the intro, the proving
@@ -29,12 +29,17 @@
 //!
 //! # The generic-associated-type shape
 //!
-//! Every state type is a GAT over the provider, so the core's bound is one
-//! clause (`I::Suite: Handshake`) rather than a provider parameter carried
-//! on every `impl` block and every function. [`Handshake::Transport`],
-//! [`SessionKeys::Seal`] and [`SessionKeys::Open`] need no GAT: hiss's
-//! `Transport<Proto>` is generic over the *pattern*, not the provider — the
-//! provider is consumed by the handshake and does not survive into the
+//! Every state type is a GAT over the provider, bounded by the provider
+//! trait both families share (`CryptoKeyProvider`), so the core's bound is
+//! one clause rather than a provider parameter carried on every `impl`
+//! block and every function. that clause is `I: Identity`,
+//! whose `Suite` is bounded [`HandshakeSteps<Self::Provider>`](HandshakeSteps);
+//! the ladder carries only the verbs, where the stamp's `DhProvider` or
+//! `KemProvider` bound is in scope. [`Transport`](Handshake::Transport),
+//! [`Seal`](SessionKeys::Seal) and [`Open`](SessionKeys::Open)
+//! need no GAT: hiss's `Transport<Proto>` is generic over the *pattern*,
+//! not the provider — the provider is consumed by the handshake and does
+//! not survive into the
 //! session. That is what lets an established session be provider-free.
 //!
 //! # The session half
@@ -48,7 +53,7 @@ use std::num::NonZeroU64;
 
 use hiss::curve::Curve;
 use hiss::noise::HandshakeError;
-use hiss::provider::{CryptoKeyProvider, DhProvider};
+use hiss::provider::CryptoKeyProvider;
 
 use crate::constants;
 use crate::packet::Channel;
@@ -198,19 +203,32 @@ pub trait SessionKeys {
 /// The one allocation per handshake message is on no hot path: a flood
 /// never reaches here — it dies at the length gate or mac1, at zero DH and
 /// zero allocations.
+///
+/// the items this doc describes
+/// moved. The session half (`Seal`, `Open`, `next_counter`, `session_id`,
+/// `seal`, `open`) is on [`SessionKeys`]; the provider-consuming
+/// verbs — the ones returning `Vec<u8>` — are on [`HandshakeSteps`]. What
+/// stays here is provider-free and session-free:
+/// the rung types (GATs over the provider, P-ii), [`Psk`](Self::Psk),
+/// [`Transport`](Self::Transport), the family-sorted outputs and their
+/// classifiers (P-ii), and the two splits.
 pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// The initiator before msg1 is written. `IKInitiatorMsg1<P>`.
-    type Initiator<P: DhProvider<Self::Curve>>;
+    ///
+    /// the five rungs are GATs bounded by the provider trait
+    /// both families share; only the transitions, on
+    /// [`HandshakeSteps<P>`](HandshakeSteps), need `DhProvider` or `KemProvider`.
+    type Initiator<P: CryptoKeyProvider<Self::Curve>>;
     /// The initiator after msg1, awaiting msg2. `IKInitiatorMsg2<P>`.
-    type InitiatorSent<P: DhProvider<Self::Curve>>;
+    type InitiatorSent<P: CryptoKeyProvider<Self::Curve>>;
     /// The responder before msg1 is read. `IKResponderMsg1<P>`.
-    type Responder<P: DhProvider<Self::Curve>>;
+    type Responder<P: CryptoKeyProvider<Self::Curve>>;
     /// The **suspended** responder: `es` paid, `ss` unpaid, the claimed
     /// static revealed. `IKResponderMsg1Intro<P>`. §6.1's stage 1.
-    type Msg1Intro<P: DhProvider<Self::Curve>>;
+    type Msg1Intro<P: CryptoKeyProvider<Self::Curve>>;
     /// The responder after msg1 is fully read, before msg2 is written.
     /// `IKResponderMsg2<P>`. §6.1's stage 2.
-    type ResponderRead<P: DhProvider<Self::Curve>>;
+    type ResponderRead<P: CryptoKeyProvider<Self::Curve>>;
 
     /// The pre-shared key this suite's **pattern** requires:
     /// `()` for `IK`, [`hiss::psk::Psk`] for `IKpsk1`.
@@ -234,10 +252,190 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     type Psk;
 
     /// The completed handshake, before the datagram split. Provider-free.
+    ///
+    /// a transport whose peer is **proven** — the initiator's
+    /// on both families, and the responder's on a DH suite only. The KEM
+    /// responder never holds one (ruling 292 item 3): it ends in
+    /// [`Pending`](Self::Pending).
     type Transport;
 
+    /// the KEM responder's **unconfirmed**
+    /// end, hiss's `PendingTransport` (ruling 291). [`Never`] on a DH
+    /// suite, so no DH value can ever be one.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type Pending;
+
+    /// the family witnesses. A DH suite sets
+    /// `DhOnly = ()` and `KemOnly = Never`; a KEM suite the
+    /// reverse. They are what makes the other family's arm of
+    /// [`ByFamily`] uninhabited on a given suite, so a stamp cannot
+    /// hand generic code the wrong family's value (the compiler refuses it,
+    /// E0271 in the brief's toys).
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type DhOnly: Copy;
+    /// See [`DhOnly`](Self::DhOnly).
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type KemOnly: Copy;
+
+    /// the initiator's static as message 1 names it. On a DH
+    /// suite today's type, the public key itself (`complete` proves it). On
+    /// a KEM suite hiss's `Claimed<PublicKey>` (ruling 291).
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type ClaimedStatic: Clone;
+    /// message 1's payload as `complete` returns it. On a DH
+    /// suite today's `[u8; 12]`; on a KEM suite hiss's `Claimed<[u8; 12]>`.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type ClaimedPayload;
+    /// what `write_msg2` leaves the responder with. On a DH
+    /// suite today's [`Transport`](Self::Transport); on a KEM suite the
+    /// unconfirmed [`Pending`](Self::Pending).
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    type ResponderEnd;
+
+    /// a read-only view of the claimed static, for refusal
+    /// decisions only (ruling 291: a KEM claim may be read, never stored as
+    /// the peer's identity).
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    fn static_view(claimed: &Self::ClaimedStatic) -> &PublicKeyFor<Self>;
+    /// classify the claimed static by family.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    fn static_by_family(claimed: Self::ClaimedStatic) -> ClaimedStaticByFamily<Self>;
+    /// classify message 1's payload by family.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    fn payload_by_family(payload: Self::ClaimedPayload) -> ClaimedPayloadByFamily<Self>;
+    /// classify the responder's end by family.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    fn end_by_family(end: Self::ResponderEnd) -> ResponderEndByFamily<Self>;
+
+    /// Split a completed handshake into §16.4's seal/open pair, ratcheting
+    /// on a counter-derived epoch schedule (§7.7).
+    fn into_datagram(
+        transport: Self::Transport,
+        epoch_size: NonZeroU64,
+    ) -> (Self::Seal, Self::Open);
+
+    /// the KEM responder's split, slice 2's
+    /// unverified-halves split moved here unchanged — hiss's
+    /// `PendingTransport::into_unverified` then `into_datagram_with_epoch`,
+    /// in one expression (ruling 291), so the unverified transport never
+    /// exists outside it. Its initiator is unproven until confirmation
+    /// (ruling 290), which is the endpoint core's to take. On a DH suite
+    /// [`Pending`](Self::Pending) is uninhabited and the body is
+    /// `match pending {}`.
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    fn into_unverified_halves(
+        pending: Self::Pending,
+        epoch_size: NonZeroU64,
+    ) -> (Self::Seal, Self::Open);
+}
+
+/// the uninhabited type. A suite's
+/// witness for the family it is not.
+///
+/// Not public API: may change until the KEM publication slice.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Never {}
+
+/// a ladder output, sorted by family. On
+/// any one suite exactly one arm is inhabited, because the other arm's
+/// witness is [`Never`] ([`Handshake::DhOnly`] /
+/// [`Handshake::KemOnly`]). Generic code cannot see which (the
+/// projection is opaque), so it must write both arms: a KEM placeholder is
+/// mandatory and visible.
+///
+/// Not public API: may change until the KEM publication slice.
+#[doc(hidden)]
+pub enum ByFamily<S: Handshake + ?Sized, D, K> {
+    /// A DH suite's value.
+    Dh(D, S::DhOnly),
+    /// A KEM suite's value.
+    Kem(K, S::KemOnly),
+}
+
+impl<S: Handshake + ?Sized, D: Clone, K: Clone> Clone for ByFamily<S, D, K> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Dh(d, w) => Self::Dh(d.clone(), *w),
+            Self::Kem(k, w) => Self::Kem(k.clone(), *w),
+        }
+    }
+}
+
+impl<S: Handshake + ?Sized, T> ByFamily<S, T, ::hiss::noise::Claimed<T>> {
+    /// the value for a refusal-only read: a DH value as is, a
+    /// KEM claim through hiss's `Claimed::unverified` (ruling 291).
+    ///
+    /// Not public API: may change until the KEM publication slice.
+    #[doc(hidden)]
+    pub fn unverified(&self) -> &T {
+        match self {
+            Self::Dh(t, _) => t,
+            Self::Kem(c, _) => c.unverified(),
+        }
+    }
+}
+
+/// the claimed static, by family.
+///
+/// Not public API: may change until the KEM publication slice.
+#[doc(hidden)]
+pub type ClaimedStaticByFamily<S> =
+    ByFamily<S, PublicKeyFor<S>, ::hiss::noise::Claimed<PublicKeyFor<S>>>;
+/// message 1's payload, by family.
+///
+/// Not public API: may change until the KEM publication slice.
+#[doc(hidden)]
+pub type ClaimedPayloadByFamily<S> = ByFamily<
+    S,
+    [u8; constants::MSG1_PAYLOAD_LEN],
+    ::hiss::noise::Claimed<[u8; constants::MSG1_PAYLOAD_LEN]>,
+>;
+/// the responder's end, by family.
+///
+/// Not public API: may change until the KEM publication slice.
+#[doc(hidden)]
+pub type ResponderEndByFamily<S> =
+    ByFamily<S, <S as Handshake>::Transport, <S as Handshake>::Pending>;
+
+/// The provider-dependent half of §6.1's IK
+/// ladder: every verb that consumes a provider. The provider is a **trait
+/// parameter**, so each stamped impl has its own `DhProvider` or
+/// `KemProvider` bound in scope where it calls hiss's inherent methods.
+/// [`Handshake`] keeps the provider-free items, the rung types among them
+/// (P-ii: GATs there, so that code generic over the suite with two
+/// provider bounds still infers the provider, probe L's K3).
+///
+/// The `Vec<u8>` returns carry the **Noise message only**, as
+/// [`Handshake`]'s own documentation explains.
+pub trait HandshakeSteps<P>: Handshake
+where
+    P: CryptoKeyProvider<Self::Curve>,
+{
     /// Begin an outbound initiation against a known peer static (§5.5).
-    fn initiator<P: DhProvider<Self::Curve>>(
+    fn initiator(
         provider: P,
         prologue: &[u8],
         remote_static: PublicKeyFor<Self>,
@@ -253,7 +451,7 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// The argument sits **before** the payload because that is hiss's own
     /// order — the generated `write_message_1` builds its parameter list
     /// per token, and the declared payload's tail is appended last.
-    fn write_msg1<P: DhProvider<Self::Curve>>(
+    fn write_msg1(
         state: Self::Initiator<P>,
         static_key: <P as CryptoKeyProvider<Self::Curve>>::PrivateKey,
         psk: &Self::Psk,
@@ -264,14 +462,14 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     ///
     /// `msg2` must be exactly `Self::MSG2_LEN` bytes; §3.1's gate has
     /// already guaranteed that for anything that reaches here.
-    fn read_msg2<P: DhProvider<Self::Curve>>(
+    fn read_msg2(
         state: Self::InitiatorSent<P>,
         msg2: &[u8],
     ) -> Result<Self::Transport, HandshakeError>;
 
     /// Begin a responder handshake. **0 DH** — this only installs our own
     /// static, so it is safe to build lazily at `read_identity()`.
-    fn responder<P: DhProvider<Self::Curve>>(
+    fn responder(
         provider: P,
         prologue: &[u8],
         static_key: <P as CryptoKeyProvider<Self::Curve>>::PrivateKey,
@@ -281,11 +479,11 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// (`es`). §6.1's stage 1.
     ///
     /// The returned key is *claimed, not proven*: possession is only
-    /// established when [`complete`](Handshake::complete) succeeds.
-    fn read_msg1_intro<P: DhProvider<Self::Curve>>(
+    /// established when [`complete`](HandshakeSteps::complete) succeeds.
+    fn read_msg1_intro(
         state: Self::Responder<P>,
         msg1: &[u8],
-    ) -> Result<(PublicKeyFor<Self>, Self::Msg1Intro<P>), HandshakeError>;
+    ) -> Result<(Self::ClaimedStatic, Self::Msg1Intro<P>), HandshakeError>;
 
     /// Pay the proving `ss` — **1 DH** — and decrypt msg1's payload.
     /// §6.1's stage 2. Dropping the mid-state instead is the rejection.
@@ -293,7 +491,7 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// `psk` is `&()` on an `IK` suite. On `IKpsk1` the pre-shared key is
     /// mixed **here**, which is the pattern's entire point: the claimed
     /// static came back from
-    /// [`read_msg1_intro`](Handshake::read_msg1_intro) one `es` ago, so the
+    /// [`read_msg1_intro`](HandshakeSteps::read_msg1_intro) one `es` ago, so the
     /// key is selected with the peer already named. A stranger with no
     /// enrolled PSK is rejected having cost this endpoint **1 DH** — half
     /// what a lookup at the `psk` token would cost, since that token sits
@@ -301,21 +499,14 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     ///
     /// A wrong PSK fails the same way a wrong key does: msg1's tail tag
     /// does not verify, and the error carries no detail.
-    fn complete<P: DhProvider<Self::Curve>>(
+    fn complete(
         mid: Self::Msg1Intro<P>,
         psk: &Self::Psk,
-    ) -> Result<([u8; constants::MSG1_PAYLOAD_LEN], Self::ResponderRead<P>), HandshakeError>;
+    ) -> Result<(Self::ClaimedPayload, Self::ResponderRead<P>), HandshakeError>;
 
     /// Write msg2 — **2 DH** (`ee`, `se`) — and finish the handshake.
     /// §6.1's stage 3.
-    fn write_msg2<P: DhProvider<Self::Curve>>(
+    fn write_msg2(
         state: Self::ResponderRead<P>,
-    ) -> Result<(Vec<u8>, Self::Transport), HandshakeError>;
-
-    /// Split a completed handshake into §16.4's seal/open pair, ratcheting
-    /// on a counter-derived epoch schedule (§7.7).
-    fn into_datagram(
-        transport: Self::Transport,
-        epoch_size: NonZeroU64,
-    ) -> (Self::Seal, Self::Open);
+    ) -> Result<(Vec<u8>, Self::ResponderEnd), HandshakeError>;
 }

@@ -138,9 +138,24 @@ use aes_suite::BenchAesSuite;
 /// `connect()` and admits with `authenticate()`, both of which carry that
 /// bound; a `channel_psk!` suite would need a key threaded through the
 /// fixture, and the pattern is not what this benchmark varies (ruling 280).
-trait BenchSuite: Handshake<Curve = P256, Psk = ()> + 'static {}
+trait BenchSuite:
+    Handshake<Curve = P256, Psk = ()>
+    + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>
+    + slither::packet::HandshakeSteps<
+        slither::testutil::CountingProvider<slither::identity::SoftwareProvider>,
+    > + 'static
+{
+}
 
-impl<S: Handshake<Curve = P256, Psk = ()> + 'static> BenchSuite for S {}
+impl<
+    S: Handshake<Curve = P256, Psk = ()>
+        + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>
+        + slither::packet::HandshakeSteps<
+            slither::testutil::CountingProvider<slither::identity::SoftwareProvider>,
+        > + 'static,
+> BenchSuite for S
+{
+}
 
 /// The suite's Noise protocol name, for the reports — measured off the
 /// suite rather than restated, so a note can never disagree with the
