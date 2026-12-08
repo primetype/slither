@@ -259,8 +259,8 @@ impl<I: Identity> Endpoint<I> {
                 mid: Box::new(mid),
             },
             // KEM arm, built by slice S4/S7 (KEM stage-0, simultaneous open).
-            // A KEM claim may be read only to refuse (ruling
-            // 291); it is not carried. Answered as a malformed message 1.
+            // A KEM claim may be used only to refuse (ruling
+            // 290); it is not carried. Answered as a malformed message 1.
             // Never reached on a DH suite.
             Ok((ByFamily::Kem(..), _)) | Err(_) => EagerRead::Malformed,
         }

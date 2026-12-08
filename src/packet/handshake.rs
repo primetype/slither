@@ -308,8 +308,8 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     type ResponderEnd;
 
     /// A read-only view of the claimed static, for refusal
-    /// decisions only (ruling 291: a KEM claim may be read, never stored as
-    /// the peer's identity).
+    /// decisions only (ruling 290: before confirmation a KEM claim may be
+    /// used only to refuse, and nothing lasting is written on it).
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
@@ -388,8 +388,9 @@ impl<S: Handshake + ?Sized, D: Clone, K: Clone> Clone for ByFamily<S, D, K> {
 }
 
 impl<S: Handshake + ?Sized, T> ByFamily<S, T, ::hiss::noise::Claimed<T>> {
-    /// The value for a refusal-only read: a DH value as is, a
-    /// KEM claim through hiss's `Claimed::unverified` (ruling 291).
+    /// The value for a refusal-only read (ruling 290): a DH value as is,
+    /// a KEM claim through hiss's `Claimed::unverified`, the read ruling
+    /// 291 recommends and the maintainer has not yet decided.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]

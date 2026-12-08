@@ -510,7 +510,7 @@ impl<I: Identity> Endpoint<I> {
             }
             // KEM arm, built by slice S4 (KEM stage-0).
             // A KEM suite's claim is a hiss `Claimed` that may be
-            // read only to refuse (ruling 291); storing or surfacing it is a
+            // used only to refuse (ruling 290); storing or surfacing it is a
             // later slice's design. Until then it takes the refusal arm
             // below: the entry is destroyed and the verb answers
             // `Malformed`. Never reached on a DH suite (`KemOnly` is

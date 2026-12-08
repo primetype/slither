@@ -24,10 +24,11 @@
 //!   `CryptoKeyProvider`, which both families share.
 //! * **The responder's claims stay hiss `Claimed` values.** On a KEM suite
 //!   `Handshake::ClaimedStatic` is [`ClaimedStatic`] and
-//!   `Handshake::ClaimedPayload` is [`ClaimedPayload`]. Ruling 291:
-//!   before confirmation a claim may be read for refusal only, through
-//!   `Claimed::unverified()`, and never stored as the peer's identity.
-//!   Nothing in this seam releases a claim.
+//!   `Handshake::ClaimedPayload` is [`ClaimedPayload`]. Ruling 290:
+//!   before confirmation a claim may be used only to refuse, and nothing
+//!   lasting is written on it. Ruling 291 recommends, and the maintainer
+//!   has not yet decided, that such a read go through
+//!   `Claimed::unverified()`. Nothing in this seam releases a claim.
 //! * **The responder never holds a hiss `Transport`.** hiss's
 //!   `write_message_2` ends the responder's handshake in a
 //!   `PendingTransport` (`Handshake::Pending`, which is also its
