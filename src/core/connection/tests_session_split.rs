@@ -32,7 +32,7 @@ use crate::constants::{MSG1_PAYLOAD_LEN, PROLOGUE, REKEY_EPOCH_MSGS};
 use crate::core::{EstablishedSession, Install, Role, Transmit};
 use crate::identity::kem::{KemIdentity, KemPrivateKeyOf, SoftwareKem};
 use crate::packet::kem_handshake::{KemHandshake, KemPublicKeyFor};
-use crate::packet::{Inbound, ReferenceSuite, SessionKeys, classify_data};
+use crate::packet::{Inbound, ReferenceSuite, SessionKeys, classify, classify_data};
 use crate::testutil::kem::CountingKemIdentity;
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -287,6 +287,11 @@ fn kem_sessions_seal_and_open_through_the_session_trait() {
 ///
 /// One direction only: ruling 292 item 2, "No `Connection` exists for an
 /// unconfirmed KEM responder session".
+///
+/// classify_data is the whole of the core's inbound gate since the split,
+/// so this test also pins it whole: §3.1's Data row at 29/30 bytes, and on
+/// every length, type byte and version, agreement with the reference
+/// suite's `classify` on Data and a drop for everything else.
 #[test]
 fn kem_initiator_session_installed_in_the_core_seals_data_the_responder_opens() {
     type S = Ik768;
@@ -382,6 +387,43 @@ fn kem_initiator_session_installed_in_the_core_seals_data_the_responder_opens() 
         classify_data(&shortest[..29]),
         None,
         "a 29-byte Data packet is dropped"
+    );
+
+    // The rest of the core's gate. Since the split the core calls
+    // classify_data, not classify::<C>, so the size cap, the type byte and
+    // the version are pinned here or nowhere: on every input classify_data
+    // returns classify::<ReferenceSuite>'s Data verbatim and drops
+    // everything else, handshake types included.
+    let mut buf: Vec<u8> = (0..1202u32).map(|i| (i * 37 + 11) as u8).collect();
+    let (mut data, mut handshakes) = (0usize, 0usize);
+    for version in [0x01u8, 0x02] {
+        for ty in 0..=u8::MAX {
+            buf[0] = ty;
+            buf[1] = version;
+            for len in 0..=buf.len() {
+                let d = &buf[..len];
+                match (classify::<ReferenceSuite>(d), classify_data(d)) {
+                    (Some(dh @ Inbound::Data { .. }), Some(core)) => {
+                        assert_eq!(core, dh, "type {ty:#04x}, version {version:#04x}, {len} B");
+                        data += 1;
+                    }
+                    (Some(Inbound::Init { .. } | Inbound::Resp { .. }), None) => handshakes += 1,
+                    (None, None) => {}
+                    (dh, core) => panic!(
+                        "type {ty:#04x}, version {version:#04x}, {len} B: \
+                         classify {dh:?}, classify_data {core:?}"
+                    ),
+                }
+            }
+        }
+    }
+    assert_eq!(
+        data, 1171,
+        "Data is type 0x03 at version 0x01 and 30..=1200 bytes, and nothing else"
+    );
+    assert_eq!(
+        handshakes, 2,
+        "the 196-byte Init and the 107-byte Resp exist, and classify_data drops both"
     );
 }
 
