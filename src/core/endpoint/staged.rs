@@ -1116,11 +1116,16 @@ impl<I: Identity> Endpoint<I> {
                 self.discard_chain(now, x);
                 Candidate::Passed
             }
-            // W5f's second condition alone: unreachable on a live chain,
-            // whose outstanding record `t_c` the guard already counts.
+            // W5f's second condition alone. Normally the guard already
+            // counts the chain's outstanding record `t_c`, but not always:
+            // `hold_as_key_holder` records before it pins, so a full
+            // unpinned tier whose entries share `now` can LRU-evict the
+            // entry `authenticate()` just created (the tie on recency is
+            // broken by key bytes), leaving the chain `Proven` with no
+            // record. The floor then refuses what the guard would have —
+            // so this is reachable, and not a panic (review 1, low finding).
             // Removed; no trace (PROVISIONAL Q16).
             Proof::BelowFloor => {
-                debug_assert!(false, "a live chain's record t_c bounds the guard");
                 self.discard_chain(now, x);
                 Candidate::Passed
             }

@@ -3084,6 +3084,56 @@ fn walk_a_replayed_candidate_fails_the_guard_and_is_removed() {
     assert_eq!(local.ep.guard_outstanding(&p), 0);
 }
 
+/// W5f's floor (`t_X > t_c`) refusing a candidate the guard passed — the
+/// case the contract calls unreachable on a live chain — IS reachable when
+/// the LRU evicted the chain's own record at its `authenticate()`: the
+/// record creates the peer's entry unpinned, `evict_if_over_cap` runs before
+/// the pin is taken, and with the unpinned tier full of entries admitted at
+/// the same instant the tie on recency is broken by key bytes. The chain is
+/// then `Proven` with no record, and a replay of its own msg1 passes the
+/// (empty) guard. It must be refused by the floor, removed, and the chain
+/// answered — not a debug-build panic (review 1, low finding).
+///
+/// **Mutation caught:** the `debug_assert!(false)` this replaced; and a
+/// walk without the floor (it would answer the replay at its source).
+#[test]
+fn walk_a_chain_whose_record_the_lru_evicted_refuses_a_replay_at_the_floor() {
+    let now = t0();
+    let mut local = Ep::new(now, SEED_X, 0x44, v4(4, 4), WALL_WINNER);
+    let mut peer = third_party(now);
+    let p = peer.canonical().to_vec();
+    assert!(
+        p < filler_static(0),
+        "fixture: the peer's static sorts below every filler"
+    );
+    let m1 = real_msg1(&mut peer, now, &local);
+    let c = local.feed(now, peer.addr, &m1).one_intro().0;
+    for i in 0..TS_GUARD_ORPHAN_CAP {
+        let record = local.ep.guard.record(&filler_static(i), WALL_WINNER, now);
+        local.ep.guard.commit(record);
+    }
+    local.ep.authenticate(now, c, ()).expect("authenticates");
+    let _ = local.drain();
+    assert_eq!(
+        local.greatest(&p),
+        None,
+        "fixture: the chain's own record was the LRU's victim"
+    );
+
+    let later = now + Duration::from_millis(50);
+    let replay_src = SocketAddr::new(peer.addr.ip(), peer.addr.port() ^ 0x0F00);
+    let r = local.feed(later, replay_src, &m1).one_intro().0;
+
+    local.reset_dh();
+    local.ep.accept(later, c).expect("fall-back");
+    let d = local.drain();
+    let (to, resp) = d.one_transmit();
+    assert_eq!(to, peer.addr, "W9: c's source, not the replay's");
+    assert_eq!(resp_indices(&resp).1, init_sender_index(&m1));
+    assert!(!local.present(r), "W5f: the floor removed the replay");
+    assert_eq!(local.dh(), 4, "W13: 2 (same static) + 2");
+}
+
 /// W2 (DECIDED 7.3): a READ `Proven` newer handle makes the older one
 /// `Stale` at 0 DH, touches nothing of the newer, and reverts the older's
 /// record only.
