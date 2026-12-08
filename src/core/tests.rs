@@ -1242,7 +1242,7 @@ fn stage_zero_slot_stores_the_noise_msg1() {
 #[test]
 fn the_queue_caps_at_1024_endpoint_wide() {
     let t = t0();
-    let (_a, mut b) = pair(t);
+    let (_a, mut b) = pair_with_b_config(t, unlimited_bucket_config());
     let mut ids = Vec::with_capacity(INTRO_QUEUE_CAP + 1);
 
     // Below the cap, and at it: nothing is ever evicted.
