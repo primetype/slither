@@ -150,10 +150,10 @@ mod tests_ack_cadence;
 mod tests_park;
 #[cfg(test)]
 mod tests_suite_amplification;
-// Integration (CONTRACT-SG1 1(c)): uncommented by the integrator
-// when the test author's file lands.
-// #[cfg(test)]
-// mod tests_session_split;
+// Slice SG1's blind-author module (CONTRACT-SG1 1(c)): uncommented by the
+// integrator, 2026/12/08, when the test author's file landed.
+#[cfg(test)]
+mod tests_session_split;
 //
 // **Integrator — `testfix.rs` has aged out again, and it is the reason 13
 // lib tests are red on this commit.** `parse_frames`' fallback arm panics
