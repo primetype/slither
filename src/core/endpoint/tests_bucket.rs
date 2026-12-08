@@ -967,3 +967,27 @@ fn a_message_1_parked_after_a_local_fault_stays_charged() {
     assert_eq!(intros(&outs), 0, "the parked message 1 took the only token");
     assert_eq!(ep.intro_rate_drops(), 1);
 }
+
+/// The second credit counts from the token time rounded **up**.
+///
+/// Rate 7, burst 3: the first token falls due at 142_857_142.857 ns and is
+/// credited at t + 142_857_143 ns; the second falls due at
+/// 285_714_285.714 ns. Broken: rounding the refill instant down (to
+/// t + 142_857_142 ns) moves the second token to t + 285_714_285 ns, a
+/// nanosecond early. Burst 3 keeps each credit below the burst, where the
+/// rounding acts (a credit that fills the bucket moves the instant to
+/// `now`).
+#[test]
+fn the_second_credit_counts_from_the_rounded_up_token_time() {
+    let t = Instant::now();
+    let mut e = Ep::responder(t, Config::new().with_intro_rate(7).with_intro_burst(3));
+    assert_eq!(flood(&mut e, t, 0, 3), 3);
+    assert_eq!(flood(&mut e, t + ns(142_857_143), 3, 1), 1);
+    assert_eq!(
+        flood(&mut e, t + ns(285_714_285), 4, 1),
+        0,
+        "the second token is not due yet"
+    );
+    assert_eq!(flood(&mut e, t + ns(285_714_286), 5, 1), 1);
+    assert_eq!(e.drops(), 1);
+}
