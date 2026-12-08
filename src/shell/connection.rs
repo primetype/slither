@@ -20,13 +20,14 @@ use crate::constants;
 use crate::core::connection::{AckSnapshot, SendMessage, validate_persistent_keepalive};
 use crate::core::{Connection as CoreConnection, ConnectionId, Dir, StreamRef};
 use crate::error::{ConfigError, ConnectionLost, DatagramError, MessageError};
-use crate::packet::{Channel, Handshake};
+use crate::packet::SessionKeys;
 
 use super::shared::{ConnCell, Notification, ShellLink, WakerSlot, close_now, now};
 use super::stream::{BiStream, RecvStream, SendStream};
 
-/// The static public key type of a suite — §2.4's canonical octets.
-type PublicKeyFor<S> = <<S as Channel>::Curve as hiss::curve::Curve>::PublicKey;
+/// The peer's static public key type, as the session reports it — on a DH
+/// suite the curve's public key, §2.4's canonical octets.
+type PublicKeyFor<S> = <S as SessionKeys>::RemoteStatic;
 
 /// A live slither connection — one Noise session and its frame layer
 /// (§16.1).
@@ -71,7 +72,7 @@ type PublicKeyFor<S> = <<S as Channel>::Curve as hiss::curve::Curve>::PublicKey;
 /// many holders it has. `close(NO_ERROR, "")` therefore fires when the last
 /// `Rc` goes, not when the first one does. The driver is `!Send` and the
 /// handle is `!Send` with it, so `Rc` — not `Arc` — is the right pointer.
-pub struct Connection<S: Handshake> {
+pub struct Connection<S: SessionKeys> {
     shell: Rc<dyn ShellLink>,
     cell: Rc<RefCell<ConnCell<S>>>,
     id: ConnectionId,
@@ -88,7 +89,7 @@ pub struct Connection<S: Handshake> {
     timing_profile: TimingProfile,
 }
 
-impl<S: Handshake> Connection<S> {
+impl<S: SessionKeys> Connection<S> {
     /// Total, deliberately (ruling 286): the profile is the caller's to
     /// supply, because the driver reads it off the live core it already
     /// holds — a constructor that borrowed the cell to fetch it would
@@ -1363,7 +1364,7 @@ impl<S: Handshake> Connection<S> {
 // all (§16.2's `acked()` has no `Stream` or `Sink` face). A `cfg` matrix
 // would have to be revised every time an adapter moved between features, and
 // would make the set something other than the seven the ruling names.
-impl<S: Handshake + 'static> Connection<S> {
+impl<S: SessionKeys + 'static> Connection<S> {
     /// [`notification_slot`](Self::notification_slot), type-erased for
     /// `compat::Notifications` (ruling 228).
     #[allow(dead_code)]
@@ -1465,7 +1466,7 @@ impl<S: Handshake + 'static> Connection<S> {
 /// Build both halves of one bidirectional stream under a **single** cell
 /// borrow — the `build` argument [`Connection::poll_open_with`] and
 /// [`Connection::poll_accept_with`] take for `Dir::Bi`.
-fn install_bi<S: Handshake>(
+fn install_bi<S: SessionKeys>(
     shell: Rc<dyn ShellLink>,
     cell_rc: Rc<RefCell<ConnCell<S>>>,
     cell: &mut ConnCell<S>,
@@ -1477,7 +1478,7 @@ fn install_bi<S: Handshake>(
     BiStream::new(send, recv)
 }
 
-impl<S: Handshake> std::fmt::Debug for Connection<S> {
+impl<S: SessionKeys> std::fmt::Debug for Connection<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Hand-written: the curve's `PublicKey` is not required to be
         // `Debug`, and a peer key is not something to print by default.
@@ -1489,7 +1490,7 @@ impl<S: Handshake> std::fmt::Debug for Connection<S> {
     }
 }
 
-impl<S: Handshake> Drop for Connection<S> {
+impl<S: SessionKeys> Drop for Connection<S> {
     fn drop(&mut self) {
         let last_for_connection = {
             let mut cell = self.cell.borrow_mut();

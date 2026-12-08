@@ -497,8 +497,6 @@ macro_rules! __channel_impl {
             type Psk = $psk_ty;
 
             type Transport = ::hiss::noise::Transport<$mach>;
-            type Seal = ::hiss::noise::DatagramSend<$mach>;
-            type Open = ::hiss::noise::DatagramRecv<$mach>;
 
             fn initiator<P: ::hiss::provider::DhProvider<$curve>>(
                 provider: P,
@@ -606,6 +604,12 @@ macro_rules! __channel_impl {
             ) {
                 transport.into_datagram_with_epoch(epoch_size)
             }
+        }
+
+        impl $crate::packet::handshake::SessionKeys for $name {
+            type RemoteStatic = <$curve as ::hiss::curve::Curve>::PublicKey;
+            type Seal = ::hiss::noise::DatagramSend<$mach>;
+            type Open = ::hiss::noise::DatagramRecv<$mach>;
 
             fn next_counter(seal: &::hiss::noise::DatagramSend<$mach>) -> u64 {
                 seal.next_counter()

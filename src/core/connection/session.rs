@@ -38,7 +38,7 @@ use packtool::Packet;
 
 use crate::constants;
 use crate::core::EstablishedSession;
-use crate::packet::{DataHeader, Handshake};
+use crate::packet::{DataHeader, SessionKeys};
 
 /// Words in the §7.2 bitmap: `REPLAY_WINDOW` bits, 256 B per connection.
 const REPLAY_WORDS: usize = constants::REPLAY_WINDOW / 64;
@@ -394,7 +394,7 @@ pub(crate) struct SealFailed;
 
 /// The installed transport session: hiss's seal/open pair, §7.2's window
 /// and §7.4's clocks.
-pub(crate) struct Session<C: Handshake> {
+pub(crate) struct Session<C: SessionKeys> {
     established: EstablishedSession<C>,
     replay: ReplayWindow,
     liveness: Liveness,
@@ -405,7 +405,7 @@ pub(crate) struct Session<C: Handshake> {
     fail_next_seal: bool,
 }
 
-impl<C: Handshake> Session<C> {
+impl<C: SessionKeys> Session<C> {
     /// Install a completed session, pinning §7.4's clocks (§5.4, §7.8).
     pub(crate) fn install(now: Instant, established: EstablishedSession<C>) -> Self {
         Self {
@@ -871,6 +871,7 @@ mod transport_tests {
 
     use super::*;
     use crate::identity::Identity;
+    use crate::packet::Handshake;
     use crate::packet::{Inbound, ReferenceSuite, classify};
     use crate::testutil::CountingIdentity;
 

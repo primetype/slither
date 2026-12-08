@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::core::{Connection as CoreConnection, ConnectionId, IntroId, StreamRef, Timestamp};
 use crate::error::{AcceptError, AuthError, ConnectError, ConnectionLost, IntroError};
 use crate::identity::{Identity, PublicKeyOf};
-use crate::packet::Handshake;
+use crate::packet::SessionKeys;
 
 /// The instant every mutating core call is given.
 ///
@@ -168,7 +168,7 @@ impl<F: FnMut(u64)> Drop for WakerSlot<F> {
 /// borrows this, calls `core.close(now, …)` — which seals synchronously
 /// (§16.7) — marks the cell dirty and wakes the driver, which drains
 /// `poll_output()` to `Timeout` and performs the I/O.
-pub(crate) struct ConnCell<S: Handshake> {
+pub(crate) struct ConnCell<S: SessionKeys> {
     /// The sans-io core. `None` once the driver has released the
     /// connection, which happens **after** §16.4's `Retired` (ruling 81).
     pub(crate) core: Option<CoreConnection<S>>,
@@ -305,7 +305,7 @@ pub(crate) struct ConnCell<S: Handshake> {
     pub(crate) message_senders: Wakers,
 }
 
-impl<S: Handshake> ConnCell<S> {
+impl<S: SessionKeys> ConnCell<S> {
     /// A fresh cell around an installed core.
     ///
     /// `dirty` starts `true`: the core has been mutated by whatever built
@@ -508,7 +508,7 @@ pub(crate) fn release_waker_slot(map: &mut BTreeMap<StreamRef, Wakers>, r: Strea
 /// Waking is always safe: a woken `poll_acked` re-reads the core and parks
 /// again if nothing changed. Missing one is not — it is a verb that never
 /// resolves, which is the failure `acked()` exists to prevent.
-pub(crate) fn wake_settled<S: Handshake>(cell: &RefCell<ConnCell<S>>) {
+pub(crate) fn wake_settled<S: SessionKeys>(cell: &RefCell<ConnCell<S>>) {
     // Taken inside the borrow, woken outside it (§16.8, finding F10).
     let woken = cell.borrow_mut().settled_wakers.take_all();
     for waker in woken {
@@ -524,7 +524,7 @@ pub(crate) fn wake_settled<S: Handshake>(cell: &RefCell<ConnCell<S>>) {
 /// ruling 115 can be the last handle to a connection. One implementation,
 /// because two would be two places to get §16.7's seal-then-signal order
 /// wrong.
-pub(crate) fn close_now<S: Handshake>(
+pub(crate) fn close_now<S: SessionKeys>(
     shell: &Rc<dyn ShellLink>,
     cell: &RefCell<ConnCell<S>>,
     id: ConnectionId,
@@ -554,10 +554,10 @@ pub(crate) fn close_now<S: Handshake>(
 /// the shell, with the identity type erased.
 ///
 /// §16.2 writes a bare `Connection`, and §16.4's core is parameterised by
-/// the **suite** (`core::Connection<C: Handshake>`) — not by the identity,
+/// the **suite** (`core::Connection<C: SessionKeys>`) — not by the identity,
 /// which is a statement about where *our own* private key lives and has
 /// nothing to do with the session. So the shell's handle is
-/// `Connection<S: Handshake>` too, and the two things it still needs from
+/// `Connection<S: SessionKeys>` too, and the two things it still needs from
 /// the identity-parameterised [`Shell`] travel through this trait instead
 /// of through a type parameter.
 pub(crate) trait ShellLink {

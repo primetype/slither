@@ -112,7 +112,7 @@ use crate::core::{
 };
 use crate::error::{AcceptError, ConnectError, ConnectionLost};
 use crate::identity::{Identity, PublicKeyOf};
-use crate::packet::Handshake;
+use crate::packet::SessionKeys;
 
 use super::connection::Connection;
 use super::shared::{
@@ -1286,7 +1286,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         let established = core.session().map(|session| {
             (
                 session.anchor,
-                <I::Suite as Handshake>::session_id(&session.seal).clone(),
+                <I::Suite as SessionKeys>::session_id(&session.seal).clone(),
             )
         });
         let Some((anchor, session_id)) = established else {
@@ -1506,10 +1506,12 @@ struct Outgoing {
 }
 
 /// hiss's channel binding for an installed session (ruling 89).
-fn session_id_of<S: Handshake>(cell: &Rc<RefCell<ConnCell<S>>>) -> Option<hiss::noise::SessionId> {
+fn session_id_of<S: SessionKeys>(
+    cell: &Rc<RefCell<ConnCell<S>>>,
+) -> Option<hiss::noise::SessionId> {
     let borrow = cell.borrow();
     let session = borrow.core.as_ref()?.session()?;
-    Some(<S as Handshake>::session_id(&session.seal).clone())
+    Some(<S as SessionKeys>::session_id(&session.seal).clone())
 }
 
 /// What [`Driver::deadline`]'s detector says when it fires.

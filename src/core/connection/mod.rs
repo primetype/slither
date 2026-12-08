@@ -150,6 +150,10 @@ mod tests_ack_cadence;
 mod tests_park;
 #[cfg(test)]
 mod tests_suite_amplification;
+// Integration (CONTRACT-SG1 1(c)): uncommented by the integrator
+// when the test author's file lands.
+// #[cfg(test)]
+// mod tests_session_split;
 //
 // **Integrator — `testfix.rs` has aged out again, and it is the reason 13
 // lib tests are red on this commit.** `parse_frames`' fallback arm panics
@@ -176,7 +180,7 @@ use crate::constants;
 use crate::error::{
     ConfigError, ConnectionLost, DatagramError, MessageError, ReadError, WriteError,
 };
-use crate::packet::{Handshake, Inbound, classify};
+use crate::packet::{Inbound, SessionKeys, classify_data};
 
 use self::ack::{AckAction, AckState};
 use self::close::{Closing, Lifecycle};
@@ -198,7 +202,7 @@ pub(crate) use self::streams::{StreamRef, Streams, StreamsExhausted};
 use super::{ConnSeed, Deadline, EstablishedSession, Install, Role, ToEndpoint, Transmit};
 
 /// A connection's core state machine. §16.4.
-pub(crate) struct Connection<C: Handshake> {
+pub(crate) struct Connection<C: SessionKeys> {
     session: Option<Session<C>>,
     sub_seed: [u8; 32],
     /// Ruling 282's endpoint-wide liveness policy, fixed for this connection.
@@ -293,7 +297,75 @@ struct PathPacked {
     challenge: bool,
 }
 
-impl<C: Handshake> Connection<C> {
+/// §7.3's anchoring credit, passed **into** the
+/// connection core instead of read off the suite's `Channel`.
+///
+/// `init` is what an accepted initiation's anchor credits to the received
+/// counter; `resp` is the msg2 the endpoint has already sent to that anchor
+/// before the connection existed. On a DH suite they are exactly
+/// `C::INIT_PACKET_LEN` / `C::RESP_PACKET_LEN` (see [`Self::dh`]).
+///
+/// **No KEM constructor exists yet, deliberately.** Ruling 301 decides
+/// the KEM amounts: on confirmation from message 1's source, message 1's
+/// canonical bytes plus the confirming datagram are credited and message 2
+/// is charged (its item 2); on confirmation from another source, the
+/// confirming datagram alone is credited and nothing is charged (its item
+/// 4). How the confirming bytes reach the budget is the port plan's
+/// question Q6, which slice S5 answers when it builds that constructor and
+/// its caller. Every classical suite keeps today's arming through
+/// [`Self::dh`].
+///
+/// Since the session split, the core's type admits a KEM suite, so the
+/// type no longer keeps a KEM session out of it (ruling 292 item 2). What
+/// does: the only callers of the `*_with_credit` entry points are the two
+/// DH entry points below, and no `AnchorCredit` literal exists outside
+/// test code; a source fence in `tests_session_split.rs` pins both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnchorCredit {
+    /// Bytes credited as received from the anchor (the accepted msg1).
+    pub(crate) init: u64,
+    /// Bytes already sent to the anchor (the msg2), charged once.
+    pub(crate) resp: u64,
+}
+
+impl AnchorCredit {
+    /// The DH suite's credit: today's `C::INIT_PACKET_LEN` /
+    /// `C::RESP_PACKET_LEN`, unchanged. The **suite's** lengths, not the
+    /// flat `constants::*_PACKET_LEN`: see the comment at the accept
+    /// arming in [`Connection::established_with_credit`].
+    pub(crate) fn dh<C: crate::packet::Channel>() -> Self {
+        Self {
+            init: C::INIT_PACKET_LEN as u64,
+            resp: C::RESP_PACKET_LEN as u64,
+        }
+    }
+}
+
+/// The DH-suite entry points, with today's signatures. They read the
+/// suite's `Channel` lengths and pass them into the Channel-free core below;
+/// every production caller (the endpoint's staged accept, the shell
+/// driver's `Install` delivery) and every existing test reaches the core
+/// through them, so the credit has one source.
+impl<C: SessionKeys + crate::packet::Channel> Connection<C> {
+    /// A connection `accept()` returned, on a DH suite: see
+    /// [`established_with_credit`](Self::established_with_credit).
+    pub(crate) fn established(
+        now: Instant,
+        seed: impl Into<ConnSeed>,
+        session: EstablishedSession<C>,
+        role: Role,
+    ) -> Self {
+        Self::established_with_credit(now, seed, session, role, AnchorCredit::dh::<C>())
+    }
+
+    /// §16.4's endpoint→connection event on a DH suite: see
+    /// [`handle_endpoint_event_with_credit`](Self::handle_endpoint_event_with_credit).
+    pub(crate) fn handle_endpoint_event(&mut self, now: Instant, ev: Install<C>) {
+        self.handle_endpoint_event_with_credit(now, ev, AnchorCredit::dh::<C>());
+    }
+}
+
+impl<C: SessionKeys> Connection<C> {
     /// A connection `connect()` created: no session until its `Install`
     /// arrives.
     ///
@@ -371,11 +443,12 @@ impl<C: Handshake> Connection<C> {
     /// and starts the death deadline **already armed** — the accept path
     /// has no later event to read that instant from, and the core may not
     /// read a clock, so the instant has to arrive here.
-    pub(crate) fn established(
+    pub(crate) fn established_with_credit(
         now: Instant,
         seed: impl Into<ConnSeed>,
         session: EstablishedSession<C>,
         role: Role,
+        credit: AnchorCredit,
     ) -> Self {
         let mut conn = Self::connecting(seed);
         // §7.3's second arming event: an **accepted initiation's msg1
@@ -393,6 +466,12 @@ impl<C: Handshake> Connection<C> {
         // §2.3 makes the length per-suite, and crediting 196 to a suite
         // whose initiation is shorter let it send past 3× what it received.
         //
+        // The value arrives as `credit`, built by `AnchorCredit::dh::<C>()`
+        // from exactly that suite constant, so the reasoning above holds for
+        // every DH suite; what moved is where the read happens (the DH-only
+        // entry points, not this Channel-free body). A KEM suite's credit is
+        // ruling 301's, built by slice S5.
+        //
         // Armed **before** the install so the pump inside it cannot slip a
         // datagram past an unarmed budget. **[rulings 208, 210(b)]** The
         // challenge comes from the connection's own RNG, which exists from
@@ -400,7 +479,7 @@ impl<C: Handshake> Connection<C> {
         // session install provides, and the two-phase arming that
         // `Amplification::set_floor` existed for is gone.
         let challenge = conn.draw_challenge();
-        conn.amplification = Amplification::arm(challenge, C::INIT_PACKET_LEN as u64);
+        conn.amplification = Amplification::arm(challenge, credit.init);
         // §18.2's `slither::roam` row carries "the challenge drawn and
         // sent at **each** arming". There are two armings: this one, on
         // the accept path, and §7.3's roam re-home — and only the second
@@ -439,11 +518,11 @@ impl<C: Handshake> Connection<C> {
         // 39 bytes a challenge datagram costs; on any suite the room is
         // 3 × INIT − RESP = 5·PK + 156 by §2.3, which no curve brings
         // below 39.
-        conn.amplification.on_sent(C::RESP_PACKET_LEN as u64);
+        conn.amplification.on_sent(credit.resp);
         // `true`: this constructor **is** §6.4's accept path, so the anchor
         // is the msg1 source by construction. The budget is already armed
         // above; passing it here keeps `install`'s rule single-sourced.
-        conn.install(now, session, role, true);
+        conn.install(now, session, role, true, credit);
         conn
     }
 
@@ -564,7 +643,12 @@ impl<C: Handshake> Connection<C> {
     /// once**: a second one is a driver bug and is ignored rather than
     /// replacing a live session (§7.8 — no transport state ever crosses a
     /// handshake, and there is no re-install path).
-    pub(crate) fn handle_endpoint_event(&mut self, now: Instant, ev: Install<C>) {
+    pub(crate) fn handle_endpoint_event_with_credit(
+        &mut self,
+        now: Instant,
+        ev: Install<C>,
+        credit: AnchorCredit,
+    ) {
         if self.installed {
             debug_assert!(false, "Install is delivered exactly once per connection");
             return;
@@ -576,7 +660,7 @@ impl<C: Handshake> Connection<C> {
             // would resurrect it, and §16.4 emits `Closed` once.
             return;
         }
-        self.install(now, ev.session, ev.role, ev.anchor_from_msg1);
+        self.install(now, ev.session, ev.role, ev.anchor_from_msg1, credit);
     }
 
     /// §16.4's `handle_datagram`.
@@ -616,7 +700,7 @@ impl<C: Handshake> Connection<C> {
                 header,
                 ad,
                 ciphertext,
-            }) = classify::<C>(datagram)
+            }) = classify_data(datagram)
             else {
                 return;
             };
@@ -2140,6 +2224,7 @@ impl<C: Handshake> Connection<C> {
         session: EstablishedSession<C>,
         role: Role,
         anchor_from_msg1: bool,
+        credit: AnchorCredit,
     ) {
         self.installed = true;
         self.role = Some(role);
@@ -2157,13 +2242,13 @@ impl<C: Handshake> Connection<C> {
         // dialler adopts an address it did not choose.
         if anchor_from_msg1 && self.amplification.is_validated() {
             let challenge = self.draw_challenge();
-            self.amplification = Amplification::arm(challenge, C::INIT_PACKET_LEN as u64);
+            self.amplification = Amplification::arm(challenge, credit.init);
             // **[A2]** As in `established`: the endpoint's msg2 went to this
             // anchor before the `Install` arrived, and §7.3 counts total
             // bytes sent. This is §6.6's tie-break loser, which is the other
             // path that writes a msg2 (`endpoint/routing.rs`). Both lengths
             // are the suite's, for the reason `established` gives.
-            self.amplification.on_sent(C::RESP_PACKET_LEN as u64);
+            self.amplification.on_sent(credit.resp);
         }
         self.sync_liveness_timer();
         self.outputs
@@ -3912,6 +3997,7 @@ mod smoke {
     use super::*;
     use crate::constants::{PROLOGUE, REKEY_EPOCH_MSGS};
     use crate::identity::Identity;
+    use crate::packet::Handshake;
     use crate::packet::ReferenceSuite;
     use crate::testutil::CountingIdentity;
 

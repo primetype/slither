@@ -54,7 +54,7 @@ use futures_sink::Sink;
 use crate::core::Dir;
 use crate::error::{ConnectionLost, DatagramError, MessageError};
 use crate::identity::Identity;
-use crate::packet::Handshake;
+use crate::packet::SessionKeys;
 use crate::shell::{BiStream, Connection, Endpoint, Intro, Notification, RecvStream, WakerSlot};
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -71,7 +71,7 @@ use crate::shell::{BiStream, Connection, Endpoint, Intro, Notification, RecvStre
 // release closure owns an `Rc` into the connection cell. It restricts nothing
 // that can exist — `EndpointBuilder::build` already requires `I: 'static`,
 // and a `Connection<S>` is only reachable through an `Endpoint<I>`.
-impl<S: Handshake + 'static> Connection<S> {
+impl<S: SessionKeys + 'static> Connection<S> {
     /// A [`Stream`] over §9.8's messages — [`recv_message`] as a face.
     ///
     /// # Messages and streams do not mix — **S30, ruling 51**
@@ -358,7 +358,7 @@ impl<I: Identity> Endpoint<I> {
 ///
 /// **Borrows** its [`Connection`] (ruling 231), so it cannot be moved into
 /// `spawn_local`; move the `Connection` in and build it inside the task.
-pub struct Messages<'a, S: Handshake> {
+pub struct Messages<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     /// Held for the adapter's whole life and released on drop — the whole of
     /// the underlying verb's cancel-safety, and the reason ruling 228 boxes
@@ -366,7 +366,7 @@ pub struct Messages<'a, S: Handshake> {
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
-impl<S: Handshake> Stream for Messages<'_, S> {
+impl<S: SessionKeys> Stream for Messages<'_, S> {
     type Item = Result<Vec<u8>, ConnectionLost>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -382,12 +382,12 @@ impl<S: Handshake> Stream for Messages<'_, S> {
 /// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]
 /// (ruling 231): move the `Connection` into `spawn_local` and build this
 /// inside the task.
-pub struct Datagrams<'a, S: Handshake> {
+pub struct Datagrams<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
-impl<S: Handshake> Stream for Datagrams<'_, S> {
+impl<S: SessionKeys> Stream for Datagrams<'_, S> {
     type Item = Result<Vec<u8>, ConnectionLost>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -402,12 +402,12 @@ impl<S: Handshake> Stream for Datagrams<'_, S> {
 /// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]
 /// (ruling 231): move the `Connection` into `spawn_local` and build this
 /// inside the task.
-pub struct IncomingBi<'a, S: Handshake> {
+pub struct IncomingBi<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
-impl<S: Handshake> Stream for IncomingBi<'_, S> {
+impl<S: SessionKeys> Stream for IncomingBi<'_, S> {
     type Item = Result<BiStream<S>, ConnectionLost>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -425,12 +425,12 @@ impl<S: Handshake> Stream for IncomingBi<'_, S> {
 ///
 /// **S30 / ruling 51:** this and [`Connection::messages`] draw from the same
 /// supply and must not both be used on one connection.
-pub struct IncomingUni<'a, S: Handshake> {
+pub struct IncomingUni<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
-impl<S: Handshake> Stream for IncomingUni<'_, S> {
+impl<S: SessionKeys> Stream for IncomingUni<'_, S> {
     type Item = Result<RecvStream<S>, ConnectionLost>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -445,12 +445,12 @@ impl<S: Handshake> Stream for IncomingUni<'_, S> {
 /// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]
 /// (ruling 231): move the `Connection` into `spawn_local` and build this
 /// inside the task.
-pub struct Notifications<'a, S: Handshake> {
+pub struct Notifications<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
-impl<S: Handshake> Stream for Notifications<'_, S> {
+impl<S: SessionKeys> Stream for Notifications<'_, S> {
     type Item = Result<Notification, ConnectionLost>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -508,7 +508,7 @@ impl<I: Identity> Stream for Incoming<'_, I> {
 /// `compat/`, and it is on the send side.
 ///
 /// **Borrows** its [`Connection`] (ruling 231).
-pub struct MessageSink<'a, S: Handshake> {
+pub struct MessageSink<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
     /// `Sink`'s single required slot. **Not a queue** — `start_send` is only
@@ -516,7 +516,7 @@ pub struct MessageSink<'a, S: Handshake> {
     pending: Option<Vec<u8>>,
 }
 
-impl<S: Handshake> MessageSink<'_, S> {
+impl<S: SessionKeys> MessageSink<'_, S> {
     /// Drive the pending payload, if any, to a decision.
     ///
     /// `Ready(Ok(()))` exactly when the slot is empty. The slot is cleared
@@ -533,7 +533,7 @@ impl<S: Handshake> MessageSink<'_, S> {
     }
 }
 
-impl<S: Handshake> Sink<Vec<u8>> for MessageSink<'_, S> {
+impl<S: SessionKeys> Sink<Vec<u8>> for MessageSink<'_, S> {
     type Error = MessageError;
 
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
@@ -576,11 +576,11 @@ impl<S: Handshake> Sink<Vec<u8>> for MessageSink<'_, S> {
 /// promises exactly as much.
 ///
 /// **Borrows** its [`Connection`] (ruling 231).
-pub struct DatagramSink<'a, S: Handshake> {
+pub struct DatagramSink<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
 }
 
-impl<S: Handshake> Sink<Vec<u8>> for DatagramSink<'_, S> {
+impl<S: SessionKeys> Sink<Vec<u8>> for DatagramSink<'_, S> {
     type Error = DatagramError;
 
     /// Always `Ready`: there is nothing to wait for.
@@ -614,7 +614,7 @@ impl<S: Handshake> Sink<Vec<u8>> for DatagramSink<'_, S> {
 // 1. Most hold a [`WakerSlot`], whose payload here is a
 //    `Box<dyn FnMut(u64)>`. A closure is never `Debug`, so a derive does
 //    not compile.
-// 2. A derive on a generic type emits `impl<S: Handshake + Debug>`, so the
+// 2. A derive on a generic type emits `impl<S: SessionKeys + Debug>`, so the
 //    impl would silently vanish for any suite whose type is not itself
 //    `Debug` — and §16.2's surface must be `Debug` for *every* suite.
 //
@@ -624,31 +624,31 @@ impl<S: Handshake> Sink<Vec<u8>> for DatagramSink<'_, S> {
 // material** — the peer static and the session id live behind the
 // `Connection` they borrow, whose own hand-written `Debug` prints neither.
 
-impl<S: Handshake> fmt::Debug for Messages<'_, S> {
+impl<S: SessionKeys> fmt::Debug for Messages<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Messages").finish_non_exhaustive()
     }
 }
 
-impl<S: Handshake> fmt::Debug for Datagrams<'_, S> {
+impl<S: SessionKeys> fmt::Debug for Datagrams<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Datagrams").finish_non_exhaustive()
     }
 }
 
-impl<S: Handshake> fmt::Debug for IncomingBi<'_, S> {
+impl<S: SessionKeys> fmt::Debug for IncomingBi<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IncomingBi").finish_non_exhaustive()
     }
 }
 
-impl<S: Handshake> fmt::Debug for IncomingUni<'_, S> {
+impl<S: SessionKeys> fmt::Debug for IncomingUni<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IncomingUni").finish_non_exhaustive()
     }
 }
 
-impl<S: Handshake> fmt::Debug for Notifications<'_, S> {
+impl<S: SessionKeys> fmt::Debug for Notifications<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Notifications").finish_non_exhaustive()
     }
@@ -665,7 +665,7 @@ impl<I: Identity> fmt::Debug for Incoming<'_, I> {
     }
 }
 
-impl<S: Handshake> fmt::Debug for MessageSink<'_, S> {
+impl<S: SessionKeys> fmt::Debug for MessageSink<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The slot's **occupancy**, never its bytes: a pending payload is
         // application plaintext.
@@ -675,7 +675,7 @@ impl<S: Handshake> fmt::Debug for MessageSink<'_, S> {
     }
 }
 
-impl<S: Handshake> fmt::Debug for DatagramSink<'_, S> {
+impl<S: SessionKeys> fmt::Debug for DatagramSink<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatagramSink").finish_non_exhaustive()
     }

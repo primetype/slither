@@ -54,7 +54,7 @@ use tower_service::Service;
 use crate::core::Dir;
 use crate::error::{ConnectError, ConnectionLost};
 use crate::identity::{Identity, PublicKeyOf};
-use crate::packet::Handshake;
+use crate::packet::{Handshake, SessionKeys};
 use crate::shell::{BiStream, Connecting, Connection, Endpoint, WakerSlot};
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -198,7 +198,7 @@ impl<I: Identity> fmt::Debug for Connect<I> {
 /// a new one: it restricts nothing that can exist, because a `Connection<S>`
 /// is only reachable through an `Endpoint<I>` and `EndpointBuilder::build`
 /// already requires `I: 'static`.
-impl<'a, S: Handshake + 'static> Service<()> for &'a Connection<S> {
+impl<'a, S: SessionKeys + 'static> Service<()> for &'a Connection<S> {
     type Response = BiStream<S>;
     type Error = ConnectionLost;
     type Future = OpenBi<'a, S>;
@@ -227,14 +227,14 @@ impl<'a, S: Handshake + 'static> Service<()> for &'a Connection<S> {
 ///
 /// Cancel-safe on `open_bi`'s terms — a dropped future has opened no stream,
 /// because the index and the handle are taken in one synchronous step.
-pub struct OpenBi<'a, S: Handshake> {
+pub struct OpenBi<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     /// Held for the future's whole life and released on drop, which is the
     /// whole of `poll_open_bi`'s cancel-safety (ruling 228).
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
-impl<S: Handshake> Future for OpenBi<'_, S> {
+impl<S: SessionKeys> Future for OpenBi<'_, S> {
     type Output = Result<BiStream<S>, ConnectionLost>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -245,7 +245,7 @@ impl<S: Handshake> Future for OpenBi<'_, S> {
 
 /// **[RATIFIED 2026/08/18 — ruling 259(v)]** C-DEBUG. Hand-written: the
 /// `WakerSlot` holds a `Box<dyn FnMut(u64)>`, which no derive can print.
-impl<S: Handshake> fmt::Debug for OpenBi<'_, S> {
+impl<S: SessionKeys> fmt::Debug for OpenBi<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenBi").finish_non_exhaustive()
     }
@@ -280,7 +280,7 @@ impl<S: Handshake> fmt::Debug for OpenBi<'_, S> {
 /// like a request. Reach for `(&conn).oneshot(())`, which moves a `Copy`
 /// reference and leaves the handle where it is, or call
 /// `svc.call(())` directly.
-impl<S: Handshake + 'static> Service<()> for Connection<S> {
+impl<S: SessionKeys + 'static> Service<()> for Connection<S> {
     type Response = BiStream<S>;
     type Error = ConnectionLost;
     type Future = OpenBiOwned<S>;
@@ -305,7 +305,7 @@ impl<S: Handshake + 'static> Service<()> for Connection<S> {
 /// inside is accounted, so dropping this future decrements the count it
 /// incremented and never triggers the last-handle close while the caller
 /// still holds one.
-pub struct OpenBiOwned<S: Handshake> {
+pub struct OpenBiOwned<S: SessionKeys> {
     /// **Boxed deliberately.** `Pin::get_mut` in `poll` needs `Self: Unpin`,
     /// and `Connection<S>` is `Unpin` only if `S`'s public-key type is —
     /// which is an associated type with no such bound. `Box<T>` is `Unpin`
@@ -317,7 +317,7 @@ pub struct OpenBiOwned<S: Handshake> {
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
-impl<S: Handshake> Future for OpenBiOwned<S> {
+impl<S: SessionKeys> Future for OpenBiOwned<S> {
     type Output = Result<BiStream<S>, ConnectionLost>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -329,7 +329,7 @@ impl<S: Handshake> Future for OpenBiOwned<S> {
 /// **[RATIFIED 2026/08/18 — ruling 259(v)]** C-DEBUG, [`OpenBi`]'s reason.
 /// The owned handle is printed through `Connection`'s own `Debug`, which
 /// already withholds the peer static and the session id.
-impl<S: Handshake> fmt::Debug for OpenBiOwned<S> {
+impl<S: SessionKeys> fmt::Debug for OpenBiOwned<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenBiOwned")
             .field("conn", &self.conn)

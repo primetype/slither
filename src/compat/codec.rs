@@ -22,10 +22,10 @@
 use tokio_util::codec::Framed;
 
 use crate::error::ConnectionLost;
-use crate::packet::Handshake;
+use crate::packet::SessionKeys;
 use crate::shell::{BiStream, Connection};
 
-impl<S: Handshake> Connection<S> {
+impl<S: SessionKeys> Connection<S> {
     /// `Framed::new(self.open_bi().await?, codec)`.
     ///
     /// Opens one bidirectional stream and wraps it in `codec`. Waits for

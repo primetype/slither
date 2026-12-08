@@ -72,7 +72,7 @@ use crate::constants;
 pub(crate) use self::header::{DataHeader, InitHeader, RespHeader};
 pub(crate) use self::{mac::Mac1Key, payload::Msg1Payload};
 
-pub use self::handshake::Handshake;
+pub use self::handshake::{Handshake, SessionKeys};
 pub use self::suite::{Channel, ReferenceSuite};
 
 /// A datagram that survived §3.1's gate.
@@ -222,22 +222,8 @@ pub(crate) fn classify<C: Channel>(dgram: &[u8]) -> Option<Inbound<'_>> {
         }
 
         constants::PKT_DATA => {
-            // §3.4's empty-plaintext keepalive is exactly this minimum: a
-            // tag-only ciphertext. It is not special-cased here — it is an
-            // ordinary Data packet that happens to be the shortest one,
-            // and telling it apart is post-AEAD work.
-            if dgram.len() < constants::DATA_HEADER_LEN + constants::AEAD_TAG_LEN {
-                return None;
-            }
-
-            let (ad, ciphertext) = dgram.split_at(constants::DATA_HEADER_LEN);
-            let header = unpack::<DataHeader>(ad)?;
-
-            Some(Inbound::Data {
-                header,
-                ad,
-                ciphertext,
-            })
+            // §3.1's Data row, shared with `classify_data`.
+            data_row(dgram)
         }
 
         // Unreachable: step 3 admitted exactly the three arms above.
@@ -254,4 +240,47 @@ pub(crate) fn classify<C: Channel>(dgram: &[u8]) -> Option<Inbound<'_>> {
 /// than an `unwrap`, for the same reason as the `_` arm above.
 fn unpack<T: Packed>(bytes: &[u8]) -> Option<T> {
     View::<'_, T>::try_from_slice(bytes).ok().map(View::unpack)
+}
+
+/// `classify` restricted to Data packets, for the connection core, which
+/// acts on nothing else and so needs no suite (no `Channel`). Same gate
+/// order as `classify`: size cap, the two-byte minimum, the type byte
+/// (anything but `PKT_DATA` is `None`; the connection core drops `Init`
+/// and `Resp` identically), the version byte, then §3.1's Data row, which
+/// both functions take from [`data_row`].
+pub(crate) fn classify_data(dgram: &[u8]) -> Option<Inbound<'_>> {
+    if dgram.len() > constants::MAX_DATAGRAM {
+        return None;
+    }
+    if dgram.len() < 2 {
+        return None;
+    }
+    if dgram[0] != constants::PKT_DATA {
+        return None;
+    }
+    if dgram[1] != constants::VERSION {
+        return None;
+    }
+    data_row(dgram)
+}
+
+/// §3.1's Data row, once: the caller has checked the size cap, the type
+/// byte and the version.
+fn data_row(dgram: &[u8]) -> Option<Inbound<'_>> {
+    // §3.4's empty-plaintext keepalive is exactly this minimum: a
+    // tag-only ciphertext. It is not special-cased here — it is an
+    // ordinary Data packet that happens to be the shortest one,
+    // and telling it apart is post-AEAD work.
+    if dgram.len() < constants::DATA_HEADER_LEN + constants::AEAD_TAG_LEN {
+        return None;
+    }
+
+    let (ad, ciphertext) = dgram.split_at(constants::DATA_HEADER_LEN);
+    let header = unpack::<DataHeader>(ad)?;
+
+    Some(Inbound::Data {
+        header,
+        ad,
+        ciphertext,
+    })
 }

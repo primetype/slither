@@ -1021,8 +1021,8 @@ impl Solo {
     }
 }
 pub(crate) struct RawPeer {
-    pub(crate) seal: <Suite as Handshake>::Seal,
-    pub(crate) open: <Suite as Handshake>::Open,
+    pub(crate) seal: <Suite as SessionKeys>::Seal,
+    pub(crate) open: <Suite as SessionKeys>::Open,
     /// The peer's own index — what the core under test addresses.
     pub(crate) our_index: u32,
     /// The core-under-test's index — what we address.

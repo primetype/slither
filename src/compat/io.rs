@@ -17,7 +17,7 @@ use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::error::{ConnectionLost, ReadError, WriteError};
-use crate::packet::Handshake;
+use crate::packet::SessionKeys;
 use crate::shell::{BiStream, RecvStream, SendStream};
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -143,7 +143,7 @@ impl From<WriteError> for io::Error {
 /// `blocked_writers` and returns `Poll::Pending`. So this can only answer
 /// `Ok(0)` to a caller that passed an empty buffer, which is what
 /// `AsyncWrite` asks for.
-fn poll_write_half<S: Handshake>(
+fn poll_write_half<S: SessionKeys>(
     send: &mut SendStream<S>,
     cx: &mut Context<'_>,
     buf: &[u8],
@@ -170,7 +170,7 @@ fn poll_write_half<S: Handshake>(
 ///
 /// It cannot hang past the connection's own death: a dying connection
 /// resolves `poll_acked` in error.
-fn poll_shutdown_half<S: Handshake>(
+fn poll_shutdown_half<S: SessionKeys>(
     send: &mut SendStream<S>,
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<()>> {
@@ -207,7 +207,7 @@ fn poll_shutdown_half<S: Handshake>(
 /// that dies after the FIN would otherwise surface a spurious `io::Error` to
 /// `read_to_end`."* This function must not re-implement it and must not
 /// defeat it.
-fn poll_read_half<S: Handshake>(
+fn poll_read_half<S: SessionKeys>(
     recv: &mut RecvStream<S>,
     cx: &mut Context<'_>,
     buf: &mut ReadBuf<'_>,
@@ -242,7 +242,7 @@ fn poll_read_half<S: Handshake>(
 // `Unpin` and every impl begins `self.get_mut()`. None of them projects a
 // pin, and none adds a field, a `Drop` or any state.
 
-impl<S: Handshake> AsyncWrite for SendStream<S> {
+impl<S: SessionKeys> AsyncWrite for SendStream<S> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -276,7 +276,7 @@ impl<S: Handshake> AsyncWrite for SendStream<S> {
     }
 }
 
-impl<S: Handshake> AsyncRead for RecvStream<S> {
+impl<S: SessionKeys> AsyncRead for RecvStream<S> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -293,7 +293,7 @@ impl<S: Handshake> AsyncRead for RecvStream<S> {
 /// work, in declaration order"*, and a build that implemented `Drop` on
 /// `BiStream` and forgot one half *"would pass any test that checked only
 /// the other."*
-impl<S: Handshake> AsyncRead for BiStream<S> {
+impl<S: SessionKeys> AsyncRead for BiStream<S> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -310,7 +310,7 @@ impl<S: Handshake> AsyncRead for BiStream<S> {
 /// half-closed `BiStream` is the shape `copy_bidirectional` and every
 /// request/response protocol relies on — the request ends with a FIN and the
 /// response is still to come.
-impl<S: Handshake> AsyncWrite for BiStream<S> {
+impl<S: SessionKeys> AsyncWrite for BiStream<S> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,

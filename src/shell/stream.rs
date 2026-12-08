@@ -26,7 +26,7 @@ use std::task::{Context, Poll};
 use crate::constants;
 use crate::core::{ConnectionId, StreamId, StreamRef};
 use crate::error::{ConnectionLost, ReadError, WriteError};
-use crate::packet::Handshake;
+use crate::packet::SessionKeys;
 
 use super::shared::{ConnCell, ShellLink, close_now, now, release_waker_slot, wake_settled};
 
@@ -58,7 +58,7 @@ enum Ended {
 /// the same reason.
 ///
 /// [`Connection::remote_static`]: super::Connection::remote_static
-fn cached_id<S: Handshake>(
+fn cached_id<S: SessionKeys>(
     cell: &RefCell<ConnCell<S>>,
     r: StreamRef,
     cache: &Cell<Option<StreamId>>,
@@ -106,7 +106,7 @@ fn cached_id<S: Handshake>(
 ///
 /// Ruling 88 still governs the genuinely-last drop in the process: nothing
 /// is transmitted.
-pub struct SendStream<S: Handshake> {
+pub struct SendStream<S: SessionKeys> {
     shell: Rc<dyn ShellLink>,
     cell: Rc<RefCell<ConnCell<S>>>,
     conn: ConnectionId,
@@ -154,7 +154,7 @@ pub(crate) enum LocalEnd {
     Reset(u64),
 }
 
-impl<S: Handshake> SendStream<S> {
+impl<S: SessionKeys> SendStream<S> {
     /// Build a handle over an already-borrowed cell.
     ///
     /// It takes `&mut ConnCell<S>` rather than re-borrowing `cell` because
@@ -519,7 +519,7 @@ impl<S: Handshake> SendStream<S> {
     }
 }
 
-impl<S: Handshake> std::fmt::Debug for SendStream<S> {
+impl<S: SessionKeys> std::fmt::Debug for SendStream<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SendStream")
             .field("id", &self.id())
@@ -544,7 +544,7 @@ impl<S: Handshake> std::fmt::Debug for SendStream<S> {
 ///
 /// [`reset`](SendStream::reset) sets the same flag, so a handle already
 /// reset is not reset a second time with a different code.
-impl<S: Handshake> Drop for SendStream<S> {
+impl<S: SessionKeys> Drop for SendStream<S> {
     fn drop(&mut self) {
         let dirty = {
             let mut cell = self.cell.borrow_mut();
@@ -600,7 +600,7 @@ impl<S: Handshake> Drop for SendStream<S> {
 ///
 /// It is a handle for the driver's lifetime — see [`SendStream`]'s note on
 /// ruling 115.
-pub struct RecvStream<S: Handshake> {
+pub struct RecvStream<S: SessionKeys> {
     shell: Rc<dyn ShellLink>,
     cell: Rc<RefCell<ConnCell<S>>>,
     conn: ConnectionId,
@@ -612,7 +612,7 @@ pub struct RecvStream<S: Handshake> {
     id: Cell<Option<StreamId>>,
 }
 
-impl<S: Handshake> RecvStream<S> {
+impl<S: SessionKeys> RecvStream<S> {
     /// Build a handle over an already-borrowed cell. See
     /// [`SendStream::install`] for why it takes the borrow rather than the
     /// cell.
@@ -833,7 +833,7 @@ impl<S: Handshake> RecvStream<S> {
     }
 }
 
-impl<S: Handshake> std::fmt::Debug for RecvStream<S> {
+impl<S: SessionKeys> std::fmt::Debug for RecvStream<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecvStream")
             .field("id", &self.id())
@@ -855,7 +855,7 @@ impl<S: Handshake> std::fmt::Debug for RecvStream<S> {
 /// Ruling 93's **two** tombstone mechanisms — the per-half discard and
 /// §9.2's watermark — are entirely the core's. This calls one verb and
 /// mirrors none of it.
-impl<S: Handshake> Drop for RecvStream<S> {
+impl<S: SessionKeys> Drop for RecvStream<S> {
     fn drop(&mut self) {
         let dirty = {
             let mut cell = self.cell.borrow_mut();
@@ -895,12 +895,12 @@ impl<S: Handshake> Drop for RecvStream<S> {
 /// Nothing in the spec fixes that order; it is recorded here because a build
 /// that implemented `Drop` on `BiStream` itself and forgot one half would
 /// pass any test that checked only the other.
-pub struct BiStream<S: Handshake> {
+pub struct BiStream<S: SessionKeys> {
     send: SendStream<S>,
     recv: RecvStream<S>,
 }
 
-impl<S: Handshake> BiStream<S> {
+impl<S: SessionKeys> BiStream<S> {
     pub(crate) fn new(send: SendStream<S>, recv: RecvStream<S>) -> Self {
         Self { send, recv }
     }
@@ -981,7 +981,7 @@ impl<S: Handshake> BiStream<S> {
     }
 }
 
-impl<S: Handshake> std::fmt::Debug for BiStream<S> {
+impl<S: SessionKeys> std::fmt::Debug for BiStream<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BiStream")
             .field("id", &self.id())
@@ -1022,7 +1022,7 @@ fn no_core() -> ConnectionLost {
 /// Ruling 88's exception applies unchanged: when this is also the last
 /// handle **in the process**, the driver is already stopping and §15.4's
 /// endpoint-dropped row governs — nothing is transmitted.
-fn release_handle<S: Handshake>(
+fn release_handle<S: SessionKeys>(
     shell: &Rc<dyn ShellLink>,
     cell: &Rc<RefCell<ConnCell<S>>>,
     conn: ConnectionId,

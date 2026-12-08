@@ -378,8 +378,6 @@ macro_rules! __kem_handshake_impl {
 
             type Transport = ::hiss::noise::Transport<$mach>;
             type Pending = ::hiss::noise::PendingTransport<$mach>;
-            type Seal = ::hiss::noise::DatagramSend<$mach>;
-            type Open = ::hiss::noise::DatagramRecv<$mach>;
 
             fn initiator<P: ::hiss::provider::KemProvider<$kem>>(
                 provider: P,
@@ -497,6 +495,17 @@ macro_rules! __kem_handshake_impl {
             ) {
                 transport.into_datagram_with_epoch(epoch_size)
             }
+        }
+
+        // The KEM suite's session half -- the same trait a DH suite
+        // implements, with the parameter set's encapsulation key as the
+        // peer key. Seal/Open are the datagram halves both splits return
+        // (`into_unverified_halves` for the responder's `Pending`,
+        // `into_datagram` for the initiator's `Transport`).
+        impl $crate::packet::handshake::SessionKeys for $name {
+            type RemoteStatic = <$kem as ::hiss::curve::Curve>::PublicKey;
+            type Seal = ::hiss::noise::DatagramSend<$mach>;
+            type Open = ::hiss::noise::DatagramRecv<$mach>;
 
             fn next_counter(seal: &::hiss::noise::DatagramSend<$mach>) -> u64 {
                 seal.next_counter()

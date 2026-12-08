@@ -75,7 +75,7 @@ use std::time::{Duration, Instant};
 use crate::config::TimingProfile;
 use crate::constants;
 use crate::error::ConnectError;
-use crate::packet::{Handshake, Msg1Payload};
+use crate::packet::{Msg1Payload, SessionKeys};
 
 // `IntroId` is named across the crate (the `Intro` handle's private field,
 // the driver's `pub(crate)` seams) but it is *not* publicly reachable:
@@ -306,7 +306,7 @@ impl From<[u8; 32]> for ConnSeed {
 }
 
 /// The completed session an [`Install`] carries. §16.4, §5.6.
-pub struct EstablishedSession<C: Handshake> {
+pub struct EstablishedSession<C: SessionKeys> {
     /// The sealing half of hiss's datagram pair.
     pub seal: C::Seal,
     /// The opening half. **Stateful** — `into_datagram_with_epoch` gives a
@@ -343,7 +343,7 @@ pub enum Role {
 ///
 /// With the rekey swap deleted (§7.6) there is exactly one install per
 /// connection, so no discriminator distinguishes them and none is carried.
-pub struct Install<C: Handshake> {
+pub struct Install<C: SessionKeys> {
     /// The completed session.
     pub session: EstablishedSession<C>,
     /// **[RATIFIED 2026/08/15 — ruling 106]** The role, which the connection
@@ -354,7 +354,7 @@ pub struct Install<C: Handshake> {
     /// initiator" is wrong on exactly that path — and silently: both ends
     /// still agree on every stream they open themselves, and disagree only
     /// on §9.1's parity. It cannot be recovered afterwards from hiss, since
-    /// ruling 89 leaves [`Handshake::Seal`](crate::packet::Handshake::Seal)
+    /// ruling 89 leaves [`SessionKeys::Seal`](crate::packet::SessionKeys::Seal)
     /// an associated type with no bounds. The endpoint is the only party
     /// that knows the tie-break's outcome, so the endpoint states it.
     pub role: Role,
@@ -406,7 +406,7 @@ pub enum Disposition {
 }
 
 /// One item of the endpoint core's drain. §16.4.
-pub enum EndpointOutput<C: Handshake> {
+pub enum EndpointOutput<C: SessionKeys> {
     /// Send this datagram: msg1, a retransmit, or msg2.
     Transmit(Transmit),
     /// A stage-0 introduction is parked and awaiting the application's
@@ -451,7 +451,7 @@ pub enum EndpointOutput<C: Handshake> {
     Timeout(Option<Instant>),
 }
 
-impl<C: Handshake> std::fmt::Debug for EndpointOutput<C> {
+impl<C: SessionKeys> std::fmt::Debug for EndpointOutput<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Hand-written because `Install` holds hiss cipher states, which
         // are not `Debug` and must not become printable.

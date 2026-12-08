@@ -32,10 +32,17 @@
 //! Every state type is a GAT over the provider, so the core's bound is one
 //! clause (`I::Suite: Handshake`) rather than a provider parameter carried
 //! on every `impl` block and every function. [`Handshake::Transport`],
-//! [`Handshake::Seal`] and [`Handshake::Open`] need no GAT: hiss's
+//! [`SessionKeys::Seal`] and [`SessionKeys::Open`] need no GAT: hiss's
 //! `Transport<Proto>` is generic over the *pattern*, not the provider — the
 //! provider is consumed by the handshake and does not survive into the
 //! session. That is what lets an established session be provider-free.
+//!
+//! # The session half
+//!
+//! The established session's types and verbs are not on [`Handshake`] but
+//! on [`SessionKeys`], which [`Handshake`] requires: the session half
+//! names no curve, so a suite of the KEM family implements it too, and
+//! [`Connection`](crate::shell::Connection) is bounded on it alone.
 
 use std::num::NonZeroU64;
 
@@ -59,6 +66,123 @@ pub type PublicKeyFor<C> = <<C as Channel>::Curve as Curve>::PublicKey;
 /// through two traits is a `clippy::type_complexity` on sight.
 pub type PskFor<C> = <C as Handshake>::Psk;
 
+/// The session half of a suite: what an established session is made of —
+/// its sealing and opening halves, the type of the peer's static key — and
+/// the four verbs on those halves ([`next_counter`](Self::next_counter),
+/// [`session_id`](Self::session_id), [`seal`](Self::seal),
+/// [`open`](Self::open)).
+///
+/// It is split out of [`Handshake`] and does not require [`Channel`], so
+/// that a suite of either family, Diffie-Hellman or KEM, can implement it
+/// (ruling 307 (2)). [`Connection`](crate::shell::Connection), its streams
+/// and the [`compat`](crate::compat) adapters are bounded on this trait,
+/// not on [`Handshake`]. [`Handshake`] requires it, with
+/// [`RemoteStatic`](Self::RemoteStatic) fixed to the curve's public key
+/// ([`PublicKeyFor`]), so every DH suite implements both.
+///
+/// # Who implements it
+///
+/// Only slither's suite stamps: [`crate::channel!`] and
+/// [`crate::channel_psk!`] for the DH suites, and the KEM suites' stamp,
+/// which is crate-private in this release. Never by hand.
+///
+/// The trait is not sealed, and that is deliberate: [`Handshake`] requires
+/// it, and code bounded `S: Handshake` names its items (`S::Seal`,
+/// `S::next_counter`), so a private sealing supertrait would reach every
+/// such bound. "Stamped only" is a documented contract here, as it is for
+/// [`Handshake`].
+///
+/// # What a consumer changes
+///
+/// These items were on [`Handshake`] before this trait existed. Code
+/// bounded `S: Handshake` that writes `S::Seal`, `S::Open` or
+/// `S::next_counter(..)` compiles unchanged: the shorthand resolves through
+/// the supertrait. Two spellings must now name this trait instead:
+///
+/// - a path that goes through `Handshake` explicitly no longer finds the
+///   item (E0576):
+///
+///   ```compile_fail,E0576
+///   type SealOf<S> = <S as slither::packet::Handshake>::Seal;
+///   ```
+///
+///   and is written
+///
+///   ```
+///   type SealOf<S> = <S as slither::packet::SessionKeys>::Seal;
+///   ```
+///
+/// - a call on a concrete suite, such as `MySuite::next_counter(seal)`,
+///   with only `Handshake` in scope no longer finds the function (E0599);
+///   bring this trait into scope with `use slither::packet::SessionKeys;`.
+pub trait SessionKeys {
+    /// The peer's static public key, as the session reports it: the
+    /// curve's `PublicKey` on a DH suite ([`PublicKeyFor`]), the parameter
+    /// set's encapsulation key on a KEM suite.
+    ///
+    /// `Clone` because hiss's `Curve::PublicKey` promises it, and
+    /// [`Connection::remote_static`](crate::shell::Connection::remote_static)
+    /// hands out a copy.
+    type RemoteStatic: Clone;
+    /// The sealing half of the datagram pair (§16.4's "seal").
+    type Seal;
+    /// The opening half of the datagram pair (§16.4's "open").
+    type Open;
+
+    /// The counter the next **successful** [`seal`](Self::seal) will
+    /// use — Appendix A.2's `next_counter()`, routed through the suite.
+    ///
+    /// §3.4 makes the 14-byte Data header the AEAD associated data, so the
+    /// header — which carries the counter — must be built *before* the
+    /// seal. This is the accessor that makes that possible without
+    /// mirroring hiss-owned state. A failed seal leaves it unchanged, and
+    /// at `u64::MAX` it returns the counter that will never be used (§7.9).
+    fn next_counter(seal: &Self::Seal) -> u64;
+
+    /// hiss's channel binding for the session, off the sealing half.
+    ///
+    /// **[RATIFIED 2026/08/15 — ruling 89]** §16.2's `session_id()` is
+    /// `hiss::noise::SessionId`, re-exported, and the ruling says it "is
+    /// reachable from the seal half slither already holds
+    /// (`DatagramSend::session_id`), so nothing is captured at install."
+    /// That is true of hiss's concrete type and **not** of
+    /// [`Seal`](Self::Seal), which is an associated type with no
+    /// bounds — so the shell cannot reach it without this accessor. Routed
+    /// through the suite for exactly the reason
+    /// [`next_counter`](Self::next_counter) is.
+    fn session_id(seal: &Self::Seal) -> &::hiss::noise::SessionId;
+
+    /// Seal one Data packet's plaintext (§7.1).
+    ///
+    /// `ad` is the 14 header bytes verbatim (§3.4); `out` must have room
+    /// for `plaintext.len() + AEAD_TAG_LEN`. Returns the counter the packet
+    /// was sealed under — simultaneously the AEAD nonce, the packet number
+    /// and the epoch selector — and the bytes written. **On any error the
+    /// counter does not advance and nothing is written**, which is what
+    /// §16.7's "on seal failure nothing moved" rests on.
+    fn seal(
+        seal: &mut Self::Seal,
+        ad: &[u8],
+        plaintext: &[u8],
+        out: &mut [u8],
+    ) -> Result<(u64, usize), HandshakeError>;
+
+    /// Open one Data packet at the counter its header carried (§7.2).
+    ///
+    /// Takes `&mut` because the §7.7 epoch ratchet commits on success.
+    /// **No replay rejection happens here** — hiss imposes neither
+    /// monotonicity nor uniqueness, by design, so §7.2's window is the
+    /// caller's duty and is strictly post-AEAD. On an error `out` holds
+    /// unauthenticated bytes that must not be read.
+    fn open(
+        open: &mut Self::Open,
+        counter: u64,
+        ad: &[u8],
+        ciphertext: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, HandshakeError>;
+}
+
 /// The suite's handshake ladder — `IK`'s, or `IKpsk1`'s. Implemented by
 /// [`crate::channel!`] and [`crate::channel_psk!`], never by hand.
 ///
@@ -69,7 +193,7 @@ pub type PskFor<C> = <C as Handshake>::Psk;
 /// The one allocation per handshake message is on no hot path: a flood
 /// never reaches here — it dies at the length gate or mac1, at zero DH and
 /// zero allocations.
-pub trait Handshake: Channel {
+pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// The initiator before msg1 is written. `IKInitiatorMsg1<P>`.
     type Initiator<P: DhProvider<Self::Curve>>;
     /// The initiator after msg1, awaiting msg2. `IKInitiatorMsg2<P>`.
@@ -106,10 +230,6 @@ pub trait Handshake: Channel {
 
     /// The completed handshake, before the datagram split. Provider-free.
     type Transport;
-    /// The sealing half of the datagram pair (§16.4's "seal").
-    type Seal;
-    /// The opening half of the datagram pair (§16.4's "open").
-    type Open;
 
     /// Begin an outbound initiation against a known peer static (§5.5).
     fn initiator<P: DhProvider<Self::Curve>>(
@@ -193,57 +313,4 @@ pub trait Handshake: Channel {
         transport: Self::Transport,
         epoch_size: NonZeroU64,
     ) -> (Self::Seal, Self::Open);
-
-    /// The counter the next **successful** [`seal`](Handshake::seal) will
-    /// use — Appendix A.2's `next_counter()`, routed through the suite.
-    ///
-    /// §3.4 makes the 14-byte Data header the AEAD associated data, so the
-    /// header — which carries the counter — must be built *before* the
-    /// seal. This is the accessor that makes that possible without
-    /// mirroring hiss-owned state. A failed seal leaves it unchanged, and
-    /// at `u64::MAX` it returns the counter that will never be used (§7.9).
-    fn next_counter(seal: &Self::Seal) -> u64;
-
-    /// hiss's channel binding for the session, off the sealing half.
-    ///
-    /// **[RATIFIED 2026/08/15 — ruling 89]** §16.2's `session_id()` is
-    /// `hiss::noise::SessionId`, re-exported, and the ruling says it "is
-    /// reachable from the seal half slither already holds
-    /// (`DatagramSend::session_id`), so nothing is captured at install."
-    /// That is true of hiss's concrete type and **not** of
-    /// [`Seal`](Handshake::Seal), which is an associated type with no
-    /// bounds — so the shell cannot reach it without this accessor. Routed
-    /// through the suite for exactly the reason
-    /// [`next_counter`](Handshake::next_counter) is.
-    fn session_id(seal: &Self::Seal) -> &::hiss::noise::SessionId;
-
-    /// Seal one Data packet's plaintext (§7.1).
-    ///
-    /// `ad` is the 14 header bytes verbatim (§3.4); `out` must have room
-    /// for `plaintext.len() + AEAD_TAG_LEN`. Returns the counter the packet
-    /// was sealed under — simultaneously the AEAD nonce, the packet number
-    /// and the epoch selector — and the bytes written. **On any error the
-    /// counter does not advance and nothing is written**, which is what
-    /// §16.7's "on seal failure nothing moved" rests on.
-    fn seal(
-        seal: &mut Self::Seal,
-        ad: &[u8],
-        plaintext: &[u8],
-        out: &mut [u8],
-    ) -> Result<(u64, usize), HandshakeError>;
-
-    /// Open one Data packet at the counter its header carried (§7.2).
-    ///
-    /// Takes `&mut` because the §7.7 epoch ratchet commits on success.
-    /// **No replay rejection happens here** — hiss imposes neither
-    /// monotonicity nor uniqueness, by design, so §7.2's window is the
-    /// caller's duty and is strictly post-AEAD. On an error `out` holds
-    /// unauthenticated bytes that must not be read.
-    fn open(
-        open: &mut Self::Open,
-        counter: u64,
-        ad: &[u8],
-        ciphertext: &[u8],
-        out: &mut [u8],
-    ) -> Result<usize, HandshakeError>;
 }

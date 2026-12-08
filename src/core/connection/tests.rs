@@ -152,8 +152,8 @@ impl Drained {
 /// outside any `Connection` so a test can seal a frame stream slice 3a has
 /// no verb for (PING, ACK, an unknown type) and open whatever comes back.
 struct Peer {
-    seal: <Suite as Handshake>::Seal,
-    open: <Suite as Handshake>::Open,
+    seal: <Suite as SessionKeys>::Seal,
+    open: <Suite as SessionKeys>::Open,
     /// The peer's own index — what the connection under test writes into a
     /// Data header's `receiver_index`.
     our_index: u32,

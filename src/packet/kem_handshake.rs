@@ -111,7 +111,19 @@ pub(crate) type ClaimedPayload = Claimed<[u8; constants::MSG1_PAYLOAD_LEN]>;
 /// Every verb is one hiss call (two for the responder's split); a `Vec<u8>`
 /// return carries the Noise message only, which the caller cuts into
 /// fragments (ruling 289). No bound in this trait asks for `Send` or `Sync`.
-pub(crate) trait KemHandshake: KemChannel {
+///
+/// The session half (`Seal`, `Open` and the four verbs on them) is not
+/// here: it is [`SessionKeys`](crate::packet::SessionKeys), the trait a DH
+/// suite implements too, with the parameter set's encapsulation key as
+/// its `RemoteStatic`. On a KEM suite those verbs are hiss's
+/// `DatagramSend::next_counter`, `DatagramSend::session_id` (the same on
+/// both halves and at the peer), `DatagramSend::encrypt_next` and
+/// `DatagramRecv::decrypt_at` (a record that fails to open leaves the
+/// receive half usable). No bound in `SessionKeys` asks for `Send` or
+/// `Sync` either.
+pub(crate) trait KemHandshake:
+    KemChannel + crate::packet::SessionKeys<RemoteStatic = KemPublicKeyFor<Self>>
+{
     /// The initiator before message 1: hiss's `PqIKInitiatorMsg1<P>` or
     /// `PqIKpsk1InitiatorMsg1<P>`.
     type Initiator<P: KemProvider<Self::Kem>>;
@@ -140,10 +152,6 @@ pub(crate) trait KemHandshake: KemChannel {
     /// hiss's `PendingTransport<M>`: the responder after message 2, its
     /// initiator still a claim.
     type Pending;
-    /// The sealing datagram half: hiss's `DatagramSend<M>`.
-    type Seal;
-    /// The opening datagram half: hiss's `DatagramRecv<M>`.
-    type Open;
 
     /// Begin an initiation toward a responder whose static is
     /// `remote_static`. hiss's `initiator`; makes no provider call.
@@ -251,32 +259,4 @@ pub(crate) trait KemHandshake: KemChannel {
         transport: Self::Transport,
         epoch_size: NonZeroU64,
     ) -> (Self::Seal, Self::Open);
-
-    /// The counter the next successful [`seal`](KemHandshake::seal) will
-    /// use: hiss's `DatagramSend::next_counter`.
-    fn next_counter(seal: &Self::Seal) -> u64;
-
-    /// The session id, the same on both halves and at the peer: hiss's
-    /// `DatagramSend::session_id`.
-    fn session_id(seal: &Self::Seal) -> &hiss::noise::SessionId;
-
-    /// Seal one record under the next counter: hiss's
-    /// `DatagramSend::encrypt_next`. Returns the counter used and the
-    /// number of bytes written.
-    fn seal(
-        seal: &mut Self::Seal,
-        ad: &[u8],
-        plaintext: &[u8],
-        out: &mut [u8],
-    ) -> Result<(u64, usize), HandshakeError>;
-
-    /// Open one record at `counter`: hiss's `DatagramRecv::decrypt_at`. A
-    /// record that fails to open leaves the receive half usable.
-    fn open(
-        open: &mut Self::Open,
-        counter: u64,
-        ad: &[u8],
-        ciphertext: &[u8],
-        out: &mut [u8],
-    ) -> Result<usize, HandshakeError>;
 }
