@@ -2762,3 +2762,69 @@ fn c_psk2_w2_verifies_under_the_chains_own_psk_provisional_q13a() {
     assert!(b.present(n), "PROVISIONAL Q13(a): #1 untouched");
 }
 
+/// **C-L4** — the guard, not the floor, refuses a candidate above c's
+/// timestamp (W5f: "guard.admits(P, t_X) AND t_X > t_c"). A newer chain D is
+/// accepted and its connection retired, leaving a COMMITTED record t_D > t_c;
+/// a replay of D's msg1 then parks in K, newer than c. The walk proves the
+/// peer, the guard refuses it (a `guard_replay` trace), it is removed, and
+/// the fall-back answers c.
+///
+/// Broken: a candidate test that keeps only the floor `t_X > t_c` (mutant
+/// M04a): the replay passes it, is admitted, and the RESP answers the
+/// replay's index at its source.
+///
+/// The Ok on c is TODAY's W9 (PROVISIONAL Q20: the committed `t_D > t_c` is
+/// not re-tested at the fall-back); an answer the other way edits the lines
+/// marked Q20 and nothing else.
+#[test]
+fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_provisional_q20() {
+    let t = t0();
+    let (mut a, mut b) = pair(t);
+    let train = msg1_train(&mut a, t, &b, 2);
+    let (c, t_c) = ladder(&mut b, t, v4(9, 1), &train[0]);
+    let (d, t_d) = ladder(&mut b, t, v4(11, 1), &train[1]);
+    assert!(t_d > t_c, "fixture: §5.5 retransmit timestamps increase");
+    let acc = accept(&mut b, t, d);
+    let conn = acc.result.expect("fixture: D accepts (c is older)");
+    let (_to, resp) = acc.d.one_transmit();
+    let (our_index, _theirs) = resp_indices(&resp);
+    b.ep.handle_connection_event(t, conn, ToEndpoint::Retired { our_index });
+    let _ = b.drain();
+    assert_eq!(
+        b.ep.greatest(a.canonical()),
+        Some(t_d),
+        "fixture: RATIFIED §17.1, D's record outlives its connection"
+    );
+    let replay = park(&mut b, t, v4(9, 2), &train[1]);
+
+    let capture = Capture::install();
+    let acc = accept(&mut b, t, c);
+    assert!(
+        acc.d.transmits().iter().all(|(to, _)| *to != v4(9, 2)),
+        "RATIFIED W5f: the replay is never answered"
+    );
+    assert!(
+        !b.present(replay),
+        "RATIFIED W5f + PROVISIONAL Q4(b): the replay is removed"
+    );
+    let replays_traced = capture
+        .with_target("slither::policy")
+        .iter()
+        .filter(|e| e.field("event") == Some("guard_replay"))
+        .count();
+    assert_eq!(
+        replays_traced, 1,
+        "RATIFIED §18.2 (W5f): the GUARD refused it, so guard_replay is traced"
+    );
+    assert!(
+        acc.result.is_ok(),
+        "PROVISIONAL Q20: the fall-back does not re-test the committed record"
+    );
+    assert_eq!(
+        answered(&acc.d),
+        (v4(9, 1), init_sender_index(&train[0])),
+        "PROVISIONAL Q20: W9 answers c"
+    );
+    assert_eq!(acc.dh, 4, "PROVISIONAL Q20: es + ss on the replay, ee + se");
+}
+
