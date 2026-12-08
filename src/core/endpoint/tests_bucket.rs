@@ -865,3 +865,105 @@ fn a_crossing_message_1_is_charged_and_stays_charged() {
     );
     assert_eq!(a.drops(), 1);
 }
+
+/// An identity whose `open()` fails on demand: a local provider fault.
+struct FaultyIdentity {
+    inner: Id,
+    fail: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+/// The fault [`FaultyIdentity`] reports.
+#[derive(Debug)]
+struct ProviderFault;
+
+impl std::fmt::Display for ProviderFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("test provider fault")
+    }
+}
+
+impl std::error::Error for ProviderFault {}
+
+impl Identity for FaultyIdentity {
+    type Suite = Suite;
+    type Provider = <Id as Identity>::Provider;
+    type Error = ProviderFault;
+
+    fn public_static(&self) -> &Pk {
+        self.inner.public_static()
+    }
+
+    fn open(&self) -> Result<(Self::Provider, crate::identity::PrivateKeyOf<Self>), Self::Error> {
+        if self.fail.get() {
+            return Err(ProviderFault);
+        }
+        self.inner.open().map_err(|_| ProviderFault)
+    }
+}
+
+/// A message 1 parked after a local provider fault on the eager path keeps
+/// its charge.
+///
+/// Broken: a refund when the eager read faults (ruling 72's park fallback)
+/// leaves the token for the forged INIT that follows, which then surfaces.
+#[test]
+fn a_message_1_parked_after_a_local_fault_stays_charged() {
+    let t = Instant::now();
+    let fail = std::rc::Rc::new(std::cell::Cell::new(false));
+    let identity = FaultyIdentity {
+        inner: CountingIdentity::seeded([KEY_B; 32]),
+        fail: std::rc::Rc::clone(&fail),
+    };
+    let pk = *identity.public_static();
+    let mut ep = Endpoint::new(
+        t,
+        Config::new().with_intro_rate(0).with_intro_burst(1),
+        identity,
+        [0x02; 32],
+    );
+    let drain = |ep: &mut Endpoint<FaultyIdentity>| -> Vec<EndpointOutput<Suite>> {
+        let mut outs = Vec::new();
+        for _ in 0..100_000 {
+            match ep.poll_output() {
+                EndpointOutput::Timeout(_) => return outs,
+                other => outs.push(other),
+            }
+        }
+        panic!("poll_output() did not reach the terminal Timeout (§16.4)");
+    };
+    let intros = |outs: &[EndpointOutput<Suite>]| {
+        outs.iter()
+            .filter(|o| matches!(o, EndpointOutput::IntroReady(..)))
+            .count()
+    };
+
+    // The dialled peer `h`: its address is hinted, so its message 1 takes
+    // the eager path, and its static is a pending outbound remote, so a
+    // read that succeeded would route it to §6.6's tie-break and surface
+    // nothing. An `IntroReady` therefore means the read faulted.
+    let mut h = Ep::new(t, unlimited(), KEY_C, 0x03, own_addr(3));
+    let (dial, _conn) = ep.mint_pending(t, h.addr, h.pk, ()).expect("dial h");
+    ep.start_attempt(t, dial);
+    let _ = drain(&mut ep);
+
+    let (hid, _conn) =
+        h.ep.mint_pending(t, own_addr(2), pk, ())
+            .expect("h dials the endpoint");
+    h.ep.start_attempt(t, hid);
+    let tx = h.drain().transmits();
+    assert_eq!(tx.len(), 1, "fixture: one message 1 on the wire");
+    let msg1 = tx[0].1.clone();
+
+    fail.set(true);
+    let _ = ep.handle_datagram(t, h.addr, &msg1);
+    let outs = drain(&mut ep);
+    assert_eq!(intros(&outs), 1, "the local fault parks the message 1");
+    assert_eq!(ep.intro_rate_drops(), 0);
+
+    fail.set(false);
+    let f = forged_init(pk.as_ref(), 77);
+    let _ = ep.handle_datagram(t, ip(9), &f);
+    let outs = drain(&mut ep);
+    assert_eq!(intros(&outs), 0, "the parked message 1 took the only token");
+    assert_eq!(ep.intro_rate_drops(), 1);
+}
