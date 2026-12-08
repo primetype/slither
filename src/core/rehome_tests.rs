@@ -2599,3 +2599,62 @@ fn c_o2_park_order_is_not_restamped_at_consume_provisional_q11a() {
     );
     assert!(!b.present(x) && !b.present(c), "RATIFIED W8/W12");
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Fixer round 1: tests for the mutation review's survivors and weak kills
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Written by the fixer, not the blind author, from the contract's W2, W3,
+// W5f, W12 and W13 and the mutation review's findings (mutate1-notes F1–F6).
+// Each names the mutant it kills; each passes on the build it was added to.
+
+/// **C-L3** — W2's verifications count against the walk's fixed limit of
+/// four (W3: "truncated to the first FOUR minus the number of READ Claimed
+/// entries W2 verified"; W13's ceiling of 10 DH, W2 included). Two READ
+/// rubbish claims of A at two other source keys are verified first (2 × 2);
+/// three UNREAD corrupted-tail entries sit in K, and only the newest two are
+/// walked (2 × 2); the fall-back answers #0 (+2).
+///
+/// Broken: a walk that does not subtract W2's verifications (mutant M11d):
+/// all three K entries walked, DH 12, the oldest removed.
+#[test]
+fn c_l3_w2_verifications_count_against_the_walk_limit_provisional_q10b() {
+    let t = t0();
+    let (mut a, mut b) = pair(t);
+    let train = msg1_train(&mut a, t, &b, 2);
+    let (c, _t0) = ladder(&mut b, t, v4(9, 1), &train[0]);
+    let forged = forge_tail(&train[1], &b);
+    let unread: Vec<IntroId> = (2..=4u16)
+        .map(|port| park(&mut b, t, v4(9, port), &forged))
+        .collect();
+    for host in [10u8, 11] {
+        let y = park(&mut b, t, v4(host, 1), &forged);
+        let (r, _) = read(&mut b, t, y);
+        assert_eq!(
+            r.expect("fixture: the rubbish claims A at es").as_ref(),
+            a.canonical(),
+            "fixture"
+        );
+    }
+
+    let acc = accept(&mut b, t, c);
+    assert!(acc.result.is_ok(), "DECIDED 7.1: the fall-back answers #0");
+    assert_eq!(
+        answered(&acc.d),
+        (v4(9, 1), init_sender_index(&train[0])),
+        "DECIDED 7.1"
+    );
+    assert_eq!(
+        acc.dh, 10,
+        "PROVISIONAL Q10(b) (W3/W13): 2 verified (4) + 2 walked (4) + ee/se (2) — the ceiling"
+    );
+    assert!(
+        b.present(unread[0]),
+        "PROVISIONAL Q10(b): the oldest K entry is the fifth examined and is not walked"
+    );
+    assert!(
+        !b.present(unread[1]) && !b.present(unread[2]),
+        "PROVISIONAL Q4(b): the two walked rubbish entries are removed"
+    );
+}
+
