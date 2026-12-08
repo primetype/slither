@@ -348,3 +348,26 @@ where
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SoftwareKemProvider, SoftwareProvider};
+
+    /// The per-handshake generator's one construction point leaves the
+    /// caller's sub-seed all zero: the seed lives on in the generator only.
+    #[test]
+    fn software_provider_from_sub_seed_wipes_the_seed() {
+        let mut seed = [0x5a_u8; 32];
+        let _provider = SoftwareProvider::from_sub_seed(&mut seed);
+        assert_eq!(seed, [0u8; 32], "the caller's sub-seed is wiped");
+    }
+
+    /// The KEM provider is built through that construction point and
+    /// leaves the caller's sub-seed all zero the same way.
+    #[test]
+    fn software_kem_provider_from_sub_seed_wipes_the_seed() {
+        let mut seed = [0xa5_u8; 32];
+        let _provider = SoftwareKemProvider::from_sub_seed(&mut seed);
+        assert_eq!(seed, [0u8; 32], "the caller's sub-seed is wiped");
+    }
+}

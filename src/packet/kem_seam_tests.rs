@@ -1540,3 +1540,336 @@ fn ikpsk1_unequal_psks_fail_at_complete() {
     psk_runs::<Psk768Aes>();
     psk_runs::<Psk768Chacha>();
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// The prologue is bound into the handshake (SPEC §5.1)
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A prologue one byte from the ratified one.
+const OTHER_PROLOGUE: &[u8] = b"slither\x02";
+
+/// How a handshake under one pair of prologues ended.
+#[derive(Debug)]
+enum PrologueRun {
+    /// Every verb succeeded and a record opened each way; the session id.
+    Completed(hiss::noise::SessionId),
+    /// `verb` failed with `error`, after the responder had made
+    /// `responder_decaps` decapsulations.
+    Failed {
+        verb: &'static str,
+        error: HandshakeError,
+        responder_decaps: u32,
+    },
+}
+
+/// One handshake on suite `S`, the initiator built on `ini_prologue` and
+/// the responder on `res_prologue`, from the fixed identity seeds: two runs
+/// with the same prologues draw the same coins.
+fn prologue_run<S: KemHandshake<Kem: SoftwareKem>>(
+    psk: &S::Psk,
+    ini_prologue: &[u8],
+    res_prologue: &[u8],
+) -> PrologueRun {
+    let ini = CountingKemIdentity::<S>::seeded(INI_SEED);
+    let res = CountingKemIdentity::<S>::seeded(RES_SEED);
+    let rc = res.counter();
+    let failed = |verb, error| PrologueRun::Failed {
+        verb,
+        error,
+        responder_decaps: rc.decaps(),
+    };
+
+    let (provider, key) = open_id(&ini);
+    let state = S::initiator(provider, ini_prologue, res.public_static().clone());
+    let (msg1, sent) = S::write_msg1(state, key, psk, &PAYLOAD).expect("write_msg1");
+
+    let (provider, key) = open_id(&res);
+    let state = S::responder(provider, res_prologue, key).expect("responder");
+    let mid = match S::read_msg1_intro(state, &msg1) {
+        Ok((_claimed, mid)) => mid,
+        Err(e) => return failed("read_msg1_intro", e),
+    };
+    let read = match S::complete(mid, psk) {
+        Ok((_payload, read)) => read,
+        Err(e) => return failed("complete", e),
+    };
+    let (msg2, pending) = match S::write_msg2(read) {
+        Ok(pair) => pair,
+        Err(e) => return failed("write_msg2", e),
+    };
+    let (mut r_seal, mut r_open) = S::into_unverified_halves(pending, epoch());
+    let transport = match S::read_msg2(sent, &msg2) {
+        Ok(transport) => transport,
+        Err(e) => return failed("read_msg2", e),
+    };
+    let (mut i_seal, mut i_open) = S::into_datagram(transport, epoch());
+
+    let (counter, record) = seal_rec::<S>(&mut i_seal, b"prologue initiator");
+    open_rec::<S>(&mut r_open, counter, &record).expect("initiator record opens");
+    let (counter, record) = seal_rec::<S>(&mut r_seal, b"prologue responder");
+    open_rec::<S>(&mut i_open, counter, &record).expect("responder record opens");
+    assert_eq!(
+        S::session_id(&i_seal),
+        S::session_id(&r_seal),
+        "session ids"
+    );
+    PrologueRun::Completed(S::session_id(&i_seal).clone())
+}
+
+fn completed(run: PrologueRun, what: &str) -> hiss::noise::SessionId {
+    match run {
+        PrologueRun::Completed(id) => id,
+        other => panic!("{what}: expected a completed handshake, got {other:?}"),
+    }
+}
+
+fn prologue_cases<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
+    let name = S::PROTOCOL_NAME;
+
+    // Controls: equal prologues complete, the ratified one and another.
+    let ratified = completed(
+        prologue_run::<S>(psk, constants::PROLOGUE, constants::PROLOGUE),
+        "both ends on constants::PROLOGUE",
+    );
+    let again = completed(
+        prologue_run::<S>(psk, constants::PROLOGUE, constants::PROLOGUE),
+        "both ends on constants::PROLOGUE, again",
+    );
+    assert_eq!(
+        ratified, again,
+        "{name}: the same prologue and the same coins give the same session"
+    );
+    let other = completed(
+        prologue_run::<S>(psk, OTHER_PROLOGUE, OTHER_PROLOGUE),
+        "both ends on one non-default prologue",
+    );
+    assert_ne!(
+        ratified, other,
+        "{name}: the same coins under another prologue give another session: \
+         the prologue is in the handshake hash"
+    );
+
+    // The initiator on the ratified prologue, the responder on another.
+    match prologue_run::<S>(psk, constants::PROLOGUE, OTHER_PROLOGUE) {
+        PrologueRun::Completed(id) => {
+            panic!("{name}: a handshake across unequal prologues completed: {id:?}")
+        }
+        PrologueRun::Failed {
+            verb,
+            error,
+            responder_decaps,
+        } => {
+            eprintln!("{name} unequal prologues: {verb} failed with {error:?}");
+            assert!(
+                !matches!(error, HandshakeError::Crypto(_)),
+                "{name}: no provider fault was injected: {error:?}"
+            );
+            assert_eq!(
+                verb, "read_msg1_intro",
+                "{name}: the responder refuses at the message-1 read"
+            );
+            assert_eq!(
+                responder_decaps, 1,
+                "{name}: the refusal cost the responder exactly one decapsulation"
+            );
+        }
+    }
+}
+
+/// SPEC §5.1: the prologue binds the wire version into the transcript, so
+/// a peer on another prologue fails the handshake cryptographically.
+///
+/// Measured on hiss 0.5.4, on all eight suites: an initiator on
+/// `constants::PROLOGUE` toward a responder on another prologue is refused
+/// at the message-1 read, after the responder's one decapsulation, with
+/// `DecryptionFailed` (printed, not pinned; the sealed `s` is message 1's
+/// first AEAD open). The verb and the decapsulation count are pinned.
+/// Equal prologues complete, on the ratified value and on another, and
+/// the same coins under the two give two sessions.
+#[test]
+fn unequal_prologues_fail_at_the_message_1_read() {
+    prologue_cases::<Ik1024Aes>(&());
+    prologue_cases::<Ik1024Chacha>(&());
+    prologue_cases::<Psk1024Aes>(&shared_psk());
+    prologue_cases::<Psk1024Chacha>(&shared_psk());
+    prologue_cases::<Ik768Aes>(&());
+    prologue_cases::<Ik768Chacha>(&());
+    prologue_cases::<Psk768Aes>(&shared_psk());
+    prologue_cases::<Psk768Chacha>(&shared_psk());
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Records are bound to their associated data
+// ═══════════════════════════════════════════════════════════════════════
+
+const AD_A: &[u8] = b"slither kem seam ad a";
+const AD_B: &[u8] = b"slither kem seam ad b";
+
+/// Seal one record under `AD_A`; it must not open under `AD_B`, and must
+/// then open under `AD_A` at the same counter on the same receive half.
+fn ad_one_way<S: KemHandshake>(seal: &mut S::Seal, open: &mut S::Open, way: &str) {
+    let plaintext = b"associated data binds this record";
+    let mut record = vec![0u8; plaintext.len() + S::AEAD_TAG_LEN];
+    let (counter, n) = S::seal(seal, AD_A, plaintext, &mut record).expect("seal under AD a");
+    record.truncate(n);
+
+    let mut out = vec![0u8; record.len()];
+    let wrong = S::open(open, counter, AD_B, &record, &mut out);
+    eprintln!("{} {way}: open under AD b: {wrong:?}", S::PROTOCOL_NAME);
+    assert!(
+        wrong.is_err(),
+        "{way}: a record sealed under AD a opened under AD b"
+    );
+
+    let mut out = vec![0u8; record.len()];
+    let n = S::open(open, counter, AD_A, &record, &mut out)
+        .unwrap_or_else(|e| panic!("{way}: the record no longer opens under AD a: {e:?}"));
+    assert_eq!(&out[..n], plaintext, "{way}: plaintext");
+}
+
+fn ad_cases<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
+    let ini = CountingKemIdentity::<S>::seeded(INI_SEED);
+    let res = CountingKemIdentity::<S>::seeded(RES_SEED);
+    let (msg1, sent) = begin::<S, _>(&ini, res.public_static(), psk);
+    let (_claimed, mid) = intro::<S, _>(&res, &msg1);
+    let (_payload, msg2, mut r_seal, mut r_open) = finish::<S, Cp>(mid, psk);
+    let transport = S::read_msg2(sent, &msg2).expect("read_msg2");
+    let (mut i_seal, mut i_open) = S::into_datagram(transport, epoch());
+
+    ad_one_way::<S>(&mut i_seal, &mut r_open, "initiator to responder");
+    ad_one_way::<S>(&mut r_seal, &mut i_open, "responder to initiator");
+}
+
+/// A record sealed under one associated data does not open under another,
+/// the refused open leaves the receive half usable, and the record then
+/// opens under its own associated data. Both directions.
+#[test]
+fn records_open_only_under_their_associated_data() {
+    ad_cases::<Ik1024Aes>(&());
+    ad_cases::<Psk1024Chacha>(&shared_psk());
+    ad_cases::<Ik768Chacha>(&());
+    ad_cases::<Psk768Aes>(&shared_psk());
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// The counting KEM provider does what its documentation says
+// ═══════════════════════════════════════════════════════════════════════
+
+type FixtureKem = hiss::noise::MlKem768;
+type FixtureCiphertext = <FixtureKem as hiss::curve::KemCurve>::Ciphertext;
+type FixtureKey = KemPrivateKeyOf<SoftwareKemIdentity<Ik768Aes>>;
+
+/// A software provider, its identity's static-key handle, and a ciphertext
+/// encapsulated to that static, for direct provider calls.
+fn fixture_parts() -> (SoftwareKemProvider, FixtureKey, FixtureCiphertext) {
+    let id = SoftwareKemIdentity::<Ik768Aes>::generate(ChaCha20Rng::from_seed(RES_SEED))
+        .expect("generate");
+    let (mut sender, _) = open_id(&id);
+    let (ciphertext, _secret) =
+        hiss::provider::KemProvider::<FixtureKem>::encapsulate(&mut sender, id.public_static())
+            .expect("encapsulate");
+    let (provider, key) = open_id(&id);
+    (provider, key, ciphertext)
+}
+
+/// `fail_next_decaps` replaces the armed count rather than adding to it:
+/// arming 2 then 1 leaves one fault, which fires once, and arming 0 disarms.
+#[test]
+fn fail_next_decaps_replaces_the_armed_count() {
+    let (inner, key, ciphertext) = fixture_parts();
+    let counter = KemCounter::new();
+    let provider = counter.provider(inner);
+
+    counter.fail_next_decaps(2);
+    counter.fail_next_decaps(1);
+    assert_eq!(
+        counter.faults_armed(),
+        1,
+        "the second arming replaced the first"
+    );
+    let first =
+        hiss::provider::KemProvider::<FixtureKem>::decapsulate(&provider, &key, &ciphertext);
+    assert!(
+        matches!(first, Err(KemFault::Injected)),
+        "the one armed fault fires"
+    );
+    let second =
+        hiss::provider::KemProvider::<FixtureKem>::decapsulate(&provider, &key, &ciphertext);
+    assert!(second.is_ok(), "no second fault was armed");
+    assert_eq!(
+        (counter.faults_fired(), counter.faults_armed()),
+        (1, 0),
+        "fired, armed"
+    );
+
+    counter.fail_next_decaps(3);
+    counter.fail_next_decaps(0);
+    assert_eq!(counter.faults_armed(), 0, "arming 0 disarms");
+    let third =
+        hiss::provider::KemProvider::<FixtureKem>::decapsulate(&provider, &key, &ciphertext);
+    assert!(third.is_ok(), "a disarmed counter fails nothing");
+    assert_eq!(counter.faults_fired(), 1, "no fault fired after disarming");
+}
+
+/// `calls()` counts every provider method, `generate_static_key` included,
+/// one call each; `encaps()` and `decaps()` count only their own method.
+#[test]
+fn counting_provider_counts_every_method_in_calls() {
+    use hiss::provider::{CryptoKeyProvider, KemProvider};
+
+    let (inner, _key, _ciphertext) = fixture_parts();
+    let counter = KemCounter::new();
+    let mut provider = counter.provider(inner);
+    assert_eq!(tri(&counter), (0, 0, 0));
+
+    let static_key = CryptoKeyProvider::<FixtureKem>::generate_static_key(&mut provider)
+        .expect("generate_static_key");
+    assert_eq!(tri(&counter), (1, 0, 0), "after generate_static_key");
+    let _ephemeral = CryptoKeyProvider::<FixtureKem>::generate_ephemeral_key(&mut provider)
+        .expect("generate_ephemeral_key");
+    assert_eq!(tri(&counter), (2, 0, 0), "after generate_ephemeral_key");
+    let public =
+        CryptoKeyProvider::<FixtureKem>::public_key(&provider, &static_key).expect("public_key");
+    assert_eq!(tri(&counter), (3, 0, 0), "after public_key");
+    let (ciphertext, _secret) =
+        KemProvider::<FixtureKem>::encapsulate(&mut provider, &public).expect("encapsulate");
+    assert_eq!(tri(&counter), (4, 1, 0), "after encapsulate");
+    KemProvider::<FixtureKem>::decapsulate(&provider, &static_key, &ciphertext)
+        .expect("decapsulate");
+    assert_eq!(tri(&counter), (5, 1, 1), "after decapsulate");
+}
+
+/// An armed fault fails the decapsulation without reaching the inner
+/// provider: with two counters nested, the outer one armed, the inner one
+/// sees no call; the next, unarmed decapsulation reaches it.
+#[test]
+fn armed_fault_never_reaches_the_inner_provider() {
+    let (software, key, ciphertext) = fixture_parts();
+    let inner = KemCounter::new();
+    let outer = KemCounter::new();
+    let provider = outer.provider(inner.provider(software));
+
+    outer.fail_next_decaps(1);
+    let faulted =
+        hiss::provider::KemProvider::<FixtureKem>::decapsulate(&provider, &key, &ciphertext);
+    assert!(
+        matches!(faulted, Err(KemFault::Injected)),
+        "the outer fault fires"
+    );
+    assert_eq!(tri(&outer), (1, 0, 1), "the outer counter saw the call");
+    assert_eq!(
+        tri(&inner),
+        (0, 0, 0),
+        "the faulted call never reached the inner provider"
+    );
+
+    let passed =
+        hiss::provider::KemProvider::<FixtureKem>::decapsulate(&provider, &key, &ciphertext);
+    assert!(passed.is_ok(), "the unarmed call succeeds");
+    assert_eq!(tri(&outer), (2, 0, 2), "outer after the unarmed call");
+    assert_eq!(
+        tri(&inner),
+        (1, 0, 1),
+        "the unarmed call reached the inner provider"
+    );
+}
