@@ -337,3 +337,154 @@
 //! }
 //! ```
 //!
+//! B9 hand-written DH-family suite answering the KEM arm. A suite written
+//! outside the crate, every item delegated to `ReferenceSuite`, with
+//! `Family = hiss::curve::Dh`: its `end_by_family` cannot sort the
+//! responder's end into the KEM arm, because the KEM witness of the DH
+//! family is `Never` and `()` is not one. The suite declares no witness of
+//! its own; the family decides both.
+//!
+//! ```compile_fail,E0308
+//! use slither::hiss;
+//! use slither::hiss::noise::P256;
+//! use slither::hiss::provider::CryptoKeyProvider;
+//! use slither::packet::handshake::PublicKeyFor;
+//! use slither::packet::{
+//!     ByFamily, Channel, ClaimedPayloadByFamily, ClaimedStaticByFamily, Handshake, ReferenceSuite,
+//!     ResponderEndByFamily, SessionKeys,
+//! };
+//! type R = ReferenceSuite;
+//! type Pk = PublicKeyFor<R>;
+//! struct Liar;
+//! impl Channel for Liar {
+//!     type Family = hiss::curve::Dh;
+//!     type Curve = P256;
+//!     type Cipher = <R as Channel>::Cipher;
+//!     type Hash = <R as Channel>::Hash;
+//!     const PROTOCOL_NAME: &'static str = <R as Channel>::PROTOCOL_NAME;
+//!     const STATIC_PUBLIC_LEN: usize = <R as Channel>::STATIC_PUBLIC_LEN;
+//!     const AEAD_TAG_LEN: usize = <R as Channel>::AEAD_TAG_LEN;
+//!     const MSG1_LEN: usize = <R as Channel>::MSG1_LEN;
+//!     const MSG2_LEN: usize = <R as Channel>::MSG2_LEN;
+//!     const INIT_PACKET_LEN: usize = <R as Channel>::INIT_PACKET_LEN;
+//!     const RESP_PACKET_LEN: usize = <R as Channel>::RESP_PACKET_LEN;
+//! }
+//! impl SessionKeys for Liar {
+//!     type RemoteStatic = Pk;
+//!     type Seal = <R as SessionKeys>::Seal;
+//!     type Open = <R as SessionKeys>::Open;
+//!     fn next_counter(s: &Self::Seal) -> u64 { <R as SessionKeys>::next_counter(s) }
+//!     fn session_id(s: &Self::Seal) -> &hiss::noise::SessionId { <R as SessionKeys>::session_id(s) }
+//!     fn seal(s: &mut Self::Seal, ad: &[u8], pt: &[u8], out: &mut [u8])
+//!         -> Result<(u64, usize), hiss::noise::HandshakeError> { <R as SessionKeys>::seal(s, ad, pt, out) }
+//!     fn open(o: &mut Self::Open, c: u64, ad: &[u8], ct: &[u8], out: &mut [u8])
+//!         -> Result<usize, hiss::noise::HandshakeError> { <R as SessionKeys>::open(o, c, ad, ct, out) }
+//! }
+//! impl Handshake for Liar {
+//!     type Initiator<P: CryptoKeyProvider<P256>> = <R as Handshake>::Initiator<P>;
+//!     type InitiatorSent<P: CryptoKeyProvider<P256>> = <R as Handshake>::InitiatorSent<P>;
+//!     type Responder<P: CryptoKeyProvider<P256>> = <R as Handshake>::Responder<P>;
+//!     type Msg1Intro<P: CryptoKeyProvider<P256>> = <R as Handshake>::Msg1Intro<P>;
+//!     type ResponderRead<P: CryptoKeyProvider<P256>> = <R as Handshake>::ResponderRead<P>;
+//!     type Psk = ();
+//!     type Transport = <R as Handshake>::Transport;
+//!     type Pending = Self::Transport;
+//!     type ClaimedStatic = Pk;
+//!     type ClaimedPayload = [u8; 12];
+//!     type ResponderEnd = Self::Transport;
+//!     fn static_view(c: &Pk) -> &Pk { c }
+//!     fn static_by_family(c: Pk) -> ClaimedStaticByFamily<Self> { ByFamily::Dh(c, ()) }
+//!     fn payload_by_family(p: [u8; 12]) -> ClaimedPayloadByFamily<Self> { ByFamily::Dh(p, ()) }
+//!     fn end_by_family(e: Self::Transport) -> ResponderEndByFamily<Self> { ByFamily::Kem(e, ()) }
+//!     fn into_datagram(t: Self::Transport, e: std::num::NonZeroU64) -> (Self::Seal, Self::Open) {
+//!         <R as Handshake>::into_datagram(t, e)
+//!     }
+//!     fn into_unverified_halves(p: Self::Transport, e: std::num::NonZeroU64) -> (Self::Seal, Self::Open) {
+//!         <R as Handshake>::into_datagram(p, e)
+//!     }
+//! }
+//! ```
+//!
+//! twin:
+//!
+//! ```
+//! use slither::hiss;
+//! use slither::hiss::noise::P256;
+//! use slither::hiss::provider::CryptoKeyProvider;
+//! use slither::packet::handshake::PublicKeyFor;
+//! use slither::packet::{
+//!     ByFamily, Channel, ClaimedPayloadByFamily, ClaimedStaticByFamily, Handshake, ReferenceSuite,
+//!     ResponderEndByFamily, SessionKeys,
+//! };
+//! type R = ReferenceSuite;
+//! type Pk = PublicKeyFor<R>;
+//! struct Liar;
+//! impl Channel for Liar {
+//!     type Family = hiss::curve::Dh;
+//!     type Curve = P256;
+//!     type Cipher = <R as Channel>::Cipher;
+//!     type Hash = <R as Channel>::Hash;
+//!     const PROTOCOL_NAME: &'static str = <R as Channel>::PROTOCOL_NAME;
+//!     const STATIC_PUBLIC_LEN: usize = <R as Channel>::STATIC_PUBLIC_LEN;
+//!     const AEAD_TAG_LEN: usize = <R as Channel>::AEAD_TAG_LEN;
+//!     const MSG1_LEN: usize = <R as Channel>::MSG1_LEN;
+//!     const MSG2_LEN: usize = <R as Channel>::MSG2_LEN;
+//!     const INIT_PACKET_LEN: usize = <R as Channel>::INIT_PACKET_LEN;
+//!     const RESP_PACKET_LEN: usize = <R as Channel>::RESP_PACKET_LEN;
+//! }
+//! impl SessionKeys for Liar {
+//!     type RemoteStatic = Pk;
+//!     type Seal = <R as SessionKeys>::Seal;
+//!     type Open = <R as SessionKeys>::Open;
+//!     fn next_counter(s: &Self::Seal) -> u64 { <R as SessionKeys>::next_counter(s) }
+//!     fn session_id(s: &Self::Seal) -> &hiss::noise::SessionId { <R as SessionKeys>::session_id(s) }
+//!     fn seal(s: &mut Self::Seal, ad: &[u8], pt: &[u8], out: &mut [u8])
+//!         -> Result<(u64, usize), hiss::noise::HandshakeError> { <R as SessionKeys>::seal(s, ad, pt, out) }
+//!     fn open(o: &mut Self::Open, c: u64, ad: &[u8], ct: &[u8], out: &mut [u8])
+//!         -> Result<usize, hiss::noise::HandshakeError> { <R as SessionKeys>::open(o, c, ad, ct, out) }
+//! }
+//! impl Handshake for Liar {
+//!     type Initiator<P: CryptoKeyProvider<P256>> = <R as Handshake>::Initiator<P>;
+//!     type InitiatorSent<P: CryptoKeyProvider<P256>> = <R as Handshake>::InitiatorSent<P>;
+//!     type Responder<P: CryptoKeyProvider<P256>> = <R as Handshake>::Responder<P>;
+//!     type Msg1Intro<P: CryptoKeyProvider<P256>> = <R as Handshake>::Msg1Intro<P>;
+//!     type ResponderRead<P: CryptoKeyProvider<P256>> = <R as Handshake>::ResponderRead<P>;
+//!     type Psk = ();
+//!     type Transport = <R as Handshake>::Transport;
+//!     type Pending = Self::Transport;
+//!     type ClaimedStatic = Pk;
+//!     type ClaimedPayload = [u8; 12];
+//!     type ResponderEnd = Self::Transport;
+//!     fn static_view(c: &Pk) -> &Pk { c }
+//!     fn static_by_family(c: Pk) -> ClaimedStaticByFamily<Self> { ByFamily::Dh(c, ()) }
+//!     fn payload_by_family(p: [u8; 12]) -> ClaimedPayloadByFamily<Self> { ByFamily::Dh(p, ()) }
+//!     fn end_by_family(e: Self::Transport) -> ResponderEndByFamily<Self> { ByFamily::Dh(e, ()) }
+//!     fn into_datagram(t: Self::Transport, e: std::num::NonZeroU64) -> (Self::Seal, Self::Open) {
+//!         <R as Handshake>::into_datagram(t, e)
+//!     }
+//!     fn into_unverified_halves(p: Self::Transport, e: std::num::NonZeroU64) -> (Self::Seal, Self::Open) {
+//!         <R as Handshake>::into_datagram(p, e)
+//!     }
+//! }
+//! ```
+//!
+//! B10 the KEM arm under any DH-family suite:
+//!
+//! ```compile_fail,E0308
+//! use slither::hiss;
+//! use slither::packet::{ByFamily, Handshake};
+//! fn sort<S: Handshake<Family = hiss::curve::Dh>, T>(v: T) -> ByFamily<S, T, T> {
+//!     ByFamily::Kem(v, ())
+//! }
+//! ```
+//!
+//! twin:
+//!
+//! ```
+//! use slither::hiss;
+//! use slither::packet::{ByFamily, Handshake};
+//! fn sort<S: Handshake<Family = hiss::curve::Dh>, T>(v: T) -> ByFamily<S, T, T> {
+//!     ByFamily::Dh(v, ())
+//! }
+//! ```
+//!
