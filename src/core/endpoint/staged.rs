@@ -508,8 +508,8 @@ impl<I: Identity> Endpoint<I> {
                 }
                 Ok(claimed)
             }
-            // KEM arm, built by slice S4 (KEM stage-0)
-            // (rulings 290-292). A KEM suite's claim is a hiss `Claimed` that may be
+            // KEM arm, built by slice S4 (KEM stage-0).
+            // A KEM suite's claim is a hiss `Claimed` that may be
             // read only to refuse (ruling 291); storing or surfacing it is a
             // later slice's design. Until then it takes the refusal arm
             // below: the entry is destroyed and the verb answers
@@ -1166,8 +1166,8 @@ impl<I: Identity> Endpoint<I> {
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
-            // KEM arm, built by slice S5 (to confirmation)
-            // (rulings 290-292). A KEM payload is still the claimed initiator's word
+            // KEM arm, built by slice S5 (to confirmation).
+            // A KEM payload is still the claimed initiator's word
             // (ruling 291): it is refused here as a failed proof. Never
             // reached on a DH suite.
             ByFamily::Kem(..) => return Proof::TailFailed,
@@ -1356,8 +1356,8 @@ impl<I: Identity> Endpoint<I> {
         };
         let transport = match <I::Suite as Handshake>::end_by_family(transport) {
             ByFamily::Dh(transport, _) => transport,
-            // KEM arm, built by slice S5 (to confirmation)
-            // (rulings 290-292). A KEM responder ends unconfirmed (ruling 292: no
+            // KEM arm, built by slice S5 (to confirmation).
+            // A KEM responder ends unconfirmed (ruling 292: no
             // Connection before the initiator's first authenticated
             // packet). Refused as W8's write failure is; no connection is
             // built. Never reached on a DH suite.

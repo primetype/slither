@@ -258,8 +258,8 @@ impl<I: Identity> Endpoint<I> {
                 claimed,
                 mid: Box::new(mid),
             },
-            // KEM arm, built by slice S4/S7 (KEM stage-0, simultaneous open)
-            // (rulings 290-292). A KEM claim may be read only to refuse (ruling
+            // KEM arm, built by slice S4/S7 (KEM stage-0, simultaneous open).
+            // A KEM claim may be read only to refuse (ruling
             // 291); it is not carried. Answered as a malformed message 1.
             // Never reached on a DH suite.
             Ok((ByFamily::Kem(..), _)) | Err(_) => EagerRead::Malformed,
@@ -495,8 +495,8 @@ impl<I: Identity> Endpoint<I> {
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
-            // KEM arm, built by slice S7 (simultaneous open)
-            // (rulings 290-292). A KEM payload is still a claim (ruling 291): a
+            // KEM arm, built by slice S7 (simultaneous open).
+            // A KEM payload is still a claim (ruling 291): a
             // silent drop, the pending untouched. Never reached on a DH
             // suite.
             ByFamily::Kem(..) => return,
@@ -560,8 +560,8 @@ impl<I: Identity> Endpoint<I> {
         };
         let transport = match <I::Suite as Handshake>::end_by_family(transport) {
             ByFamily::Dh(transport, _) => transport,
-            // KEM arm, built by slice S7 (simultaneous open)
-            // (rulings 290-292). A KEM responder ends unconfirmed (ruling 292): a
+            // KEM arm, built by slice S7 (simultaneous open).
+            // A KEM responder ends unconfirmed (ruling 292): a
             // silent drop before anything is committed, the pending
             // untouched. Never reached on a DH suite.
             ByFamily::Kem(..) => return,
