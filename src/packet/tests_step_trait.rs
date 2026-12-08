@@ -803,7 +803,7 @@ fn no_send_or_sync_bound_on_the_family_seam() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The seam's visibility: hidden items stay hidden
+// The seam's visibility: hidden items stay hidden, KEM items stay private
 // ═══════════════════════════════════════════════════════════════════════
 
 /// The sentence every doc-hidden seam item's doc carries.
@@ -905,4 +905,97 @@ fn the_seam_items_stay_doc_hidden() {
         }
     }
     assert_eq!(checked, 22, "the contract's doc-hidden list, every item");
+}
+
+/// "No KEM item is exported": every module that holds a KEM item stays
+/// `pub(crate)`, the KEM stamp's macros are not exported, and no public
+/// re-export names a KEM item. Broken: `pub mod kem_suite` (with
+/// `KemChannel` made `pub`, it is nameable from outside), `pub mod kem`,
+/// `#[macro_export]` on a stamp, or a `pub use` of a KEM item. Only
+/// `cargo doc -D warnings` sees the first two, and only while those
+/// modules' docs happen to link private items.
+#[test]
+fn no_kem_item_is_exported() {
+    let declarations = [
+        ("src/packet/mod.rs", include_str!("mod.rs"), "fragment"),
+        ("src/packet/mod.rs", include_str!("mod.rs"), "kem_gate"),
+        ("src/packet/mod.rs", include_str!("mod.rs"), "kem_handshake"),
+        ("src/packet/mod.rs", include_str!("mod.rs"), "kem_suite"),
+        ("src/identity.rs", include_str!("../identity.rs"), "kem"),
+        (
+            "src/testutil/mod.rs",
+            include_str!("../testutil/mod.rs"),
+            "kem",
+        ),
+    ];
+    for (file, src, module) in declarations {
+        let code = code_of(src);
+        let declared: Vec<&str> = code
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                l.split_whitespace()
+                    .skip_while(|w| *w != "mod")
+                    .nth(1)
+                    .is_some_and(|name| name.trim_end_matches([';', '{']) == module)
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [format!("pub(crate) mod {module};").as_str()],
+            "{file}: module `{module}` is no longer pub(crate)"
+        );
+    }
+    let constants = code_of(include_str!("../constants.rs"));
+    assert_eq!(
+        constants
+            .lines()
+            .filter(|l| l.trim_start().contains("mod kem"))
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["pub(crate) mod kem {"],
+        "src/constants.rs: module `kem` is no longer pub(crate)"
+    );
+
+    for (file, src) in [
+        ("src/packet/kem_suite.rs", include_str!("kem_suite.rs")),
+        (
+            "src/packet/kem_handshake.rs",
+            include_str!("kem_handshake.rs"),
+        ),
+        ("src/identity/kem.rs", include_str!("../identity/kem.rs")),
+    ] {
+        assert_eq!(
+            code_of(src).matches("macro_export").count(),
+            0,
+            "{file}: a KEM macro is exported"
+        );
+    }
+
+    let roots = [
+        ("src/lib.rs", code_of(include_str!("../lib.rs"))),
+        ("src/prelude.rs", code_of(include_str!("../prelude.rs"))),
+        ("src/packet/mod.rs", code_of(include_str!("mod.rs"))),
+        ("src/identity.rs", code_of(include_str!("../identity.rs"))),
+        (
+            "src/testutil/mod.rs",
+            code_of(include_str!("../testutil/mod.rs")),
+        ),
+        ("src/constants.rs", constants.clone()),
+    ];
+    let mut reexports = 0;
+    for (file, code) in &roots {
+        for (at, _) in code.match_indices("pub use ") {
+            let statement = &code[at..at + code[at..].find(';').expect("a `use` ends")];
+            assert!(
+                !statement.to_ascii_lowercase().contains("kem"),
+                "{file}: a public re-export names a KEM item: {statement}"
+            );
+            reexports += 1;
+        }
+    }
+    assert!(
+        reexports >= 10,
+        "the re-export scan found {reexports} `pub use` statements, so it would pass on nothing"
+    );
 }
