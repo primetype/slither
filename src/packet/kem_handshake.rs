@@ -228,10 +228,11 @@ pub(crate) trait KemHandshake: KemChannel {
     /// The responder's split: hiss's `PendingTransport::into_unverified`,
     /// then `into_datagram_with_epoch(epoch_size)`, in one expression
     /// (ruling 291). The halves it returns are the session's, but its
-    /// initiator is unproven until confirmation, which ruling 291 defines as
-    /// the first record from the initiator that opens under the responder's
-    /// receive half and is marked fresh by §7.2's replay window. Taking
-    /// confirmation is the endpoint core's, not this seam's.
+    /// initiator is unproven until confirmation, which ruling 290 defines
+    /// (and ruling 291 restates) as the first record from the initiator
+    /// that opens under the responder's receive half and is marked fresh by
+    /// §7.2's replay window. Taking confirmation is the endpoint core's, not
+    /// this seam's.
     ///
     /// Nothing here can release a claim: the datagram halves have no
     /// `vouch`, and the transport they are split from, having passed
