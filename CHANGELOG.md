@@ -123,7 +123,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new trait: `<S as HandshakeSteps<P>>::responder`, or
   `use slither::packet::HandshakeSteps;`. The DH suites `channel!` and
   `channel_psk!` declare implement it for every `DhProvider` of their
-  curve.
+  curve. A hand-written `Handshake` impl moves its seven steps into an
+  `impl<P: DhProvider<…>> HandshakeSteps<P>` and must provide the
+  per-family items `Handshake` now carries (E0046); those items are not
+  public API and may change until the KEM publication slice.
 
 - **Breaking: `Identity::Suite` is bounded `HandshakeSteps<Self::Provider>`
   and `Identity::Provider` is bounded `CryptoKeyProvider<CurveOf<Self>>`**
