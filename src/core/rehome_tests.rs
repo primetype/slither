@@ -2704,3 +2704,30 @@ fn c_r6_a_read_rubbish_claim_in_the_chains_own_source_key_is_never_walked() {
     assert_eq!(dh, 1, "DECIDED 7.3: its own mid-state was intact");
 }
 
+/// **C-G4** — W2's Stale disposes of c on the refusal branch (W12: "revert
+/// c's provisional record"), observed once the newer handle's record no
+/// longer masks c's: reject the newer handle and A's guard must be exactly
+/// as it was before either chain was laddered.
+///
+/// Broken: a W2 Stale that COMMITS c's record instead (mutant M14a): a
+/// permanent committed `t_c` for a refused chain, `greatest` = `Some(t_c)`.
+#[test]
+fn c_g4_a_w2_stale_reverts_cs_record_provisional_q12a() {
+    let t = t0();
+    let (mut a, mut b) = pair(t);
+    let train = msg1_train(&mut a, t, &b, 2);
+    let pre = snap(&b, a.canonical());
+    let (c, _t0) = ladder(&mut b, t, v4(9, 1), &train[0]);
+    let (n, _t1) = ladder(&mut b, t, v4(9, 2), &train[1]);
+
+    let acc = accept(&mut b, t, c);
+    assert!(is_stale(&acc), "DECIDED 7.3 (W2)");
+    b.ep.reject(t, n);
+    let _ = b.drain();
+    assert_eq!(
+        snap(&b, a.canonical()),
+        pre,
+        "RATIFIED §6.4 revert-on-Stale (W12) + PROVISIONAL Q12(a) G1: nothing of c or #1 remains"
+    );
+}
+
