@@ -108,6 +108,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `testutil::CountingIdentity<S>` — a field, an `impl`, a function
   signature — must carry the same bound.
 
+- **Breaking: the seven handshake steps moved from `packet::Handshake` to
+  the new `packet::HandshakeSteps<P>`**, which takes the key provider as a
+  type parameter and requires `Handshake`. `initiator`, `write_msg1`,
+  `read_msg2`, `responder`, `read_msg1_intro`, `complete` and `write_msg2`
+  are its methods; `Handshake` keeps the state types (`Initiator<P>`,
+  `InitiatorSent<P>`, `Responder<P>`, `Msg1Intro<P>`, `ResponderRead<P>`,
+  now bounded on `hiss::provider::CryptoKeyProvider`), `Psk`, `Transport`
+  and `into_datagram`, so `S: Handshake` bounds and paths to the state
+  types compile unchanged. Code that calls a step adds a bound naming its
+  provider, `S: HandshakeSteps<P>`, one per provider type. A path through
+  `Handshake` (`<S as Handshake>::responder`, E0576) or a call with only
+  `Handshake` imported (E0599, on a generic or a concrete suite) must name
+  the new trait: `<S as HandshakeSteps<P>>::responder`, or
+  `use slither::packet::HandshakeSteps;`. The DH suites `channel!` and
+  `channel_psk!` declare implement it for every `DhProvider` of their
+  curve.
+
+- **Breaking: `Identity::Suite` is bounded `HandshakeSteps<Self::Provider>`
+  and `Identity::Provider` is bounded `CryptoKeyProvider<CurveOf<Self>>`**
+  (they were `Handshake` and `DhProvider<CurveOf<Self>>`). An `Identity`
+  impl generic over its suite adds `S: HandshakeSteps<…>` for its provider
+  (E0277). Generic code that uses `I::Provider` as a DH provider states it:
+  `I::Provider: DhProvider<CurveOf<I>>` with `CurveOf<I>: DhCurve`.
+  `SoftwareIdentity<S>` implements `Identity` where
+  `S: Handshake<Curve: SoftwareCurve> + HandshakeSteps<SoftwareProvider>`,
+  and `testutil::CountingIdentity<S>` (feature `test-util`) also asks
+  `S: HandshakeSteps<CountingProvider<SoftwareProvider>>`; every suite
+  `channel!` declares satisfies both. Generic code over the suite that
+  takes the handshake's claimed static as the peer's public key states
+  `Handshake<ClaimedStatic = PublicKeyOf<I>>` (E0308); that associated
+  type, and the other per-family items the trait now carries, are not
+  public API and may change until the KEM publication slice.
+
+- **Breaking: `Channel::Curve` is bounded `hiss::curve::Curve` (it was
+  `DhCurve`) and must belong to the suite's family**, which `channel!` and
+  `channel_psk!` declare. Generic code that needs a DH curve states
+  `S: Channel<Curve: DhCurve>` (E0277). A hand-written `Channel` impl adds
+  `type Family = hiss::curve::Dh;` (E0046).
+
+- **Breaking: `shell::Proven<I>`, `Claimed::authenticate` and
+  `Claimed::authenticate_with` require `CurveOf<I>: hiss::curve::DhCurve`.**
+  Generic code that names `Proven<I>` or calls `authenticate` carries that
+  bound (E0277); code on a concrete suite is unchanged. No wire byte moves.
+
 - **Breaking: `SoftwareIdentityError` is generic over the curve's key
   error**, `SoftwareIdentityError<E = hiss::curve::p256::Error>`. The bare
   name still means the P-256 error, so P-256 code compiles unchanged; on

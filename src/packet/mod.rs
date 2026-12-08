@@ -63,6 +63,11 @@ mod kem_tests;
 #[cfg(test)]
 mod tests;
 
+// INTEGRATION (seam part two): uncomment when src/packet/tests_step_trait.rs
+// exists.
+// #[cfg(test)]
+// mod tests_step_trait;
+
 use packtool::{Packed, View};
 
 use crate::constants;

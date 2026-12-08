@@ -388,6 +388,11 @@ pub(crate) mod core;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testutil;
 
+// INTEGRATION (seam part two): uncomment when src/doc_family_seam.rs
+// exists.
+// #[cfg(doctest)]
+// mod doc_family_seam;
+
 /// A completed session's channel binding — **hiss's type, re-exported**.
 ///
 /// **[RATIFIED 2026/08/15 — ruling 89]** `SessionId` is
