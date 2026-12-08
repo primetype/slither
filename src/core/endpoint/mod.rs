@@ -99,6 +99,7 @@ use crate::error::ConnectError;
 use crate::identity::{Identity, PublicKeyOf};
 use crate::packet::{Handshake, HandshakeSteps, Inbound, Mac1Key, classify};
 
+use self::bucket::IntroBucket;
 use self::guard::TimestampGuard;
 use self::intro_queue::{Arrival, IntroEntry, IntroQueue};
 use self::staged::InitiatorSent;
@@ -186,6 +187,9 @@ pub(crate) struct Endpoint<I: Identity> {
     rng: ChaCha20Rng,
     outputs: VecDeque<EndpointOutput<I::Suite>>,
     intros: IntroQueue<I>,
+    /// Ruling 302's one endpoint-wide token bucket, charged by
+    /// [`charge_message1`](Endpoint::charge_message1) and nothing else.
+    bucket: IntroBucket,
     guard: TimestampGuard,
     indices: IndexTables,
     statics: StaticMap,
@@ -209,10 +213,13 @@ impl<I: Identity> Endpoint<I> {
     /// spend rests on — and that is why this core is crate-internal in this
     /// slice: publishing the constructor is a decision for the slice that
     /// has an opinion about the public surface.
-    pub(crate) fn new(_now: Instant, config: Config, identity: I, rng_seed: [u8; 32]) -> Self {
+    ///
+    /// `now` is the instant ruling 302's bucket starts full at.
+    pub(crate) fn new(now: Instant, config: Config, identity: I, rng_seed: [u8; 32]) -> Self {
         let our_static_bytes = identity.public_static().as_ref().to_vec();
         let our_mac1 = Mac1Key::derive(&our_static_bytes);
         let intros = IntroQueue::new(config.intro_queue_cap(), config.intro_max_per_source());
+        let bucket = IntroBucket::new(now, config.intro_rate(), config.intro_burst());
         Self {
             config,
             identity,
@@ -221,6 +228,7 @@ impl<I: Identity> Endpoint<I> {
             rng: ChaCha20Rng::from_seed(rng_seed),
             outputs: VecDeque::new(),
             intros,
+            bucket,
             guard: TimestampGuard::default(),
             indices: IndexTables::default(),
             statics: StaticMap::default(),
@@ -233,6 +241,14 @@ impl<I: Identity> Endpoint<I> {
     /// Our static's canonical §2.4 octets.
     pub(crate) fn our_static(&self) -> &[u8] {
         &self.our_static_bytes
+    }
+
+    /// Message 1s ruling 302's bucket has dropped since this endpoint was
+    /// built: one endpoint-wide count, keyed on nothing, saturating at
+    /// `u64::MAX`. It is readable at any time, and it is the only record of
+    /// a drop: there is no trace event per drop (ruling 308).
+    pub(crate) fn intro_rate_drops(&self) -> u64 {
+        self.bucket.dropped()
     }
 
     /// §17.1's recorded greatest initiation timestamp for a peer static.

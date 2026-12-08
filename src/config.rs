@@ -166,10 +166,16 @@ impl WallClock for SystemClock {
 /// in as many words ("configurable in `Config`"). `INTRO_TTL` is **not** —
 /// it remains a ratified admission timer. Ruling 282 separately admits a
 /// validated [`TimingProfile`] for established-session liveness only.
+/// Ruling 302's endpoint-wide token bucket on inbound message 1s is
+/// configured beside the queue bounds, by
+/// [`with_intro_rate`](Self::with_intro_rate) and
+/// [`with_intro_burst`](Self::with_intro_burst).
 #[derive(Clone)]
 pub struct Config {
     intro_queue_cap: usize,
     intro_max_per_source: usize,
+    intro_rate: u32,
+    intro_burst: u32,
     epoch_size: NonZeroU64,
     stream_window: u64,
     connection_window: u64,
@@ -182,6 +188,8 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("intro_queue_cap", &self.intro_queue_cap)
             .field("intro_max_per_source", &self.intro_max_per_source)
+            .field("intro_rate", &self.intro_rate)
+            .field("intro_burst", &self.intro_burst)
             .field("epoch_size", &self.epoch_size)
             .field("stream_window", &self.stream_window)
             .field("connection_window", &self.connection_window)
@@ -195,6 +203,8 @@ impl Default for Config {
         Self {
             intro_queue_cap: constants::INTRO_QUEUE_CAP,
             intro_max_per_source: constants::INTRO_MAX_PER_SOURCE,
+            intro_rate: Config::DEFAULT_INTRO_RATE,
+            intro_burst: Config::DEFAULT_INTRO_BURST,
             epoch_size: Config::DEFAULT_EPOCH_SIZE,
             stream_window: Config::DEFAULT_STREAM_WINDOW,
             connection_window: Config::DEFAULT_CONNECTION_WINDOW,
@@ -229,8 +239,26 @@ impl Config {
     /// [`with_flow_windows`](Self::with_flow_windows) says otherwise.
     pub const DEFAULT_CONNECTION_WINDOW: u64 = constants::INITIAL_MAX_DATA;
 
-    /// The defaults: §6.3's ratified caps, §7.7's epoch size, §10.2's two
-    /// receive windows, v1's liveness profile, and a `SystemTime` clock.
+    /// The default refill rate of ruling 302's message-1 bucket: 50 tokens
+    /// per second.
+    ///
+    /// **Provisional.** This is the ruling's starting proposal, shipped until
+    /// the device measurement it defers to the end of the work replaces it
+    /// (ruling 308); it is tuned for the ML-KEM suites on an enclave
+    /// key, not measured for the classical ones. Override it with
+    /// [`with_intro_rate`](Self::with_intro_rate).
+    pub const DEFAULT_INTRO_RATE: u32 = 50;
+
+    /// The default capacity of ruling 302's message-1 bucket: 16 tokens.
+    ///
+    /// **Provisional**, for the same reason as
+    /// [`DEFAULT_INTRO_RATE`](Self::DEFAULT_INTRO_RATE). Override it with
+    /// [`with_intro_burst`](Self::with_intro_burst).
+    pub const DEFAULT_INTRO_BURST: u32 = 16;
+
+    /// The defaults: §6.3's ratified caps, ruling 302's provisional bucket,
+    /// §7.7's epoch size, §10.2's two receive windows, v1's liveness
+    /// profile, and a `SystemTime` clock.
     pub fn new() -> Self {
         Self::default()
     }
@@ -298,6 +326,58 @@ impl Config {
     #[must_use]
     pub fn with_intro_max_per_source(mut self, cap: usize) -> Self {
         self.intro_max_per_source = cap;
+        self
+    }
+
+    /// Override the refill rate of the endpoint-wide message-1 bucket, in
+    /// tokens per second (ruling 302).
+    ///
+    /// Every endpoint, on every suite, holds one token bucket for the whole
+    /// endpoint. Each complete, mac1-valid inbound message 1 takes one token
+    /// **before** it is queued or read; when the bucket is empty the message
+    /// is dropped silently — no reply, no error, no queue entry, nothing
+    /// recorded about its source — and counted by
+    /// [`Endpoint::intro_rate_drops`](crate::shell::Endpoint::intro_rate_drops).
+    /// The bucket is keyed on nothing: a flood from any source takes the
+    /// same tokens a genuine initiator needs, so above the rate a genuine
+    /// message 1 is admitted only with probability about `rate / arrivals`
+    /// per attempt, and its retransmits are its further tries. Refill is
+    /// computed from the time each message arrives, so the bucket arms no
+    /// timer. Outbound dials, and every established connection, are not
+    /// charged.
+    ///
+    /// The default is [`DEFAULT_INTRO_RATE`](Self::DEFAULT_INTRO_RATE)
+    /// (50), **provisional**. This value is **not validated**:
+    ///
+    /// - **`0` never refills.** The endpoint admits
+    ///   [`with_intro_burst`](Self::with_intro_burst)'s count of message 1s
+    ///   in its lifetime, then drops every later one.
+    /// - **`u32::MAX` together with a `u32::MAX` burst admits every message
+    ///   1 in practice**, which is how to say "do not limit".
+    #[must_use]
+    pub fn with_intro_rate(mut self, per_second: u32) -> Self {
+        self.intro_rate = per_second;
+        self
+    }
+
+    /// Override the capacity of the endpoint-wide message-1 bucket (ruling
+    /// 302): how many message 1s it admits at one instant, and its level
+    /// when the endpoint is built.
+    ///
+    /// The default is [`DEFAULT_INTRO_BURST`](Self::DEFAULT_INTRO_BURST)
+    /// (16), **provisional**. This value is **not validated**:
+    ///
+    /// - **`0` disables every inbound accept, permanently and silently**,
+    ///   as [`with_intro_queue_cap(0)`](Self::with_intro_queue_cap) does:
+    ///   every message 1 is dropped before the queue. Only the drop count
+    ///   says why; outbound `connect()` still works.
+    /// - An application that expects more than this many initiations at one
+    ///   moment — a server restarting under its clients' redials — raises
+    ///   it knowingly: a larger burst admits more message 1s, and so more
+    ///   static-key reads, at one instant, flood included.
+    #[must_use]
+    pub fn with_intro_burst(mut self, burst: u32) -> Self {
+        self.intro_burst = burst;
         self
     }
 
@@ -436,6 +516,16 @@ impl Config {
     /// The per-source chain cap.
     pub fn intro_max_per_source(&self) -> usize {
         self.intro_max_per_source
+    }
+
+    /// The message-1 bucket's refill rate, in tokens per second (ruling 302).
+    pub fn intro_rate(&self) -> u32 {
+        self.intro_rate
+    }
+
+    /// The message-1 bucket's capacity (ruling 302).
+    pub fn intro_burst(&self) -> u32 {
+        self.intro_burst
     }
 
     /// §7.7's epoch size, for hiss's ratcheting datagram split.

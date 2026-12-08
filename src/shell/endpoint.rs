@@ -56,6 +56,25 @@ impl<I: Identity> Endpoint<I> {
         EndpointBuilder::new()
     }
 
+    /// How many inbound message 1s the endpoint's token bucket has dropped
+    /// since it was built (ruling 302).
+    ///
+    /// Every complete, mac1-valid message 1 a peer sends takes one token
+    /// from one endpoint-wide bucket, configured by
+    /// [`Config::with_intro_rate`] and [`Config::with_intro_burst`]; when
+    /// the bucket is empty the message is dropped silently, before the
+    /// introduction queue sees it, and this count is the only trace of it.
+    /// It is keyed on nothing — it says *that* the bucket refused, never
+    /// whom — and it saturates at `u64::MAX`. A count that keeps rising
+    /// under normal load means the bucket is set below the rate at which
+    /// this endpoint's peers dial it.
+    ///
+    /// A synchronous read of the shared cell: it costs no driver round-trip
+    /// and works after the driver has stopped.
+    pub fn intro_rate_drops(&self) -> u64 {
+        self.shell.state.borrow().endpoint.intro_rate_drops()
+    }
+
     /// Wait for the next introduction (§6.2, §6.3).
     ///
     /// `None` means the endpoint is closed — the driver has stopped. On a
