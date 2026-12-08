@@ -2828,3 +2828,44 @@ fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_provisional_q20() {
     assert_eq!(acc.dh, 4, "PROVISIONAL Q20: es + ss on the replay, ee + se");
 }
 
+/// **C-L5** — the guard's strictly-greater boundary at a candidate (RATIFIED
+/// §6.4: "the guard strictly greater"; §17.1). A replay of c's OWN msg1 from
+/// another port of K carries `t_X == t_c`: the guard (which counts c's
+/// outstanding `t_c`) refuses it, it is removed, and the fall-back answers c
+/// at 4 DH.
+///
+/// Broken: a non-strict candidate test (mutant M04b, `>=`): the replay is
+/// admitted and the RESP goes to its source.
+#[test]
+fn c_l5_a_replay_of_the_chains_own_initiation_is_refused_at_equality() {
+    let t = t0();
+    let (mut a, mut b) = pair(t);
+    let train = msg1_train(&mut a, t, &b, 1);
+    let (c, t_c) = ladder(&mut b, t, v4(9, 1), &train[0]);
+    let replay = park(&mut b, t, v4(9, 2), &train[0]);
+
+    let capture = Capture::install();
+    let acc = accept(&mut b, t, c);
+    assert!(acc.result.is_ok(), "DECIDED 7.1: the fall-back");
+    assert_eq!(
+        answered(&acc.d),
+        (v4(9, 1), init_sender_index(&train[0])),
+        "RATIFIED §17.1 strictly greater: t_X == t_c is refused, so W9 answers c at c's source"
+    );
+    assert_eq!(acc.dh, 4, "RATIFIED W13: es + ss on the replay, ee + se");
+    assert!(
+        !b.present(replay),
+        "RATIFIED W5f + PROVISIONAL Q4(b): the replay is removed"
+    );
+    let replays_traced = capture
+        .with_target("slither::policy")
+        .iter()
+        .filter(|e| e.field("event") == Some("guard_replay"))
+        .count();
+    assert_eq!(replays_traced, 1, "RATIFIED §18.2 (W5f)");
+    assert_eq!(
+        b.ep.replacement_basis(a.canonical()),
+        Some(Some(t_c)),
+        "RATIFIED W9"
+    );
+}
