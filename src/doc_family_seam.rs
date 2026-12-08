@@ -488,6 +488,36 @@
 //! }
 //! ```
 //!
+//! B11 an outside family marker. `FamilyKind` is sealed: a crate outside
+//! slither cannot implement it, so it cannot declare a family whose two
+//! witnesses are both `()`.
+//!
+//! ```compile_fail,E0277
+//! use slither::packet::FamilyKind;
+//! struct Both;
+//! impl FamilyKind for Both {
+//!     const IS_KEM: bool = false;
+//!     type DhOnly = ();
+//!     type KemOnly = ();
+//! }
+//! ```
+//!
+//! twin: the trait's three items, as the failing block names them, on the
+//! two markers that do implement it.
+//!
+//! ```
+//! use slither::hiss;
+//! use slither::packet::{FamilyKind, Never};
+//! fn is_kem<F: FamilyKind<DhOnly = (), KemOnly = Never>>() -> bool {
+//!     F::IS_KEM
+//! }
+//! fn is_kem_too<F: FamilyKind<DhOnly = Never, KemOnly = ()>>() -> bool {
+//!     F::IS_KEM
+//! }
+//! assert!(!is_kem::<hiss::curve::Dh>());
+//! assert!(is_kem_too::<hiss::curve::Kem>());
+//! ```
+//!
 //! B12 one arm of a match, by whether the family is fixed. Generic code
 //! bounded on `Handshake` alone must write both arms: the witnesses are an
 //! opaque projection there.

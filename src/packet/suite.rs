@@ -44,10 +44,14 @@ use crate::constants;
 /// implement it.
 ///
 /// It also carries the two family witnesses that sort a ladder output into
-/// its arm of [`ByFamily`](crate::packet::ByFamily). Because the trait is
-/// sealed and [`Channel::Family`] is tied to the suite's curve by hiss's
-/// sealed `CurveFamily`, a suite's family alone decides which arm is
-/// inhabited: no suite, stamped or hand-written, can choose its witnesses.
+/// its arm of [`ByFamily`](crate::packet::ByFamily). A suite's family alone
+/// decides which arm is inhabited: no suite, stamped or hand-written, can
+/// choose its witnesses. Two seals each hold the family to hiss's two
+/// markers on their own. This trait's seal admits no other implementor,
+/// and [`Channel::Curve`] must implement hiss's sealed `CurveFamily` for the
+/// suite's family, which hiss does for those two markers only. The curve tie
+/// also fixes which of the two a suite is: a DH curve's suite is a DH
+/// suite.
 ///
 /// Not public API: may change until the KEM publication slice.
 #[doc(hidden)]
