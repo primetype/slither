@@ -813,3 +813,55 @@ fn degenerate_settings_burst_zero_and_rate_zero() {
     }
     assert_eq!(c.drops(), 0);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Added after the slice's mutation run (not written blind)
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Each test below kills one mutation that the whole suite let through:
+// its doc comment names the mutation, and each was run against that
+// mutation in a throwaway copy of the tree.
+
+/// The crossing message 1 of a simultaneous open is charged, and the token
+/// is not given back when it reaches §6.6's tie-break.
+///
+/// Broken: a refund on the tie-break path leaves the token for the forged
+/// INIT that follows, which then surfaces; every copy of a crossing message
+/// 1 from the dialled address would then cost the eager read and the
+/// tie-break's DHs outside the bucket.
+#[test]
+fn a_crossing_message_1_is_charged_and_stays_charged() {
+    let t = Instant::now();
+    let mut a = Ep::new(
+        t,
+        Config::new().with_intro_rate(0).with_intro_burst(1),
+        0x11,
+        0x01,
+        own_addr(1),
+    );
+    let mut b = Ep::new(t, unlimited(), KEY_B, 0x02, own_addr(2));
+    let (dial, _conn) = a.ep.mint_pending(t, b.addr, b.pk, ()).expect("a dials b");
+    a.ep.start_attempt(t, dial);
+    let _ = a.drain();
+
+    let crossing = real_msg1(&mut b, t, &a);
+    let dh_before = a.dhs.get();
+    let out = a.feed(t, b.addr, &crossing);
+    assert!(
+        out.intros().is_empty(),
+        "the crossing message 1 is routed to the tie-break, not surfaced"
+    );
+    assert!(
+        a.dhs.get() >= dh_before + 2,
+        "it reached the eager read and the tie-break"
+    );
+    assert_eq!(a.drops(), 0);
+
+    let f = a.forged(77);
+    assert_eq!(
+        a.surfaced(t, ip(9), &f),
+        0,
+        "the crossing message 1 took the only token"
+    );
+    assert_eq!(a.drops(), 1);
+}
