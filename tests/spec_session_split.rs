@@ -165,38 +165,113 @@ mod session_bounded {
         r::<BiStream<S>>();
     }
 
+    // Naming a type checks only its declaration's bound; each impl carries
+    // its own, so each impl is named by what it provides. A type named
+    // here and an impl of it left on `S: Handshake` would otherwise pass.
+    fn debug<T: std::fmt::Debug>() {}
+
+    /// The shell's own impls: one public method of each inherent impl,
+    /// and `Debug` on the connection and the three streams.
+    pub fn shell_impls<S: SessionKeys + 'static>() {
+        let _ = Connection::<S>::close;
+        let _ = SendStream::<S>::id;
+        let _ = RecvStream::<S>::id;
+        let _ = BiStream::<S>::split;
+        debug::<Connection<S>>();
+        debug::<SendStream<S>>();
+        debug::<RecvStream<S>>();
+        debug::<BiStream<S>>();
+    }
+
+    #[cfg(feature = "sink")]
+    fn stream<T: futures_core::Stream>() {}
+
+    #[cfg(feature = "sink")]
+    fn sink_of<T: futures_sink::Sink<Vec<u8>>>() {}
+
     #[cfg(feature = "sink")]
     pub fn sink<S: SessionKeys + 'static>(
         _: Option<slither::compat::Messages<'_, S>>,
         _: Option<slither::compat::MessageSink<'_, S>>,
     ) {
+        use slither::compat::{
+            DatagramSink, Datagrams, IncomingBi, IncomingUni, MessageSink, Messages, Notifications,
+        };
+
+        // compat::stream's constructors on `Connection`.
+        let _ = Connection::<S>::messages;
+        let _ = Connection::<S>::datagrams;
+        let _ = Connection::<S>::incoming_bi;
+        let _ = Connection::<S>::incoming_uni;
+        let _ = Connection::<S>::notifications;
+        let _ = Connection::<S>::message_sink;
+        let _ = Connection::<S>::datagram_sink;
+
+        // What each adapter is for.
+        stream::<Messages<'static, S>>();
+        stream::<Datagrams<'static, S>>();
+        stream::<IncomingBi<'static, S>>();
+        stream::<IncomingUni<'static, S>>();
+        stream::<Notifications<'static, S>>();
+        sink_of::<MessageSink<'static, S>>();
+        sink_of::<DatagramSink<'static, S>>();
+
+        debug::<Messages<'static, S>>();
+        debug::<Datagrams<'static, S>>();
+        debug::<IncomingBi<'static, S>>();
+        debug::<IncomingUni<'static, S>>();
+        debug::<Notifications<'static, S>>();
+        debug::<MessageSink<'static, S>>();
+        debug::<DatagramSink<'static, S>>();
+    }
+
+    #[cfg(feature = "codec")]
+    pub fn codec<S: SessionKeys + 'static>() {
+        // The codec's `C` carries no bound, so `()` instantiates it.
+        let _ = Connection::<S>::framed_bi::<()>;
+        let _ = Connection::<S>::accept_framed_bi::<()>;
     }
 
     #[cfg(feature = "tower")]
     fn service<T: tower_service::Service<()>>() {}
 
     #[cfg(feature = "tower")]
+    fn future<T: std::future::Future>() {}
+
+    #[cfg(feature = "tower")]
     pub fn tower<S: SessionKeys + 'static>() {
+        use slither::compat::{OpenBi, OpenBiOwned};
+
         service::<Connection<S>>();
         service::<&'static Connection<S>>();
+        future::<OpenBi<'static, S>>();
+        future::<OpenBiOwned<S>>();
+        debug::<OpenBi<'static, S>>();
+        debug::<OpenBiOwned<S>>();
     }
 }
 
-/// T6. `Connection`, `SendStream`, `RecvStream`, `BiStream`, the
-/// `AsyncRead`/`AsyncWrite` impls and (under their features) the sink
-/// adapters and the tower `Service` accept `S: SessionKeys` alone.
+/// T6. `Connection`, `SendStream`, `RecvStream`, `BiStream`, their
+/// inherent and `Debug` impls, the `AsyncRead`/`AsyncWrite` impls and
+/// (under their features) the compat adapters with their constructors and
+/// their `Stream`, `Sink`, `Future` and `Debug` impls, the codec methods
+/// and the tower `Service` accept `S: SessionKeys` alone.
 #[test]
 fn connection_streams_and_adapters_are_bounded_on_the_session_trait() {
-    use session_bounded::{io, peer_of, sid_of, streams};
+    use session_bounded::{io, peer_of, shell_impls, sid_of, streams};
     use slither::packet::ReferenceSuite;
 
     let _ = peer_of::<ReferenceSuite>;
     let _ = sid_of::<ReferenceSuite>;
     let _ = streams::<ReferenceSuite>;
     io::<ReferenceSuite>();
+    shell_impls::<ReferenceSuite>();
 
     #[cfg(feature = "sink")]
     session_bounded::sink::<ReferenceSuite>(None, None);
+
+    #[cfg(feature = "codec")]
+    session_bounded::codec::<ReferenceSuite>();
 
     #[cfg(feature = "tower")]
     session_bounded::tower::<ReferenceSuite>();
