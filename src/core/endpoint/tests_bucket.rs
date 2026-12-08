@@ -1050,3 +1050,16 @@ fn an_earlier_now_does_not_move_the_refill_instant_back() {
     );
     assert_eq!(e.drops(), 1);
 }
+
+/// A refill of a nearly full `u32::MAX` bucket does not overflow.
+///
+/// Broken: computing the room test as `tokens + whole < burst` overflows
+/// `u32` here and panics in a debug build.
+#[test]
+fn a_refill_of_a_u32_max_bucket_does_not_overflow() {
+    let t = Instant::now();
+    let mut e = Ep::responder(t, unlimited());
+    assert!(e.ep.charge_message1(t));
+    assert!(e.ep.charge_message1(t + ms(1)));
+    assert_eq!(e.drops(), 0);
+}
