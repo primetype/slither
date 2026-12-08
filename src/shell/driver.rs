@@ -1162,7 +1162,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                     .state
                     .borrow_mut()
                     .endpoint
-                    .authenticate(now(), id, &psk);
+                    .authenticate(now(), id, psk);
                 drop(reply.send(result));
             }
             Command::AcceptChain(id, remote_static, reply) => {

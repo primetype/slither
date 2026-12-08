@@ -99,7 +99,10 @@ use super::tables::StaticState;
 /// failure is ours and transient at 0 DH, a **hiss** failure is the peer's
 /// bytes and definitive at 1 DH. §6.5 states neither, and collapsing them
 /// would make our locked enclave cost the peer its introduction.
-enum EagerRead<I: Identity> {
+///
+/// §6.4's re-home walk reads its candidates' claims through the same call
+/// (re-home walk contract D5), so the walk's `es` is this code.
+pub(super) enum EagerRead<I: Identity> {
     /// The claim was read. 1 DH (`es`) is spent and the mid-state holds
     /// the unpaid `ss`.
     Read {
@@ -144,7 +147,7 @@ impl<I: Identity> Endpoint<I> {
 
         // §6.5 step 3 — the eager path. 1 DH (`es`), spent before we know
         // whose static this claims, which is what buys the answer.
-        match self.eager_read(msg1) {
+        match self.eager_read(msg1, "handle_datagram") {
             // Ruling 72: the fault is *ours* and may well be transient, so
             // the peer's initiation is not destroyed by it. Parking is the
             // conservative fallback — the packet is intact, we merely
@@ -210,13 +213,18 @@ impl<I: Identity> Endpoint<I> {
     /// reasons (ruling 72), minus the queue: there is no chain here yet,
     /// so nothing is discarded and nothing is left parked — the caller
     /// decides what to do with each verdict.
-    fn eager_read(&mut self, msg1: &[u8]) -> EagerRead<I> {
+    ///
+    /// `verb` names the application-facing verb for §18.2's `slither::io`
+    /// row (ruling 79): `"handle_datagram"` for §6.5's eager read, and
+    /// `"accept"` for §6.4's re-home walk, which reads its candidates'
+    /// claims through this same call (contract D5, W5b).
+    pub(super) fn eager_read(&mut self, msg1: &[u8], verb: &'static str) -> EagerRead<I> {
         let (provider, our_key) = match self.identity.open() {
             Ok(opened) => opened,
             Err(error) => {
                 tracing::warn!(
                     target: "slither::io",
-                    verb = "handle_datagram",
+                    verb,
                     stage = "Identity::open",
                     %error,
                     "the identity provider failed to open"
@@ -230,7 +238,7 @@ impl<I: Identity> Endpoint<I> {
                 Err(error) => {
                     tracing::warn!(
                         target: "slither::io",
-                        verb = "handle_datagram",
+                        verb,
                         stage = "Handshake::responder",
                         %error,
                         "the responder machine would not build on our static"
@@ -365,7 +373,7 @@ impl<I: Identity> Endpoint<I> {
             src,
             sender_index,
             state,
-            guard_undo,
+            guard_record,
             guard_pin,
             ..
         } = entry;
@@ -380,7 +388,7 @@ impl<I: Identity> Endpoint<I> {
         // the only writer, and a chain that reached it is `Proven`, which
         // the caller's `was_parked` test excluded.
         debug_assert!(
-            guard_undo.is_none(),
+            guard_record.is_none(),
             "§17.1: a chain intercepted at stage 1 has no provisional record"
         );
 
@@ -389,7 +397,7 @@ impl<I: Identity> Endpoint<I> {
         // that address is by construction *not* the one we dialled, since
         // a source that matched would have been caught by the hint check.
         self.internal_tiebreak(now, src, sender_index, dial, claimed, *mid);
-        self.release_chain_guard_state(now, guard_undo, guard_pin);
+        self.release_chain_guard_state(now, guard_record, guard_pin);
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -533,7 +541,8 @@ impl<I: Identity> Endpoint<I> {
 
         // The record is a **full admission** (§17.1's third write site) and
         // is permanent from this instant: there is no chain to hand a
-        // `GuardUndo` to and no `accept()` to make it permanent later.
+        // provisional record to and no `accept()` to make it permanent
+        // later — `record_tiebreak_timestamp` commits it on the spot.
         self.record_tiebreak_timestamp(now, conn, &peer_static, timestamp);
 
         // §6.7: "we cancel our pending now — post-`ss`, on the
@@ -640,8 +649,11 @@ impl<I: Identity> Endpoint<I> {
     /// side, which authenticates the loser's initiation post-`ss`, drops
     /// it, and records its timestamp anyway" — and §6.4's ordering clause
     /// names it as the single deliberate exception to mitigation (i)'s
-    /// revert-on-`Stale`. So the [`GuardUndo`] is dropped rather than
-    /// carried: there is nothing left to undo it with.
+    /// revert-on-`Stale`. So the [`ProvisionalRecord`] is **committed on
+    /// the spot** rather than carried: there is nothing left to undo it
+    /// with. Explicitly (contract G2): under the guard's
+    /// committed-plus-outstanding shape a dropped handle would leave the
+    /// record outstanding forever.
     ///
     /// # Two things it must also do, neither of which is a write
     ///
@@ -667,7 +679,7 @@ impl<I: Identity> Endpoint<I> {
     /// `TS_GUARD_ORPHAN_TTL` the record §6.7's single-use bound rests on.
     /// `authenticate()` runs the same fix-up for the same reason.
     ///
-    /// [`GuardUndo`]: super::guard::GuardUndo
+    /// [`ProvisionalRecord`]: super::guard::ProvisionalRecord
     pub(super) fn record_tiebreak_timestamp(
         &mut self,
         now: Instant,
@@ -675,8 +687,9 @@ impl<I: Identity> Endpoint<I> {
         peer_static: &[u8],
         timestamp: Timestamp,
     ) {
-        // Permanent: the undo is deliberately not carried.
-        let _ = self.guard.record(peer_static, timestamp, now);
+        // Permanent: committed on the spot (contract G2).
+        let record = self.guard.record(peer_static, timestamp, now);
+        self.guard.commit(record);
         self.statics.arm_guard_exemption(peer_static);
         if let Some(pending) = self.pendings.get_mut(&conn)
             && !pending.guard_pinned
@@ -966,7 +979,7 @@ mod tests {
         let resp = {
             let drained = b.feed(t, a.addr, &msg1);
             let (id, _src) = drained.intros[0];
-            b.ep.authenticate(t, id, &())
+            b.ep.authenticate(t, id, ())
                 .expect("a real msg1 authenticates");
             let (_conn, _c) = b.ep.accept(t, id).expect("B has no row for A");
             b.drain().transmits[0].data.clone()
@@ -1041,7 +1054,7 @@ mod tests {
             "§6.5: `read_identity()` on a demoted entry is **0 incremental DH**"
         );
 
-        a.ep.authenticate(t, id, &())
+        a.ep.authenticate(t, id, ())
             .expect("a real msg1 authenticates");
         assert_eq!(a.dhs.get(), 2, "§6.1: `authenticate()` is 2 DH cumulative");
         a.ep.accept(t, id).expect("C's static is NONE");
@@ -1208,7 +1221,7 @@ mod tests {
         let replay = large.feed(t, small.addr, &crossing);
         if let Some((id, _)) = replay.intros.first() {
             assert!(
-                matches!(large.ep.authenticate(t, *id, &()), Err(AuthError::Replay)),
+                matches!(large.ep.authenticate(t, *id, ()), Err(AuthError::Replay)),
                 "§17.1: the same initiation is no longer strictly greater"
             );
         }
@@ -1332,7 +1345,7 @@ mod tests {
                  (local_wins = {local_wins})"
             );
             assert!(
-                matches!(local.ep.authenticate(t, id, &()), Err(AuthError::Expired)),
+                matches!(local.ep.authenticate(t, id, ()), Err(AuthError::Expired)),
                 "and the staged verbs say so"
             );
         }
@@ -1367,7 +1380,7 @@ mod tests {
 
         let claimed = small.ep.read_identity(t, id).expect("readable");
         assert_eq!(claimed.as_ref(), large.canonical());
-        let (_peer, timestamp) = small.ep.authenticate(t, id, &()).expect("authenticates");
+        let (_peer, timestamp) = small.ep.authenticate(t, id, ()).expect("authenticates");
 
         let (dial, _) = small.dial(t, large.addr, &large.pk);
         let refused = small.ep.accept(t, id);
@@ -1444,7 +1457,7 @@ mod tests {
             let (id, _src) = drained.intros[0];
             third
                 .ep
-                .authenticate(t, id, &())
+                .authenticate(t, id, ())
                 .expect("a real msg1 authenticates");
             let (_conn, _c) = third.ep.accept(t, id).expect("third has no row for large");
             third.drain().transmits[0].data.clone()
@@ -1458,7 +1471,7 @@ mod tests {
         // The captured initiation surfaces, authenticates, and is refused.
         let drained = large.feed(t, addr(8, 4010), &captured);
         let (id2, _) = drained.intros[0];
-        let (_pk, captured_ts) = large.ep.authenticate(t, id2, &()).expect("authenticates");
+        let (_pk, captured_ts) = large.ep.authenticate(t, id2, ()).expect("authenticates");
         assert_eq!(
             large.ep.greatest(third.canonical()),
             Some(captured_ts),
@@ -1510,7 +1523,7 @@ mod tests {
         let (id3, _) = again.intros[0];
         large
             .ep
-            .authenticate(t, id3, &())
+            .authenticate(t, id3, ())
             .expect("the same bytes authenticate a second time");
         assert_eq!(
             large.ep.greatest(third.canonical()),
@@ -1563,7 +1576,7 @@ mod tests {
         let from_small = lone_msg1(&mut small, t, &large);
         let drained = large.feed(t, addr(9, 4009), &from_small);
         let (id, _src) = drained.intros[0];
-        large.ep.authenticate(t, id, &()).expect("authenticates");
+        large.ep.authenticate(t, id, ()).expect("authenticates");
 
         let (dial, _) = large.dial(t, small.addr, &small.pk);
         let accepted = large.ep.accept(t, id);
@@ -1648,7 +1661,7 @@ mod tests {
             let drained = a.feed(t, b.addr, &msg1);
             let (id, _src) = drained.intros[0];
             a.ep.read_identity(t, id).expect("readable");
-            a.ep.authenticate(t, id, &()).expect("authenticates");
+            a.ep.authenticate(t, id, ()).expect("authenticates");
             let (a_dial, dial_out) = a.dial(t, b.addr, &b.pk);
             let accepted = a.ep.accept(t, id);
             let after_accept = a.drain();
@@ -1804,7 +1817,7 @@ mod tests {
         let drained = small.feed(t, large.addr, &msg1);
         let (id, _src) = drained.intros[0];
         small.ep.read_identity(t, id).expect("readable");
-        small.ep.authenticate(t, id, &()).expect("authenticates");
+        small.ep.authenticate(t, id, ()).expect("authenticates");
         let (_a_dial, dial_out) = small.dial(t, large.addr, &large.pk);
         let refused = small.ep.accept(t, id);
         assert!(

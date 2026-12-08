@@ -64,6 +64,11 @@ mod tests;
 #[cfg(test)]
 mod psk_tests;
 
+/// §6.4's re-home walk at the core level: the independent test author's
+/// acceptance tests (re-home walk contract, Part 8.3).
+#[cfg(test)]
+mod rehome_tests;
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 

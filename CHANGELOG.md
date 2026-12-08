@@ -158,6 +158,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A staged `accept()` answers the peer's newest initiation** (SPEC §6.4's
+  re-home walk, live chains — walk slice 1). An `accept()` made after the
+  peer retransmitted its initiation used to answer the first one, whose
+  index the peer had already retired: the call returned `Ok` for a
+  connection the peer never installs. It now answers the peer's newest
+  parked initiation from the same source, so the peer installs it. If the
+  application has already read a newer introduction for the same peer, the
+  older handle's `accept()` returns `Stale` instead of a connection the newer
+  handle would replace. Rubbish datagrams, and a NAT neighbour's initiation
+  from the same source, no longer change a fast `accept()`'s result: rubbish
+  is dropped, a neighbour's initiation is left untouched, and the accept
+  answers its own chain. The replay guard keeps a correct record when several
+  handles exist for one peer: rejecting or dropping one handle no longer
+  erases a newer handle's timestamp. An `accept()` costs at most 10 DH.
+  **No wire byte, no constant and no public signature in the shell API
+  changes.**
+
+  This implements the maintainer's four answers of 2026-12-07 ahead of the
+  walk's ruling and of the SPEC.md amendment: §6.4's text, which says an
+  exhausted walk returns `Stale`, is not yet amended to match. The chain-age
+  exemption (an `accept()` later than `INTRO_TTL`) is **not built yet**, so
+  that case still returns `Stale`.
+
 - **The anti-amplification budget is armed with the suite's own handshake
   lengths** (SPEC §7.3, §2.3). A responder credited every accepted
   initiation as 196 bytes received and 107 sent — the reference suite's

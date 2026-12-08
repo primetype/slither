@@ -9,7 +9,7 @@
 //! |---|---|---|---|
 //! | parked | **0** | — | the raw msg1 bytes and nothing else |
 //! | [`ChainState::Claimed`] | **1** | `es` | hiss's suspended mid-state, plus the *claimed* static |
-//! | [`ChainState::Proven`] | **2** | `ss` | the read-through responder state, the proven static, the timestamp |
+//! | [`ChainState::Proven`] | **2** | `ss` | the read-through responder state and the chain's PSK, the proven static, the timestamp |
 //! | accepted | **4** | `ee`, `se` | — the chain is gone; a session exists |
 //!
 //! # The responder machine is built lazily, at `read_identity()`
@@ -39,11 +39,12 @@ use crate::core::{
     Connection, ConnectionId, EndpointOutput, EstablishedSession, Role, Timestamp, Transmit,
 };
 use crate::error::{AcceptError, AuthError, IntroError};
-use crate::identity::{Identity, PublicKeyOf};
+use crate::identity::{Identity, PskOf, PublicKeyOf};
 use crate::packet::{Handshake, Mac1Key};
 
 use super::Endpoint;
 use super::guard::{ChainPin, PinKind};
+use super::routing::EagerRead;
 use super::tables::{StaticEntry, StaticState};
 
 /// A parked introduction's identity inside one endpoint.
@@ -68,6 +69,32 @@ pub(crate) type MidState<I> =
 pub(crate) type ResponderRead<I> =
     <<I as Identity>::Suite as Handshake>::ResponderRead<<I as Identity>::Provider>;
 
+/// What a [`ChainState::Proven`] chain keeps behind its one box: hiss's
+/// read-through responder state, and the PSK the application supplied at
+/// `authenticate()`.
+///
+/// # Why the PSK is kept (**PROVISIONAL Q8(a)**; re-home walk contract, Part 4)
+///
+/// §6.4's re-home walk runs `complete()` on newer candidates for the same
+/// peer, and on a psk suite `complete()` needs the PSK. `Handshake::Psk` has
+/// no bounds — no `Clone`, no `Default` — so code generic over the identity
+/// cannot conjure one, and a borrow cannot be stored: the chain keeps the
+/// value it was authenticated with. This is ruling 280's per-peer selection
+/// carried on the chain the application authenticated — the reasoning
+/// ruling 280 gave `internal_tiebreak` — and **not** the endpoint-held PSK
+/// ruling 280 rejected: the value lives exactly as long as the chain.
+///
+/// It sits **inside** the existing box so the inline [`ChainState`] does not
+/// grow (a separate `Box<Psk>` would add 8 bytes even for `Psk = ()`).
+pub(crate) struct ProvenState<I: Identity> {
+    /// hiss's read-through responder state; `write_message_2` consumes it
+    /// and pays the remaining `ee`, `se`.
+    pub(crate) read: ResponderRead<I>,
+    /// The PSK `authenticate()` proved this chain with: lent to the re-home
+    /// walk's `ss` (contract K3), dropped with the chain.
+    pub(crate) psk: PskOf<I>,
+}
+
 /// hiss's post-msg1 initiator state, awaiting msg2.
 pub(crate) type InitiatorSent<I> =
     <<I as Identity>::Suite as Handshake>::InitiatorSent<<I as Identity>::Provider>;
@@ -90,9 +117,9 @@ pub(crate) enum ChainState<I: Identity> {
     /// **2 DH** (`+ss`). Possession is proven and the initiation timestamp
     /// is decrypted.
     Proven {
-        /// hiss's read-through responder state; `write_message_2` consumes
-        /// it and pays the remaining `ee`, `se`.
-        state: Box<ResponderRead<I>>,
+        /// hiss's read-through responder state and the chain's PSK
+        /// ([`ProvenState`], PROVISIONAL Q8(a)), behind the one box.
+        state: Box<ProvenState<I>>,
         /// The **proven** peer static.
         peer: PublicKeyOf<I>,
         /// §5.2's initiation timestamp, as decrypted by the `ss`.
@@ -103,6 +130,104 @@ pub(crate) enum ChainState<I: Identity> {
     /// behind `&mut self` and the write of its successor. A verb that finds
     /// it is a bug.
     Poisoned,
+}
+
+/// §6.4's re-home walk: how many entries one `accept()` may examine —
+/// candidates and W2's verifications together (re-home walk contract W3,
+/// W13).
+///
+/// **PROVISIONAL Q10(b).** A fixed bound, **not** wired to
+/// [`INTRO_MAX_PER_SOURCE`](constants::INTRO_MAX_PER_SOURCE) or to a
+/// configured per-source cap: the walk's DH lands synchronously on the
+/// single driver task, and this is what bounds one call at `4 × 2 + 2` =
+/// 10 DH independently of the operator's cap. The two coincide only at the
+/// default.
+pub(crate) const REHOME_WALK_LIMIT: usize = 4;
+
+/// §17.1's `slither::policy` `guard_replay` event — §18.2's "guard
+/// rejections" — for an authenticated initiation the guard refused: at
+/// `authenticate()`, or for a re-home walk candidate (W5f). One event, so
+/// the two routes trace the same verdict the same way.
+fn trace_guard_replay(id: IntroId) {
+    // §18.2's `slither::policy` row lists **guard rejections** separately
+    // from the internal tie-break's outcomes, and this is that item: the
+    // ordinary, application-driven refusal of a replayed initiation. Its
+    // tie-break sibling (`routing.rs`'s `tiebreak_replay`) has always been
+    // visible; this path was not, so the same §17.1 verdict was traced or
+    // silent depending on which route the packet took — and the staged
+    // route is the common one. Same target, same level, same shape.
+    tracing::debug!(
+        target: "slither::policy",
+        event = "guard_replay",
+        ?id,
+        "an authenticated initiation failed §17.1's timestamp guard"
+    );
+}
+
+/// What §6.1's proving `ss` and §17.1's check made of one mid-state
+/// ([`Endpoint::prove`]).
+enum Proof<I: Identity> {
+    /// The tail tag did not verify: a wrong key, a wrong PSK, or rubbish.
+    TailFailed,
+    /// The tail verified and §17.1's guard refused the timestamp.
+    Replay,
+    /// The guard admitted it, but it is not strictly above the floor
+    /// (re-home walk contract W5f's second condition).
+    BelowFloor,
+    /// Proven, and admitted.
+    Admitted {
+        /// §5.2's initiation timestamp, decrypted by the `ss`.
+        timestamp: Timestamp,
+        /// hiss's read-through responder state.
+        read: ResponderRead<I>,
+    },
+}
+
+/// W2's verdict on one READ `Claimed` entry (PROVISIONAL Q13(a)).
+enum Verification {
+    /// It passed the admission test: a newer introduction **from the
+    /// peer**, so the older handle is `Stale`.
+    FromPeer,
+    /// It did not: not counted.
+    NotFromPeer,
+    /// Our own provider failed (W5b, PROVISIONAL Q7(a)).
+    Local,
+}
+
+/// W5's verdict on one candidate.
+enum Candidate<I: Identity> {
+    /// Admitted, with W6's record and key-holder pin held on its entry.
+    Admitted {
+        /// The candidate's timestamp, `t_X`.
+        timestamp: Timestamp,
+        /// Its read-through responder state, for msg2.
+        read: ResponderRead<I>,
+    },
+    /// Skipped (another static, left as found) or removed (malformed, a
+    /// failing tail, the guard or the floor). The walk goes on.
+    Passed,
+    /// Our own provider failed (W5b, PROVISIONAL Q7(a)): the walk stops.
+    Local,
+}
+
+/// The inputs to [`Endpoint::answer_admitted`] (contract D5): the
+/// admitted initiation — the inspected chain's own, or a re-homed
+/// candidate's — and, for the latter, the chain it supersedes.
+struct Admitted<I: Identity> {
+    /// The entry whose provisional record and pin are the admitted ones.
+    chain: IntroId,
+    /// The inspected chain, when a candidate was admitted in its place.
+    superseded: Option<IntroId>,
+    /// The proven static.
+    peer_key: Vec<u8>,
+    /// The admitted initiation's timestamp (`t := t_X`, never `t_c`, W7).
+    timestamp: Timestamp,
+    /// The admitted initiation's msg1 source — the session anchor (§5.6).
+    anchor: SocketAddr,
+    /// The admitted initiation's `sender_index`, read live (ruling 71).
+    peer_index: u32,
+    /// Its read-through responder state.
+    read: ResponderRead<I>,
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -237,12 +362,20 @@ impl<I: Identity> Endpoint<I> {
         let claimed = self.read_identity_as(id, "read_identity")?;
 
         if !was_parked {
+            // Ruling 74's early return — the eager-demoted `Claimed` entry
+            // included: its static now reaches the application, so it is
+            // READ (contract D2, DECIDED 7.3).
+            self.intros.mark_read(id);
             return Ok(claimed);
         }
         // §6.5's probed set: the pending outbound remotes **only**. A LIVE
         // or NONE claim is answered here, which is §6.5's "LIVE- and
         // NONE-state claims are parked or demoted to the staged path".
         let Some(dial) = self.pending_outbound_remote(claimed.as_ref()) else {
+            // The success arm: READ (contract D2). Not set before the
+            // interception test above, which removes the entry and tells
+            // the application nothing.
+            self.intros.mark_read(id);
             return Ok(claimed);
         };
         self.intercept_parked_intro(now, id, dial);
@@ -387,7 +520,7 @@ impl<I: Identity> Endpoint<I> {
                 debug_assert!(
                     discarded
                         .as_ref()
-                        .is_none_or(|e| e.guard_pin.is_none() && e.guard_undo.is_none()),
+                        .is_none_or(|e| e.guard_pin.is_none() && e.guard_settled()),
                     "a parked chain holds no guard state"
                 );
                 Err(IntroError::Malformed)
@@ -413,15 +546,24 @@ impl<I: Identity> Endpoint<I> {
     ///
     /// # The write is provisional
     ///
-    /// A successful record hands the chain a `GuardUndo` and is undone by
+    /// A successful record hands the chain a
+    /// [`ProvisionalRecord`](super::guard::ProvisionalRecord), reverted by
     /// every path that ends the chain without accepting it — §17.1
     /// mitigation (i), which is explicit that this covers a dropped chain
-    /// and an `accept()` returning `Stale` alike.
+    /// and an `accept()` returning `Stale` alike — and committed by the
+    /// install and by §6.7's winner-side record.
+    ///
+    /// # The PSK is taken by value (**PROVISIONAL Q8(a)**)
+    ///
+    /// Lent to `complete()`, then kept on the `Proven` chain
+    /// ([`ProvenState`]) for §6.4's re-home walk. Every failure arm drops it
+    /// with the chain; so does the idempotent repeat on an already-`Proven`
+    /// chain, which keeps the PSK it was first proven with.
     pub(crate) fn authenticate(
         &mut self,
         now: Instant,
         id: IntroId,
-        psk: &crate::identity::PskOf<I>,
+        psk: crate::identity::PskOf<I>,
     ) -> Result<(PublicKeyOf<I>, Timestamp), AuthError> {
         if matches!(
             self.intros.get(id).map(|entry| &entry.state),
@@ -493,6 +635,9 @@ impl<I: Identity> Endpoint<I> {
                 ChainState::Proven {
                     peer, timestamp, ..
                 } => {
+                    // Already READ by the authenticate() that proved it —
+                    // a chain becomes `Proven` nowhere else (contract D2).
+                    debug_assert!(entry.is_read(), "a Proven chain is READ");
                     return Ok((peer.clone(), *timestamp));
                 }
                 ChainState::Claimed { .. } => {}
@@ -507,94 +652,61 @@ impl<I: Identity> Endpoint<I> {
             }
         };
 
-        let Ok((payload, read)) = <I::Suite as Handshake>::complete(*mid, psk) else {
-            // §6.1: a tail-tag failure is `HandshakeFailed`. It is a
-            // security signal and carries no detail, deliberately.
-            //
-            // On a psk suite a **wrong PSK lands here too**, and that is
-            // the intended shape rather than a conflation: §18.1 gives the
-            // application one undetailed security verdict, and "you are
-            // not who you claim" and "you do not hold the pairing secret"
-            // are the same answer to the same question. Neither costs more
-            // than §6.1's 2 DH, and a stranger who supplies no PSK at all
-            // never reaches this line — it drops at 1 DH (ruling 280).
-            self.discard_chain(now, id);
-            return Err(AuthError::HandshakeFailed);
+        // The `ss` and §17.1's check, through the one routine §6.4's re-home
+        // walk also uses (contract D5), so the cost ladder is the same code.
+        let key = claimed.as_ref().to_vec();
+        let (timestamp, read) = match self.prove(*mid, &psk, &key, None) {
+            Proof::Admitted { timestamp, read } => (timestamp, read),
+            Proof::TailFailed => {
+                // §6.1: a tail-tag failure is `HandshakeFailed`. It is a
+                // security signal and carries no detail, deliberately.
+                //
+                // On a psk suite a **wrong PSK lands here too**, and that is
+                // the intended shape rather than a conflation: §18.1 gives
+                // the application one undetailed security verdict, and "you
+                // are not who you claim" and "you do not hold the pairing
+                // secret" are the same answer to the same question. Neither
+                // costs more than §6.1's 2 DH, and a stranger who supplies
+                // no PSK at all never reaches this line — it drops at 1 DH
+                // (ruling 280).
+                self.discard_chain(now, id);
+                return Err(AuthError::HandshakeFailed);
+            }
+            Proof::Replay => {
+                trace_guard_replay(id);
+                // Mitigation (iii): recency refreshes on a successful
+                // record, **never** on a failed check. Nothing is written
+                // here.
+                self.discard_chain(now, id);
+                return Err(AuthError::Replay);
+            }
+            Proof::BelowFloor => {
+                debug_assert!(false, "no floor was given");
+                self.discard_chain(now, id);
+                return Err(AuthError::Replay);
+            }
         };
-        let timestamp = Timestamp::decode(&payload);
+
         // The `ss` has proven possession, so the claimed static is now the
         // peer static — and this is the first moment §17.1 permits a write.
-        let key = claimed.as_ref().to_vec();
-
-        if !self.guard.admits(&key, timestamp) {
-            // §18.2's `slither::policy` row lists **guard rejections**
-            // separately from the internal tie-break's outcomes, and this
-            // is that item: the ordinary, application-driven refusal of a
-            // replayed initiation. Its tie-break sibling
-            // (`routing.rs`'s `tiebreak_replay`) has always been visible;
-            // this path was not, so the same §17.1 verdict was traced or
-            // silent depending on which route the packet took — and the
-            // staged route is the common one. Same target, same level,
-            // same shape.
-            tracing::debug!(
-                target: "slither::policy",
-                event = "guard_replay",
-                ?id,
-                "an authenticated initiation failed §17.1's timestamp guard"
-            );
-            // Mitigation (iii): recency refreshes on a successful record,
-            // **never** on a failed check. Nothing is written here.
-            self.discard_chain(now, id);
-            return Err(AuthError::Replay);
-        }
-        let undo = self.guard.record(&key, timestamp, now);
-
-        // The record may have created the entry the pin could not, so take
-        // the mid-state's pin now if `read_identity` found nothing to pin.
-        //
-        // Ruling 77: either way the pin ends up a **key-holder's** — the
-        // `ss` above is what proves it, and §17.1 names a `Proven` chain
-        // beside a live connection. A pin `read_identity` already took was
-        // a merely-`Claimed` one and is promoted rather than doubled.
-        let pinned = match self.intros.get(id).map(|entry| entry.guard_pin.is_some()) {
-            Some(false) => self.guard.pin(&key, PinKind::KeyHolder),
-            Some(true) => {
-                self.guard.promote_pin(&key);
-                false
-            }
-            // The chain vanished, which the check immediately below turns
-            // into a revert. Touch no pin from here.
-            None => false,
-        };
-
-        if self.intros.get(id).is_none() {
-            debug_assert!(false, "the chain cannot vanish mid-verb");
-            self.guard.revert(undo);
+        if !self.hold_as_key_holder(now, id, key, timestamp) {
             return Err(AuthError::Expired);
         }
         let entry = self
             .intros
             .get_mut(id)
-            .expect("presence checked immediately above");
+            .expect("hold_as_key_holder checked presence");
         entry.state = ChainState::Proven {
-            state: Box::new(read),
+            state: Box::new(ProvenState { read, psk }),
             peer: claimed.clone(),
             timestamp,
         };
-        entry.guard_undo = Some(undo);
-        match &mut entry.guard_pin {
-            // Promoted above: the chain is `Proven`, so its pin is a
-            // key-holder's and must be released as one (ruling 77).
-            Some(pin) => pin.kind = PinKind::KeyHolder,
-            None if pinned => {
-                entry.guard_pin = Some(ChainPin {
-                    key,
-                    kind: PinKind::KeyHolder,
-                });
-            }
-            None => {}
-        }
 
+        // The static reaches the application: READ (contract D2, DECIDED
+        // 7.3). Set here as well as in `read_identity()` because ruling 75
+        // lets this verb drive the `es` itself from `Parked`, and a
+        // `Proven` entry the bit missed would be a walk candidate (W5 a0).
+        self.intros.mark_read(id);
         Ok((claimed, timestamp))
     }
 
@@ -637,12 +749,58 @@ impl<I: Identity> Endpoint<I> {
     /// guard pass it would otherwise enjoy. **No other `Stale` leaves a
     /// record behind.**"* The LIVE arm and the not-proven arms therefore
     /// still revert, and only the winner arm does not.
+    ///
+    /// # §6.4's re-home walk (re-home walk contract, Part 1)
+    ///
+    /// `accept()` commits to the **peer**, never to the initiation the
+    /// application inspected: fresh-ephemeral retransmission re-mints the
+    /// initiator's index every ~5 s and a msg2 answering a superseded
+    /// initiation is ignored (§5.5), so the inspected chain's own initiation
+    /// goes stale in about one retransmit interval. In execution order:
+    ///
+    /// 1. **The newer-read check** (W2, DECIDED 7.3; scope and verification
+    ///    PROVISIONAL Q13(a)–(d)). If the application has already *read* a
+    ///    newer introduction from the same peer, this older handle answers
+    ///    [`AcceptError::Stale`] and the application accepts the newer one.
+    ///    A READ `Proven` entry for the peer counts at 0 DH; a READ entry
+    ///    that only *claims* the peer counts only after it passes, read-only,
+    ///    the same admission test a candidate passes (fresh `es` + `ss` under
+    ///    the chain's PSK + §17.1 + strictly above this chain's timestamp) —
+    ///    so one datagram claiming the peer cannot deny an accept.
+    /// 2. **The candidates** (W3, PROVISIONAL Q10(b)/Q11(a)): the UNREAD
+    ///    entries of this chain's source key (DECIDED 7.2), newer by park
+    ///    order, newest first, at most [`REHOME_WALK_LIMIT`] examined entries
+    ///    per call, step 1's verifications included. None: the **fast
+    ///    path**, exactly the ratified 2 DH (W4).
+    /// 3. **The walk** (W5): each candidate's claim (`es`, or the cached
+    ///    claim of an eager-demoted entry); another static is skipped and
+    ///    left exactly as found; the peer's static runs `ss` under the
+    ///    chain's PSK and the guard. The first admitted candidate is
+    ///    answered in place of this chain (W6–W8, W10); a failing one is
+    ///    removed.
+    /// 4. **The fall-back** (W9, DECIDED 7.1): nothing admitted, and this
+    ///    chain is answered exactly as the fast path answers it.
+    ///
+    /// Every outcome ends this chain (W12): installed on it with its record
+    /// **committed**, or — on every other path — its provisional record
+    /// **reverted** and its pin released, as `reject` does. The walk writes
+    /// nothing but the one RESP, emits no new output kind, and traces only
+    /// the existing `slither::policy` `guard_replay` (a candidate the guard
+    /// refuses) and `slither::io` (our own provider failing, `verb =
+    /// "accept"`). It reads no clock, and all of it runs here, inside the
+    /// one core call the driver makes for `AcceptChain` — §6.2's DH on the
+    /// driver task.
+    ///
+    /// The ceiling per call is `REHOME_WALK_LIMIT × 2 + 2` = **10 DH**
+    /// (W13), at any configured per-source cap.
     pub(crate) fn accept(
         &mut self,
         now: Instant,
         id: IntroId,
     ) -> Result<(ConnectionId, Connection<I::Suite>), AcceptError> {
-        let (peer_key, timestamp, anchor, peer_index) = {
+        // W1. No husks exist in slice 1 (contract Part 2 is slice 2), so an
+        // absent id is the lookup miss: `Stale`, 0 DH.
+        let (peer_key, t_c, src_c, idx_c, seq_c, key_c) = {
             let entry = self.intros.get(id).ok_or(AcceptError::Stale)?;
             match &entry.state {
                 ChainState::Proven {
@@ -652,13 +810,431 @@ impl<I: Identity> Endpoint<I> {
                     *timestamp,
                     entry.src,
                     entry.sender_index,
+                    entry.park_order(),
+                    entry.source_key,
                 ),
                 // Not proven: §6.2's typestate reaches `accept()` only
                 // through `authenticate()`, and `Stale` is the only
-                // non-`EndpointDropped` variant §18.1 offers.
+                // non-`EndpointDropped` variant §18.1 offers. The chain is
+                // left as it is (W1, TODAY).
                 _ => return Err(AcceptError::Stale),
             }
         };
+
+        // Every `accept()` ends this chain (W12), so its read-through state
+        // and its PSK come out of the box now: the PSK is lent to the walk's
+        // `ss` (contract K3), the read is answered on the fall-back.
+        let ProvenState {
+            read: read_c,
+            psk: psk_c,
+        } = {
+            let entry = self
+                .intros
+                .get_mut(id)
+                .expect("the chain was present immediately above");
+            match ::core::mem::replace(&mut entry.state, ChainState::Poisoned) {
+                ChainState::Proven { state, .. } => *state,
+                other => {
+                    entry.state = other;
+                    return Err(AcceptError::Stale);
+                }
+            }
+        };
+
+        // ── W2: the newer-read check (DECIDED 7.3) ─────────────────────
+        //
+        // PROVISIONAL Q13(b): it runs FIRST, before any candidate.
+        // PROVISIONAL Q13(c): any source. PROVISIONAL Q13(d): a READ
+        // `Proven` entry counts if newer by park order OR carrying a
+        // greater timestamp. 0 DH.
+        if !self
+            .intros
+            .read_proven_claiming(&peer_key, id, seq_c, t_c)
+            .is_empty()
+        {
+            self.discard_chain(now, id);
+            return Err(AcceptError::Stale);
+        }
+        // PROVISIONAL Q13(a), verify before deny: a READ entry that only
+        // CLAIMS the peer counts only if it passes the admission test,
+        // read-only. 2 DH each, counted against the walk's limit.
+        let mut examined = 0usize;
+        for y in self.intros.read_claimed_claiming(&peer_key, id, seq_c) {
+            if examined == REHOME_WALK_LIMIT {
+                // A READ `Claimed` entry beyond the limit is not counted
+                // (W2; the W3 invariant's named residual).
+                break;
+            }
+            examined += 1;
+            match self.verify_read_claim(y, &peer_key, &psk_c, t_c) {
+                Verification::FromPeer => {
+                    self.discard_chain(now, id);
+                    return Err(AcceptError::Stale);
+                }
+                // W5b applied to W2 (PROVISIONAL Q7(a)): our own provider
+                // failed. The entry under verification is untouched either
+                // way.
+                Verification::Local => {
+                    self.discard_chain(now, id);
+                    return Err(AcceptError::Stale);
+                }
+                Verification::NotFromPeer => {}
+            }
+        }
+
+        // ── W3: the candidate list ─────────────────────────────────────
+        let candidates =
+            self.intros
+                .unread_newer_from(key_c, id, seq_c, REHOME_WALK_LIMIT - examined);
+        // W3's invariant, asserted rather than computed: after W2, no READ
+        // `Proven` entry for the peer is newer than this chain, so no
+        // candidate (all newer than this chain) is older than one.
+        debug_assert!(
+            self.intros
+                .read_proven_claiming(&peer_key, id, seq_c, t_c)
+                .is_empty()
+                && candidates.iter().all(|x| self
+                    .intros
+                    .get(*x)
+                    .is_some_and(|e| e.park_order() > seq_c && !e.is_read())),
+            "W3: every candidate is UNREAD and newer than every READ entry from the peer"
+        );
+
+        // ── W5: the walk, newest first ─────────────────────────────────
+        let mut admitted = None;
+        for x in candidates {
+            match self.try_candidate(now, x, &peer_key, &psk_c, t_c) {
+                Candidate::Admitted { timestamp, read } => {
+                    // W5h: the first admitted candidate ends the walk.
+                    admitted = Some((x, timestamp, read));
+                    break;
+                }
+                Candidate::Passed => {}
+                // W5b, PROVISIONAL Q7(a): our own provider failed. The
+                // candidate is left exactly as found, the walk stops, no
+                // fall-back, and this chain goes on the refusal branch.
+                Candidate::Local => {
+                    self.discard_chain(now, id);
+                    return Err(AcceptError::Stale);
+                }
+            }
+        }
+        // K3: the PSK lives exactly as long as the chain.
+        drop(psk_c);
+
+        match admitted {
+            // W6–W8, W10: answer the admitted candidate in place of this
+            // chain, which is disposed of whatever the arms decide.
+            Some((x, t_x, read_x)) => {
+                // W5g: this chain's provider handle goes before the admitted
+                // one is spent.
+                drop(read_c);
+                // W8: X's CURRENT source and sender_index, read live
+                // (ruling 71).
+                let (anchor, peer_index) = {
+                    let entry = self
+                        .intros
+                        .get(x)
+                        .expect("an admitted candidate stays parked until answered");
+                    (entry.src, entry.sender_index)
+                };
+                self.answer_admitted(
+                    now,
+                    Admitted {
+                        chain: x,
+                        superseded: Some(id),
+                        peer_key,
+                        timestamp: t_x,
+                        anchor,
+                        peer_index,
+                        read: read_x,
+                    },
+                )
+            }
+            // W4 (no candidate) and W9 (none admitted, DECIDED 7.1): this
+            // chain's own initiation, exactly as abeb28d answers it.
+            None => self.answer_admitted(
+                now,
+                Admitted {
+                    chain: id,
+                    superseded: None,
+                    peer_key,
+                    timestamp: t_c,
+                    anchor: src_c,
+                    peer_index: idx_c,
+                    read: read_c,
+                },
+            ),
+        }
+    }
+
+    /// W2's read-only verification of a READ `Claimed` entry `y` that
+    /// claims `peer` (**PROVISIONAL Q13(a)**): a fresh `es` over the bytes
+    /// `y` holds, `ss` under the inspected chain's PSK, and §17.1's check
+    /// with the strict floor `t_c` — the admission test a walk candidate
+    /// passes. **`y` is not touched**: its own mid-state, pin, state and
+    /// READ bit stay as they are, nothing is removed, nothing is recorded,
+    /// and nothing is traced (contract D5, PROVISIONAL Q16: this refuses
+    /// nothing; the application's own `authenticate()` on `y` traces a
+    /// refusal if it makes one).
+    fn verify_read_claim(
+        &mut self,
+        y: IntroId,
+        peer: &[u8],
+        psk: &PskOf<I>,
+        t_c: Timestamp,
+    ) -> Verification {
+        let Some(msg1) = self.intros.get(y).map(|entry| entry.msg1.clone()) else {
+            debug_assert!(false, "the query returned a present entry");
+            return Verification::NotFromPeer;
+        };
+        match self.eager_read(&msg1, "accept") {
+            EagerRead::Local => Verification::Local,
+            // Bytes that read once read again; a READ `Claimed` entry is
+            // not malformed. Not counted, and `y` is untouched either way.
+            EagerRead::Malformed => Verification::NotFromPeer,
+            EagerRead::Read { claimed, mid } => {
+                if claimed.as_ref() != peer {
+                    return Verification::NotFromPeer;
+                }
+                match self.prove(*mid, psk, peer, Some(t_c)) {
+                    Proof::Admitted { .. } => Verification::FromPeer,
+                    Proof::TailFailed | Proof::Replay | Proof::BelowFloor => {
+                        Verification::NotFromPeer
+                    }
+                }
+            }
+        }
+    }
+
+    /// W5, one candidate `x`: its claim, then — for the peer's static only —
+    /// `ss`, §17.1 and the floor; on admission, W6's two writes.
+    fn try_candidate(
+        &mut self,
+        now: Instant,
+        x: IntroId,
+        peer: &[u8],
+        psk: &PskOf<I>,
+        t_c: Timestamp,
+    ) -> Candidate<I> {
+        let parked_msg1 = {
+            let Some(entry) = self.intros.get(x) else {
+                debug_assert!(false, "the candidate list names present entries");
+                return Candidate::Passed;
+            };
+            debug_assert!(!entry.is_read(), "W3: candidates are UNREAD");
+            match &entry.state {
+                ChainState::Parked => Some(entry.msg1.clone()),
+                // An UNREAD eager-demoted entry: its claim is cached, 0 DH.
+                // W5d: another static is skipped and left exactly as found,
+                // keeping its own mid-state.
+                ChainState::Claimed { claimed, .. } => {
+                    if claimed.as_ref() != peer {
+                        return Candidate::Passed;
+                    }
+                    None
+                }
+                // W5a0: an entry becomes `Proven` only through
+                // `authenticate()`, which marks it READ — never a candidate.
+                ChainState::Proven { .. } => {
+                    debug_assert!(false, "W5a0: a Proven entry is READ");
+                    return Candidate::Passed;
+                }
+                ChainState::Poisoned => {
+                    debug_assert!(false, "Poisoned is never observable");
+                    return Candidate::Passed;
+                }
+            }
+        };
+
+        let mid = match parked_msg1 {
+            // W5a: `es` over X's CURRENT bytes through the eager read's
+            // calls — no consume, no pin, no READ bit, and no §6.5 step 4
+            // interception (that is the `read_identity()` verb's alone).
+            Some(msg1) => match self.eager_read(&msg1, "accept") {
+                // W5b: ours. X is left exactly as found.
+                EagerRead::Local => return Candidate::Local,
+                // W5c, PROVISIONAL Q4: removed as `read_identity`'s
+                // Malformed arm removes it (ruling 72), emitting nothing.
+                EagerRead::Malformed => {
+                    let discarded = self.intros.remove(x);
+                    debug_assert!(
+                        discarded
+                            .as_ref()
+                            .is_none_or(|e| e.guard_pin.is_none() && e.guard_settled()),
+                        "a parked chain holds no guard state"
+                    );
+                    return Candidate::Passed;
+                }
+                // W5d, PROVISIONAL Q4(b)/Q9(b): another static — no `ss`;
+                // the temporary mid-state is dropped here, before the next
+                // candidate is opened (W5g), and X is left exactly as found.
+                EagerRead::Read { claimed, .. } if claimed.as_ref() != peer => {
+                    return Candidate::Passed;
+                }
+                EagerRead::Read { mid, .. } => mid,
+            },
+            // The demoted X claims the peer: its cached mid-state is spent
+            // by the `ss` below, and every outcome from here removes X or
+            // admits it (W5e, W5f, W6).
+            None => {
+                let entry = self.intros.get_mut(x).expect("present immediately above");
+                match ::core::mem::replace(&mut entry.state, ChainState::Poisoned) {
+                    ChainState::Claimed { mid, .. } => mid,
+                    other => {
+                        entry.state = other;
+                        debug_assert!(false, "a Claimed entry immediately above");
+                        return Candidate::Passed;
+                    }
+                }
+            }
+        };
+
+        // W5e/W5f: `ss` under the chain's PSK, then §17.1 and the floor.
+        match self.prove(*mid, psk, peer, Some(t_c)) {
+            Proof::Admitted { timestamp, read } => {
+                // W6: the same two writes `authenticate()` makes — a
+                // provisional record and a key-holder pin (a demoted X's
+                // `Claimed` pin promoted). X is not marked READ.
+                if self.hold_as_key_holder(now, x, peer.to_vec(), timestamp) {
+                    Candidate::Admitted { timestamp, read }
+                } else {
+                    Candidate::Passed
+                }
+            }
+            // W5e, PROVISIONAL Q4(b): removed, releasing whatever it held.
+            // Emits nothing, as `authenticate()`'s tail failure emits
+            // nothing.
+            Proof::TailFailed => {
+                self.discard_chain(now, x);
+                Candidate::Passed
+            }
+            // W5f: the guard refused. §18.2's existing `guard_replay`
+            // event, with X's id (RATIFIED), and X removed.
+            Proof::Replay => {
+                trace_guard_replay(x);
+                self.discard_chain(now, x);
+                Candidate::Passed
+            }
+            // W5f's second condition alone. Normally the guard already
+            // counts the chain's outstanding record `t_c`, but not always:
+            // `hold_as_key_holder` records before it pins, so a full
+            // unpinned tier whose entries share `now` can LRU-evict the
+            // entry `authenticate()` just created (the tie on recency is
+            // broken by key bytes), leaving the chain `Proven` with no
+            // record. The floor then refuses what the guard would have —
+            // so this is reachable, and not a panic (review 1, low finding).
+            // Removed; no trace (PROVISIONAL Q16).
+            Proof::BelowFloor => {
+                self.discard_chain(now, x);
+                Candidate::Passed
+            }
+        }
+    }
+
+    /// §6.1's proving `ss` and §17.1's check over one mid-state — the one
+    /// routine `authenticate()`, the walk's candidates (W5e/W5f) and W2's
+    /// verification share (contract D5). **No side effects**: the caller
+    /// decides what to remove, record and trace.
+    ///
+    /// `floor` is W5f's second condition (`t > floor`, strict), stated so
+    /// the live and husk paths share one test.
+    fn prove(
+        &self,
+        mid: MidState<I>,
+        psk: &PskOf<I>,
+        key: &[u8],
+        floor: Option<Timestamp>,
+    ) -> Proof<I> {
+        let Ok((payload, read)) = <I::Suite as Handshake>::complete(mid, psk) else {
+            return Proof::TailFailed;
+        };
+        let timestamp = Timestamp::decode(&payload);
+        if !self.guard.admits(key, timestamp) {
+            return Proof::Replay;
+        }
+        if floor.is_some_and(|floor| timestamp <= floor) {
+            return Proof::BelowFloor;
+        }
+        Proof::Admitted { timestamp, read }
+    }
+
+    /// §17.1's two writes on admission — `authenticate()`'s, and the walk's
+    /// W6: record the timestamp **provisionally** and make the chain's pin a
+    /// key-holder's. `false` (the record reverted) if the chain vanished,
+    /// which cannot happen inside one verb.
+    fn hold_as_key_holder(
+        &mut self,
+        now: Instant,
+        id: IntroId,
+        key: Vec<u8>,
+        timestamp: Timestamp,
+    ) -> bool {
+        let record = self.guard.record(&key, timestamp, now);
+
+        // The record may have created the entry the pin could not, so take
+        // the mid-state's pin now if `read_identity` found nothing to pin.
+        //
+        // Ruling 77: either way the pin ends up a **key-holder's** — the
+        // `ss` is what proves it, and §17.1 names a `Proven` chain beside a
+        // live connection. A pin `read_identity` (or §6.5's demotion)
+        // already took was a merely-`Claimed` one and is promoted rather
+        // than doubled.
+        let pinned = match self.intros.get(id).map(|entry| entry.guard_pin.is_some()) {
+            Some(false) => self.guard.pin(&key, PinKind::KeyHolder),
+            Some(true) => {
+                self.guard.promote_pin(&key);
+                false
+            }
+            // The chain vanished, which the check immediately below turns
+            // into a revert. Touch no pin from here.
+            None => false,
+        };
+
+        let Some(entry) = self.intros.get_mut(id) else {
+            debug_assert!(false, "the chain cannot vanish mid-verb");
+            self.guard.revert(record);
+            return false;
+        };
+        debug_assert!(entry.guard_settled(), "one provisional record per chain");
+        entry.guard_record = Some(record);
+        match &mut entry.guard_pin {
+            // Promoted above: the chain has proven possession, so its pin is
+            // a key-holder's and must be released as one (ruling 77).
+            Some(pin) => pin.kind = PinKind::KeyHolder,
+            None if pinned => {
+                entry.guard_pin = Some(ChainPin {
+                    key,
+                    kind: PinKind::KeyHolder,
+                });
+            }
+            None => {}
+        }
+        true
+    }
+
+    /// §5.4's three-valued rule at admission, and the install — **one
+    /// function for the fast path, the fall-back and a re-homed candidate**
+    /// (W7, contract D5): the arms are shared so the three cannot drift.
+    ///
+    /// `admitted.chain` is the entry whose provisional record and pin are
+    /// the admitted one; `admitted.superseded` is the inspected chain when a
+    /// candidate was admitted in its place, disposed of on every outcome by
+    /// reverting its record and releasing its pin (W8, W10, W12).
+    fn answer_admitted(
+        &mut self,
+        now: Instant,
+        admitted: Admitted<I>,
+    ) -> Result<(ConnectionId, Connection<I::Suite>), AcceptError> {
+        let Admitted {
+            chain,
+            superseded,
+            peer_key,
+            timestamp,
+            anchor,
+            peer_index,
+            read,
+        } = admitted;
 
         // §5.4's three-valued rule. `lost_tiebreak` rides through to the
         // install because §17.1's `HANDSHAKE_GIVEUP` extension attaches to
@@ -676,13 +1252,20 @@ impl<I: Identity> Endpoint<I> {
             None => {}
             // §6.4's §16.1 guard, and the whole of §5.4's LIVE row.
             //
-            // The candidate is **admitted** — it reached here only through
-            // `authenticate()`, so it proved the same static with a
-            // verifying tail tag and passed §17.1's guard. Ruling 177 makes
-            // that load-bearing: the refusals that reach *no* admission —
-            // nothing parked, and a re-home walk that exhausts — mark
-            // nothing, so an attacker able to park only mac1-valid rubbish
-            // cannot provoke a probe with no key material at all.
+            // The candidate is **admitted** — the approved chain reached
+            // here through `authenticate()`, and a re-homed candidate
+            // through the walk's same three checks, so either proved the
+            // same static with a verifying tail tag and passed §17.1's
+            // guard. Ruling 177 makes that load-bearing: the mark requires
+            // an admitted candidate, so an attacker able to park only
+            // mac1-valid rubbish cannot provoke a probe with no key
+            // material at all. DECIDED 7.1 (re-home walk contract W9, C15)
+            // amends 177's *return value* for an exhausted walk — no longer
+            // Stale: it falls back to the approved chain — and keeps its
+            // *rule*: on the fall-back the admitted candidate is that chain,
+            // so the mark taken here is the one the fast path would have
+            // taken without the rubbish. A refusal that reaches no admission
+            // at all (nothing parked) still marks nothing.
             Some((StaticState::Live, live, basis)) => match basis {
                 // *"only if that connection's replacement basis is `Some(t)`
                 // and the candidate's timestamp is **strictly greater** than
@@ -695,7 +1278,8 @@ impl<I: Identity> Endpoint<I> {
                 // and a genuine reconnect carries a strictly greater
                 // timestamp."*
                 Some(_) => {
-                    self.discard_chain(now, id);
+                    self.discard_chain(now, chain);
+                    self.dispose_superseded(now, superseded);
                     return Err(AcceptError::Stale);
                 }
                 // **[ruling 36]** `None` — we **dialled** this connection,
@@ -715,13 +1299,17 @@ impl<I: Identity> Endpoint<I> {
                 // connection can, and it no-ops.
                 None => {
                     self.emit(EndpointOutput::Contested(live));
-                    self.discard_chain(now, id);
+                    self.discard_chain(now, chain);
+                    self.dispose_superseded(now, superseded);
                     return Err(AcceptError::Stale);
                 }
             },
             Some((StaticState::Pending, dial, _)) => {
                 if self.wins_tiebreak(&peer_key) {
-                    self.keep_winner_side_record(now, id, dial, &peer_key, timestamp);
+                    // W10: an admitted candidate's record is the one kept as
+                    // §6.7's winner-side record, with ITS timestamp.
+                    self.keep_winner_side_record(now, chain, dial, &peer_key, timestamp);
+                    self.dispose_superseded(now, superseded);
                     return Err(AcceptError::Stale);
                 }
                 self.cancel_pending_losing_tiebreak(now, dial);
@@ -736,22 +1324,10 @@ impl<I: Identity> Endpoint<I> {
         let sub_seed = self.mint_conn_seed();
         let our_index = self.indices.mint(&mut self.rng);
 
-        let read = {
-            let entry = self
-                .intros
-                .get_mut(id)
-                .expect("the chain was present at the top of this verb");
-            match ::core::mem::replace(&mut entry.state, ChainState::Poisoned) {
-                ChainState::Proven { state, .. } => state,
-                other => {
-                    entry.state = other;
-                    return Err(AcceptError::Stale);
-                }
-            }
-        };
-
-        let Ok((msg2, transport)) = <I::Suite as Handshake>::write_msg2(*read) else {
-            self.discard_chain(now, id);
+        let Ok((msg2, transport)) = <I::Suite as Handshake>::write_msg2(read) else {
+            // W8's write failure: ours (PROVISIONAL Q7(w)). No fall-back.
+            self.discard_chain(now, chain);
+            self.dispose_superseded(now, superseded);
             return Err(AcceptError::Stale);
         };
         let (seal, open) = <I::Suite as Handshake>::into_datagram(transport, self.epoch_size());
@@ -787,7 +1363,8 @@ impl<I: Identity> Endpoint<I> {
                 // §17.4: established connections contribute no hints.
                 dialled: None,
                 // §17.4: `Some(t)` when **we responded**. Written once and
-                // never updated; §6.4's admission is its only reader.
+                // never updated; §6.4's admission is its only reader. On a
+                // re-home this is the ADMITTED candidate's timestamp (W8).
                 replacement_basis: Some(timestamp),
                 // §17.1's `HANDSHAKE_GIVEUP` extension — see
                 // `keep_winner_side_record` for the reading this rests on.
@@ -798,12 +1375,25 @@ impl<I: Identity> Endpoint<I> {
         );
 
         // The provisional write becomes permanent and the mid-state's pin
-        // becomes the connection's: drop both handles WITHOUT reverting or
-        // unpinning. `Retired` releases the pin at teardown (§16.4).
-        if let Some(mut entry) = self.intros.remove(id) {
-            entry.guard_undo = None;
+        // becomes the connection's: COMMIT the record, and drop the pin
+        // handle WITHOUT unpinning. `Retired` releases the pin at teardown
+        // (§16.4). The commit is explicit (contract G2): under G1 a record
+        // merely dropped would stay outstanding, never committed. A
+        // re-homed candidate's entry goes with no output of its own (W8).
+        if let Some(mut entry) = self.intros.remove(chain) {
+            if let Some(record) = entry.guard_record.take() {
+                self.guard.commit(record);
+            }
             entry.guard_pin = None;
+            debug_assert!(
+                entry.guard_settled(),
+                "contract G2: a removed chain's provisional record is committed or reverted"
+            );
         }
+        // W8: the superseded chain's record is REVERTED and its pin
+        // released — harmless, since the admitted candidate's committed
+        // record stands strictly above it.
+        self.dispose_superseded(now, superseded);
 
         self.emit(EndpointOutput::Transmit(Transmit { to: anchor, data }));
 
@@ -824,6 +1414,15 @@ impl<I: Identity> Endpoint<I> {
         ))
     }
 
+    /// W12: the inspected chain, when a candidate was admitted in its place,
+    /// goes on the refusal branch — its provisional record reverted, its pin
+    /// released.
+    fn dispose_superseded(&mut self, now: Instant, superseded: Option<IntroId>) {
+        if let Some(c) = superseded {
+            self.discard_chain(now, c);
+        }
+    }
+
     /// §16.4's `reject`. Infallible, and it **emits nothing**: §6.1 makes
     /// dropping the object at any stage a *silent* reject — no msg2, no
     /// packet, no record kept (ruling 48).
@@ -842,7 +1441,7 @@ impl<I: Identity> Endpoint<I> {
     /// Remove a chain and undo everything it provisionally held.
     fn discard_chain(&mut self, now: Instant, id: IntroId) {
         if let Some(entry) = self.intros.remove(id) {
-            self.release_chain_guard_state(now, entry.guard_undo, entry.guard_pin);
+            self.release_removed_chain(now, entry);
         }
     }
 
@@ -901,9 +1500,10 @@ impl<I: Identity> Endpoint<I> {
     /// so "a later replay of that same initiation" cannot enjoy "the
     /// vacuous guard pass it would otherwise enjoy against an endpoint
     /// that has admitted nothing from this peer". `authenticate()` already
-    /// wrote the candidate's timestamp; **keeping** it — dropping the
-    /// `GuardUndo` unused — *is* the winner-side record. Writing it again
-    /// would be the same value at the same instant.
+    /// wrote the candidate's timestamp; **keeping** it — committing the
+    /// chain's provisional record rather than reverting it — *is* the
+    /// winner-side record. Writing it again would be the same value at the
+    /// same instant.
     ///
     /// The chain's **pin** still goes: §17.1 pins an entry while "a staged
     /// mid-state exists for its static", and this call is where that
@@ -929,20 +1529,30 @@ impl<I: Identity> Endpoint<I> {
         // written at this same key — so this is idempotent against that
         // write, and what it adds is §17.1's `HANDSHAKE_GIVEUP` extension
         // and the pin `mint_pending` could not take.
-        debug_assert_eq!(
-            self.guard.greatest(peer_key),
-            Some(timestamp),
+        //
+        // `>=`, not `==`: with several chains authenticated for one static
+        // (PROVISIONAL Q12(a), contract G1) another chain's newer record may
+        // stand above this one, and `greatest` is their maximum.
+        debug_assert!(
+            self.guard.greatest(peer_key) >= Some(timestamp),
             "§17.1: `authenticate()` recorded this candidate before `accept()` ran"
         );
         self.record_tiebreak_timestamp(now, dial, peer_key, timestamp);
 
-        if let Some(entry) = self.intros.remove(id) {
-            if let Some(pin) = entry.guard_pin {
+        if let Some(mut entry) = self.intros.remove(id) {
+            if let Some(pin) = entry.guard_pin.take() {
                 self.guard.unpin(&pin.key, pin.kind, now);
             }
-            // **Not** reverted. §6.4: "No other `Stale` leaves a record
-            // behind" — this is the other one.
-            drop(entry.guard_undo);
+            // **Not** reverted: committed. §6.4: "No other `Stale` leaves a
+            // record behind" — this is the other one. Explicit, because
+            // under contract G1 a dropped record stays outstanding.
+            if let Some(record) = entry.guard_record.take() {
+                self.guard.commit(record);
+            }
+            debug_assert!(
+                entry.guard_settled(),
+                "contract G2: a removed chain's provisional record is committed or reverted"
+            );
         }
     }
 }

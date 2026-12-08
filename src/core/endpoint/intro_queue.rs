@@ -51,10 +51,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Instant;
 
 use crate::constants;
-use crate::core::Deadline;
+use crate::core::{Deadline, Timestamp};
 use crate::identity::Identity;
 
-use super::guard::{ChainPin, GuardUndo};
+use super::guard::{ChainPin, ProvisionalRecord};
 use super::staged::{ChainState, IntroId};
 
 /// §6.3's per-source cap key: the source **IP**, or its /64 for IPv6.
@@ -106,7 +106,11 @@ pub(crate) struct IntroEntry<I: Identity> {
     /// and **never** evicted by either cap.
     pub(crate) consumed: bool,
     /// §17.1's provisional guard write, if `authenticate()` has run.
-    pub(crate) guard_undo: Option<GuardUndo>,
+    ///
+    /// Must be committed or reverted — **never dropped with the entry**
+    /// (contract G2): every chain-removal site takes it out first and
+    /// debug-asserts [`guard_settled`](Self::guard_settled).
+    pub(crate) guard_record: Option<ProvisionalRecord>,
     /// The static this chain currently pins in the guard, if any, and what
     /// that pin proves (ruling 77). The kind is carried here rather than
     /// re-derived from [`state`](IntroEntry::state) at release, which a
@@ -116,9 +120,56 @@ pub(crate) struct IntroEntry<I: Identity> {
     /// of the original park if nothing has refreshed it. Both expiry and
     /// both evictions read it through [`age_key`](Self::age_key).
     refreshed_at: Instant,
+    /// **Park order** (re-home walk contract D1, **PROVISIONAL Q11(a)**):
+    /// the order in which the bytes this entry *currently* holds arrived,
+    /// from the queue's monotone counter — taken at a new park and at every
+    /// in-place refresh, frozen at consume. Read through
+    /// [`park_order`](Self::park_order).
+    ///
+    /// Not [`IntroId`] order: under replace-with-newest an entry's earlier
+    /// bytes are gone, so the initiation it holds was parked at its last
+    /// refresh, and `IntroId` order would rank a peer's newest retransmit as
+    /// its oldest — the inversion ruling 69 corrected for eviction. Not
+    /// [`refreshed_at`](Self::age_key) either, which stays ruling 69's single
+    /// age key for expiry and both evictions; this is a sequence, so ties
+    /// cannot occur.
+    parked_seq: u64,
+    /// **READ** (re-home walk contract D2, **DECIDED 7.3**; PROVISIONAL Q2r
+    /// for its scope): whether a staged verb has returned this entry's
+    /// static to the application — a successful `read_identity()`,
+    /// including ruling 74's early returns, or a successful
+    /// `authenticate()`. `false` at park. **Never** set by the re-home walk,
+    /// §6.5's eager read, demotion, or §6.5 step 4's interception (an
+    /// intercepted entry is consumed by the endpoint and the application
+    /// learns no identity).
+    ///
+    /// Not [`consumed`](Self::consumed): an eager-demoted entry is consumed
+    /// at park and still UNREAD — the application has not seen it.
+    app_read: bool,
 }
 
 impl<I: Identity> IntroEntry<I> {
+    /// Whether this entry's provisional guard record, if it ever had one,
+    /// has been committed or reverted. Every chain-removal site
+    /// debug-asserts it before the entry is dropped (contract G2): the
+    /// `#[must_use]` on [`ProvisionalRecord`] does not reach a handle
+    /// dropped inside a removed entry.
+    pub(crate) fn guard_settled(&self) -> bool {
+        self.guard_record.is_none()
+    }
+
+    /// Park order (contract D1, PROVISIONAL Q11(a)): larger is newer. See
+    /// the field's docs for why this is neither `IntroId` nor the age key.
+    pub(crate) fn park_order(&self) -> u64 {
+        self.parked_seq
+    }
+
+    /// Whether the application has read this entry (contract D2, DECIDED
+    /// 7.3).
+    pub(crate) fn is_read(&self) -> bool {
+        self.app_read
+    }
+
     /// Ruling 69's age key — **last refresh, never original park time**.
     ///
     /// The one place age is defined. Expiry, the global evict-oldest and
@@ -217,6 +268,9 @@ pub(crate) struct IntroQueue<I: Identity> {
     /// unconditional signal that does not have one.
     evicted: VecDeque<IntroId>,
     next_id: u64,
+    /// The next [`IntroEntry::park_order`] (contract D1). Separate from
+    /// `next_id`: it advances on refreshes too.
+    next_seq: u64,
     cap: usize,
     max_per_source: usize,
 }
@@ -230,6 +284,7 @@ impl<I: Identity> IntroQueue<I> {
             per_source: HashMap::new(),
             evicted: VecDeque::new(),
             next_id: 0,
+            next_seq: 0,
             cap,
             max_per_source,
         }
@@ -309,6 +364,9 @@ impl<I: Identity> IntroQueue<I> {
             entry.msg1.extend_from_slice(msg1);
             entry.sender_index = sender_index;
             entry.refreshed_at = now;
+            // Contract D1: the bytes it now holds arrived now.
+            entry.parked_seq = self.next_seq;
+            self.next_seq += 1;
             return ArrivalOutcome {
                 arrival: Arrival::Refreshed(id),
                 evicted: None,
@@ -360,6 +418,8 @@ impl<I: Identity> IntroQueue<I> {
         // 4. Park.
         let id = IntroId::from_raw(self.next_id);
         self.next_id += 1;
+        let parked_seq = self.next_seq;
+        self.next_seq += 1;
         self.entries.insert(
             id,
             IntroEntry {
@@ -370,9 +430,11 @@ impl<I: Identity> IntroQueue<I> {
                 msg1: msg1.to_vec(),
                 state: ChainState::Parked,
                 consumed: false,
-                guard_undo: None,
+                guard_record: None,
                 guard_pin: None,
                 refreshed_at: now,
+                parked_seq,
+                app_read: false,
             },
         );
         self.by_addr.insert(src, id);
@@ -399,6 +461,16 @@ impl<I: Identity> IntroQueue<I> {
             if self.by_addr.get(&src) == Some(&id) {
                 self.by_addr.remove(&src);
             }
+        }
+    }
+
+    /// Mark a chain READ (contract D2, DECIDED 7.3): a staged verb has
+    /// returned its static to the application. Idempotent; no-op on an
+    /// absent id. Touches nothing else — in particular not the park order,
+    /// which consume does not move either.
+    pub(crate) fn mark_read(&mut self, id: IntroId) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.app_read = true;
         }
     }
 
@@ -475,5 +547,92 @@ impl<I: Identity> IntroQueue<I> {
             .filter(|entry| within.is_none_or(|key| entry.source_key == key))
             .min_by(|a, b| a.age_key().cmp(&b.age_key()).then_with(|| a.id.cmp(&b.id)))
             .map(|entry| entry.id)
+    }
+
+    // ── Contract D3: the re-home walk's two queries ──────────────────────
+    //
+    // Linear scans, the shape of `oldest_unconsumed` and for the module's
+    // own reason (see "Eviction is a linear scan"): no index keyed on the
+    // source address, the claimed static or `sender_index` is added — §6.1,
+    // and this module's review criterion that no second one appears.
+
+    /// W2's 0-DH half: the **READ `Proven`** entries whose proven static is
+    /// `peer`, other than `except`, that are newer than `after` by park
+    /// order **or** — PROVISIONAL Q13(d) — carry a timestamp greater than
+    /// `than`, whatever their park order. Any source (PROVISIONAL Q13(c)).
+    /// Newest park order first.
+    pub(crate) fn read_proven_claiming(
+        &self,
+        peer: &[u8],
+        except: IntroId,
+        after: u64,
+        than: Timestamp,
+    ) -> Vec<IntroId> {
+        let mut found: Vec<&IntroEntry<I>> = self
+            .entries
+            .values()
+            .filter(|entry| entry.app_read && entry.id != except)
+            .filter(|entry| match &entry.state {
+                ChainState::Proven {
+                    peer: proven,
+                    timestamp,
+                    ..
+                } => proven.as_ref() == peer && (entry.parked_seq > after || *timestamp > than),
+                _ => false,
+            })
+            .collect();
+        found.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.parked_seq));
+        found.into_iter().map(|entry| entry.id).collect()
+    }
+
+    /// W2's verified half (PROVISIONAL Q13(a)): the **READ `Claimed`**
+    /// entries whose claimed static is `peer`, other than `except`, newer
+    /// than `after` by park order. Any source (PROVISIONAL Q13(c)). Newest
+    /// park order first. Unverified: the caller verifies before counting.
+    pub(crate) fn read_claimed_claiming(
+        &self,
+        peer: &[u8],
+        except: IntroId,
+        after: u64,
+    ) -> Vec<IntroId> {
+        let mut found: Vec<&IntroEntry<I>> = self
+            .entries
+            .values()
+            .filter(|entry| entry.app_read && entry.id != except && entry.parked_seq > after)
+            .filter(|entry| match &entry.state {
+                ChainState::Claimed { claimed, .. } => claimed.as_ref() == peer,
+                _ => false,
+            })
+            .collect();
+        found.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.parked_seq));
+        found.into_iter().map(|entry| entry.id).collect()
+    }
+
+    /// W3's candidate list: the **UNREAD** entries of source key `key`,
+    /// other than `except`, newer than `after` by park order, newest first,
+    /// at most `limit` of them (PROVISIONAL Q10(b): the caller's fixed
+    /// limit, deliberately **not** `max_per_source`). Parked and
+    /// eager-demoted (`Claimed`, consumed, unread — PROVISIONAL Q2r)
+    /// entries alike.
+    pub(crate) fn unread_newer_from(
+        &self,
+        key: SourceKey,
+        except: IntroId,
+        after: u64,
+        limit: usize,
+    ) -> Vec<IntroId> {
+        let mut found: Vec<&IntroEntry<I>> = self
+            .entries
+            .values()
+            .filter(|entry| {
+                !entry.app_read
+                    && entry.id != except
+                    && entry.source_key == key
+                    && entry.parked_seq > after
+            })
+            .collect();
+        found.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.parked_seq));
+        found.truncate(limit);
+        found.into_iter().map(|entry| entry.id).collect()
     }
 }

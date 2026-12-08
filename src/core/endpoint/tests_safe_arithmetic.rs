@@ -219,7 +219,8 @@ fn guard_aging_and_exemption_keep_unreachable_state_without_sweeping_it() {
     let stamp = Timestamp::new(17, 23);
     let mut guard = TimestampGuard::default();
 
-    let _undo = guard.record(peer, stamp, horizon);
+    let record = guard.record(peer, stamp, horizon);
+    guard.commit(record);
     assert_eq!(guard.greatest(peer), Some(stamp));
     assert_eq!(
         guard.next_orphan_deadline(),
@@ -236,7 +237,8 @@ fn guard_aging_and_exemption_keep_unreachable_state_without_sweeping_it() {
     let ordinary = Instant::now();
     let protected = b"peer-with-unreachable-exemption";
     let protected_stamp = Timestamp::new(18, 24);
-    let _undo = guard.record(protected, protected_stamp, ordinary);
+    let record = guard.record(protected, protected_stamp, ordinary);
+    guard.commit(record);
     guard.extend_exemption(
         protected,
         Deadline::after(horizon, constants::HANDSHAKE_GIVEUP),
