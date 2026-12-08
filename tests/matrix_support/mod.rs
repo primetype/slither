@@ -30,6 +30,17 @@
 //! are the Noise specification's own names. A red on either is an interop
 //! break to report, not an expectation to update.
 //!
+//! `"SHA384"` is **not** a Noise specification name: the specification has
+//! no SHA-384, and its HASHLEN of 48 lies outside the specification's 32 or
+//! 64. It is hiss 0.5.4's `Sha384::NAME`, also stated by the `channel!`
+//! doctest in `src/packet/suite.rs`
+//! (`"Noise_IK_P384_AESGCM_SHA384"`). A red here is a change of hiss's
+//! name, and so of every `Sha384` suite's handshake hash — report it.
+//!
+//! Each hash row also carries a literal `hashlen` (32, 48 or 64): the
+//! session id is the final handshake hash, so its measured length follows
+//! the hash the machine runs, not the name it was given.
+//!
 //! # What the name pin cannot see, and what does
 //!
 //! `Channel::PROTOCOL_NAME` is **slither's own const**, built from the same
@@ -104,7 +115,20 @@ macro_rules! matrix_curve {
 /// The three same-curve axes. Each row carries its module ident, its hiss
 /// type (none for the pattern, which picks the macro), its literal Noise
 /// name, and **every other value on its axis** — the one-component
-/// neighbours a combination is tested against.
+/// neighbours a combination is tested against. `matrix_axes_complete!`
+/// (a tier-1 test) checks that each `others` list is exactly its axis minus
+/// its own row: a sibling test exists only because its ident is listed.
+///
+/// A hash row also carries `hashlen`, the hash's output length (Noise
+/// `HASHLEN`) as a literal: the session id is the final handshake hash `h`
+/// (hiss's `SessionId`, re-exported by slither), so its measured length
+/// follows the hash's *type* and not its name. BLAKE2s and SHA-256 are 32,
+/// SHA-384 48, BLAKE2b and SHA-512 64 — the published output sizes of the
+/// functions. It is not the only such observable: the hash siblings follow
+/// the type too, and they are the ones that catch a macro running one fixed
+/// hash for every row — on that hash's own rows the length is right
+/// (measured when SHA-384 joined the matrix: a `noise!` stamped `Sha384`
+/// whatever the row).
 #[macro_export]
 macro_rules! matrix_axes {
     ($cb:ident ! ( $($a:tt)* )) => {
@@ -114,10 +138,16 @@ macro_rules! matrix_axes {
                 aes: ::hiss::noise::AesGcm = "AESGCM", others = [chacha];
             ],
             hashes: [
-                blake2b: ::hiss::noise::Blake2b = "BLAKE2b", others = [blake2s, sha256, sha512];
-                blake2s: ::hiss::noise::Blake2s = "BLAKE2s", others = [blake2b, sha256, sha512];
-                sha256: ::hiss::noise::Sha256 = "SHA256", others = [blake2b, blake2s, sha512];
-                sha512: ::hiss::noise::Sha512 = "SHA512", others = [blake2b, blake2s, sha256];
+                blake2b: ::hiss::noise::Blake2b = "BLAKE2b", hashlen = 64,
+                    others = [blake2s, sha256, sha384, sha512];
+                blake2s: ::hiss::noise::Blake2s = "BLAKE2s", hashlen = 32,
+                    others = [blake2b, sha256, sha384, sha512];
+                sha256: ::hiss::noise::Sha256 = "SHA256", hashlen = 32,
+                    others = [blake2b, blake2s, sha384, sha512];
+                sha384: ::hiss::noise::Sha384 = "SHA384", hashlen = 48,
+                    others = [blake2b, blake2s, sha256, sha512];
+                sha512: ::hiss::noise::Sha512 = "SHA512", hashlen = 64,
+                    others = [blake2b, blake2s, sha256, sha384];
             ],
             patterns: [
                 ik = "IK", others = [ikpsk1];
@@ -156,6 +186,81 @@ macro_rules! matrix_stamp {
             }
         }
     };
+}
+
+/// One tier-1 test over the table itself (`matrix_axes!(matrix_axes_complete!())`
+/// in `tests/matrix_noise.rs`); both tiers read the same table, so it
+/// guards both.
+///
+/// Broken tables caught: a row's `others` list missing a value of its axis
+/// (that one-component sibling test silently not generated in either tier
+/// — e.g. `sha384` dropped from `blake2s`'s list), listing itself, or
+/// listing a value twice; two rows of one axis stamping the same hiss type
+/// (e.g. the `sha384` row aliased to `Sha512` — the per-combination name
+/// and `hashlen` pins catch it too, from the other side); the hash axis not
+/// being exactly hiss's five hashes, the cipher axis its two ciphers, the
+/// pattern axis `IK` and `IKpsk1` (a row deleted together with every
+/// mention of it, which the `others` check alone cannot see).
+#[macro_export]
+macro_rules! matrix_axes_complete {
+    (
+        ciphers: [$($am:ident : $A:path = $an:literal, others = [$($ao:ident),*]);* $(;)?],
+        hashes: [$($hm:ident : $H:path = $hn:literal, hashlen = $hl:literal,
+            others = [$($ho:ident),*]);* $(;)?],
+        patterns: [$($p:ident = $pn:literal, others = [$($po:ident),*]);* $(;)?] $(,)?
+    ) => {
+        #[test]
+        fn axes_complete_and_distinct() {
+            use std::any::TypeId;
+            use $crate::matrix_support as ms;
+            ms::axis_names("cipher", &[$($an),*], &["AESGCM", "ChaChaPoly"]);
+            ms::axis_names(
+                "hash",
+                &[$($hn),*],
+                &["BLAKE2b", "BLAKE2s", "SHA256", "SHA384", "SHA512"],
+            );
+            ms::axis_names("pattern", &[$($pn),*], &["IK", "IKpsk1"]);
+            ms::axis_types_distinct("cipher", &[$((stringify!($am), TypeId::of::<$A>())),*]);
+            ms::axis_types_distinct("hash", &[$((stringify!($hm), TypeId::of::<$H>())),*]);
+            let ciphers = [$(stringify!($am)),*];
+            $( ms::others_complete("cipher", stringify!($am), &[$(stringify!($ao)),*], &ciphers); )*
+            let hashes = [$(stringify!($hm)),*];
+            $( ms::others_complete("hash", stringify!($hm), &[$(stringify!($ho)),*], &hashes); )*
+            let patterns = [$(stringify!($p)),*];
+            $( ms::others_complete("pattern", stringify!($p), &[$(stringify!($po)),*], &patterns); )*
+        }
+    };
+}
+
+/// The axis's literal names, as a set, are exactly `want`.
+pub fn axis_names(axis: &str, names: &[&str], want: &[&str]) {
+    let mut got = names.to_vec();
+    got.sort_unstable();
+    let mut want = want.to_vec();
+    want.sort_unstable();
+    assert_eq!(got, want, "the {axis} axis");
+}
+
+/// No two rows of one axis stamp the same hiss type.
+pub fn axis_types_distinct(axis: &str, rows: &[(&str, std::any::TypeId)]) {
+    for (i, (a, ta)) in rows.iter().enumerate() {
+        for (b, tb) in &rows[i + 1..] {
+            assert!(ta != tb, "the {axis} rows `{a}` and `{b}` stamp one type");
+        }
+    }
+}
+
+/// `others` is exactly `axis` minus `row`: no value missing, none twice,
+/// not the row itself.
+pub fn others_complete(axis: &str, row: &str, others: &[&str], all: &[&str]) {
+    let mut got = others.to_vec();
+    got.sort_unstable();
+    let mut want: Vec<&str> = all.iter().copied().filter(|v| *v != row).collect();
+    want.sort_unstable();
+    assert_eq!(
+        got, want,
+        "the {axis} row `{row}`: `others` must list every other {axis}, once"
+    );
 }
 
 /// Items emitted only for the `IKpsk1` pattern.
@@ -256,12 +361,13 @@ macro_rules! matrix_curve_items {
 macro_rules! matrix_hashes {
     (
         $mode:ident; $c:tt; $a:tt;
-        [$($hm:ident : $H:path = $hn:literal, others = [$($ho:ident),*]);* $(;)?];
+        [$($hm:ident : $H:path = $hn:literal, hashlen = $hl:literal,
+            others = [$($ho:ident),*]);* $(;)?];
         $ps:tt
     ) => {
         $(
             pub mod $hm {
-                $crate::matrix_patterns!($mode; $c; $a; [$hm, $H, $hn, [$($ho),*]]; $ps);
+                $crate::matrix_patterns!($mode; $c; $a; [$hm, $H, $hn, $hl, [$($ho),*]]; $ps);
             }
         )*
     };
@@ -284,7 +390,7 @@ macro_rules! matrix_case {
         suites;
         [$cm:ident, $C:path, $cn:literal, $pk:literal, $sec1:literal, $cnext:ident];
         [$am:ident, $A:path, $an:literal, [$($ao:ident),*]];
-        [$hm:ident, $H:path, $hn:literal, [$($ho:ident),*]];
+        [$hm:ident, $H:path, $hn:literal, $hl:literal, [$($ho:ident),*]];
         [$p:ident, $pn:literal, [$($po:ident),*]]
     ) => {
         pub mod $p {
@@ -297,7 +403,7 @@ macro_rules! matrix_case {
         noise;
         [$cm:ident, $C:path, $cn:literal, $pk:literal, $sec1:literal, $cnext:ident];
         [$am:ident, $A:path, $an:literal, [$($ao:ident),*]];
-        [$hm:ident, $H:path, $hn:literal, [$($ho:ident),*]];
+        [$hm:ident, $H:path, $hn:literal, $hl:literal, [$($ho:ident),*]];
         [$p:ident, $pn:literal, [$($po:ident),*]]
     ) => {
         pub mod $p {
@@ -331,15 +437,25 @@ macro_rules! matrix_case {
             /// 1 → 2 → 4 DH on the responder and 2 → 4 on the initiator
             /// (equalities), the claimed static and msg1's payload
             /// recovered, then one sealed datagram each way with a 16-byte
-            /// tag.
+            /// tag, and both halves' session id equal and the row's literal
+            /// `hashlen` bytes long; then a second session between the same
+            /// statics, on fresh ephemerals, whose id differs from the first
+            /// (ruling 89's pair).
             ///
             /// Broken builds caught: a combination whose generated impl
             /// does not interoperate with itself (wrong state threading, a
             /// psk mixed on one side only); a staged read that pays DH
-            /// eagerly or skips one; a transport split that does not agree.
+            /// eagerly or skips one; a transport split that does not agree;
+            /// a row (or a macro) that stamps a hash of another output
+            /// length than its label's — e.g. a `sha384` row whose type is
+            /// `Sha512` or `Sha256` (the name pin above catches the same
+            /// row by its name; this catches it by what the type does); a
+            /// `session_id` that is a constant of the right length (measured
+            /// when SHA-384 joined: agreement and length both pass it, the
+            /// second session does not).
             #[test]
             fn noise_handshake_and_transport() {
-                ms::noise_positive::<Suite>($crate::$cm::SHAPE);
+                ms::noise_positive::<Suite>($crate::$cm::SHAPE, $hl);
             }
 
             $crate::matrix_psk_only!($p;
@@ -375,14 +491,15 @@ macro_rules! matrix_case {
                 )*
             }
 
-            /// msg1 from each **other hash** (all three), same curve,
+            /// msg1 from each **other hash** (all four), same curve,
             /// cipher and pattern: rejected at exactly 1 DH.
             ///
             /// Broken build caught: a macro that ignores `$hash` (measured
             /// as mutation M2: before this matrix the whole suite stayed
             /// green under it), or that confuses two hashes of one output
             /// length (BLAKE2s/SHA-256, BLAKE2b/SHA-512 — every ordered
-            /// pair is here, not only a cycle).
+            /// pair is here, not only a cycle); a `sha384` row aliased to
+            /// another hash's type (its sibling is then itself and opens).
             pub mod hash_sibling_rejected {
                 $(
                     #[test]
@@ -421,7 +538,7 @@ macro_rules! matrix_case {
         shell;
         [$cm:ident, $C:path, $cn:literal, $pk:literal, $sec1:literal, $cnext:ident];
         [$am:ident, $A:path, $an:literal, [$($ao:ident),*]];
-        [$hm:ident, $H:path, $hn:literal, [$($ho:ident),*]];
+        [$hm:ident, $H:path, $hn:literal, $hl:literal, [$($ho:ident),*]];
         [$p:ident, $pn:literal, [$($po:ident),*]]
     ) => {
         pub mod $p {
@@ -432,15 +549,17 @@ macro_rules! matrix_case {
             /// clock: §6.1's ladder priced 0 → 1 → 2 → 4 on the responder
             /// and 4 on the initiator (equalities), exactly one INIT and one
             /// RESP measured on the tap at §2.3's literal lengths, SEC1
-            /// ephemerals on the NIST curves, fresh ephemerals, then 8 KiB
-            /// each way on a bidirectional stream and one datagram each
-            /// way.
+            /// ephemerals on the NIST curves, fresh ephemerals, both
+            /// connections' `session_id()` equal and the row's literal
+            /// `hashlen` bytes long, then 8 KiB each way on a bidirectional
+            /// stream and one datagram each way.
             ///
             /// Broken builds caught: the combination wired but not working
             /// end to end; packet framing that uses another curve's sizes
             /// or a compressed point; an eager or shortcut ladder; session
             /// keys that survive one packet; an identity whose key does not
-            /// match its advertised static.
+            /// match its advertised static; a hash of another output length
+            /// than the row's label behind the shell.
             #[tokio::test(start_paused = true)]
             async fn establishes_prices_the_ladder_and_carries_traffic() {
                 ms::local(async {
@@ -448,7 +567,7 @@ macro_rules! matrix_case {
                     let tap = net.tap();
                     let a = ms::node::<Suite>(&net, 0xA1, ms::addr(1, 4001));
                     let b = ms::node::<Suite>(&net, 0xB2, ms::addr(2, 4002));
-                    ms::establish_and_carry(&tap, a, b, $crate::$cm::SHAPE, module_path!())
+                    ms::establish_and_carry(&tap, a, b, $crate::$cm::SHAPE, $hl, module_path!())
                         .await;
                 })
                 .await;
@@ -504,7 +623,7 @@ macro_rules! matrix_case {
             }
 
             /// As `cipher_sibling_dies_at_probe`, from each **other hash**
-            /// (all three). Broken build caught: a macro that ignores
+            /// (all four). Broken build caught: a macro that ignores
             /// `$hash` — the gap mutation M2 measured in the pre-matrix
             /// suite.
             pub mod hash_sibling_dies_at_probe {
@@ -599,14 +718,15 @@ macro_rules! matrix_case {
     };
 }
 
-/// The shell tier for one curve: that curve's 16 combinations with every
-/// test, plus the **next** curve's 16 suite types (no tests of their own)
+/// The shell tier for one curve: that curve's 20 combinations with every
+/// test, plus the **next** curve's 20 suite types (no tests of their own)
 /// as the curve-flip initiators.
 ///
 /// **Build-time binding of file to curve.** `file!()` here names the file
 /// that invoked this macro (the outermost invocation), so
 /// `matrix_shell_p384.rs` invoking `matrix_shell_for!(p256)` — mutant M7c,
-/// which before this check kept 120 green tests while P-384's tier 2
+/// which before this check kept 120 green tests (measured at 80
+/// combinations) while P-384's tier 2
 /// silently vanished — fails to compile. The other half (every curve has
 /// its file) is `shell_file_stamps_this_curve` in tier 1.
 #[macro_export]
@@ -795,7 +915,7 @@ where
 const NOISE_I_SEED: [u8; 32] = [0xA1; 32];
 const NOISE_R_SEED: [u8; 32] = [0xB2; 32];
 
-pub fn noise_positive<S: Keyed>(w: Shape) {
+pub fn noise_positive<S: Keyed>(w: Shape, hashlen: usize) {
     let i = CountingIdentity::<S>::seeded(NOISE_I_SEED);
     let r = CountingIdentity::<S>::seeded(NOISE_R_SEED);
     let (idh, rdh) = (i.counter(), r.counter());
@@ -844,6 +964,15 @@ pub fn noise_positive<S: Keyed>(w: Shape) {
     let epoch = core::num::NonZeroU64::new(1 << 20).expect("nonzero");
     let (mut si, mut oi) = S::into_datagram(ti, epoch);
     let (mut sr, mut or) = S::into_datagram(tr, epoch);
+    // The session id is the final handshake hash `h` (hiss `SessionId`):
+    // HASHLEN bytes of the hash the machine really runs, whatever the name.
+    let (id_i, id_r) = (S::session_id(&si).clone(), S::session_id(&sr).clone());
+    assert_eq!(id_i, id_r, "both halves derive one session id");
+    assert_eq!(
+        id_i.as_ref().len(),
+        hashlen,
+        "the session id is the handshake hash, so it is the row's HASHLEN bytes long"
+    );
     let (mut ct, mut pt) = ([0u8; 64], [0u8; 64]);
     let (c, n) = S::seal(&mut si, b"ad", b"hello", &mut ct).expect("seal i->r");
     assert_eq!(n, 5 + TAG, "plaintext plus a 16-byte tag");
@@ -853,6 +982,54 @@ pub fn noise_positive<S: Keyed>(w: Shape) {
     assert_eq!(n, 5 + TAG, "plaintext plus a 16-byte tag");
     let m = S::open(&mut oi, c, b"ad", &ct[..n], &mut pt).expect("open r->i");
     assert_eq!(&pt[..m], b"world");
+
+    // Agreement and length do not pin a value derived from `h`: a constant
+    // id of the right length passes both (measured when SHA-384 joined the
+    // matrix: a `session_id` returning 48 zero bytes on every SHA-384 suite
+    // passed the whole test suite). The separating half is ruling 89's
+    // (`spec_shell.rs`, reference suite only until now): a second session
+    // between the same two statics, on fresh ephemerals, agrees with itself
+    // and **differs** from the first.
+    let (id2_i, id2_r) = noise_second_session_ids::<S>(&i, &r, &psk, &m1[..w.pk]);
+    assert_eq!(id2_i, id2_r, "the second session's halves agree too");
+    assert_ne!(
+        id_i, id2_i,
+        "ruling 89: a different session must give a different session id — a constant \
+         (or default) id of the right length passes agreement and length, and fails here"
+    );
+}
+
+/// A second, complete handshake between the identities `noise_positive`
+/// already used, returning both halves' session ids. Each `open()` draws a
+/// fresh sub-seed from the identity's own RNG, so the ephemerals are new;
+/// `first_e` is the first session's msg1 ephemeral, checked against this
+/// one so that a fixture replaying the first session cannot pass for an
+/// implementation returning a constant id.
+fn noise_second_session_ids<S: Keyed>(
+    i: &CountingIdentity<S>,
+    r: &CountingIdentity<S>,
+    psk: &S::Psk,
+    first_e: &[u8],
+) -> (hiss::noise::SessionId, hiss::noise::SessionId) {
+    let prologue: &[u8] = slither::constants::PROLOGUE;
+    let (pi, ki) = i.open().expect("open initiator, second session");
+    let (pr, kr) = r.open().expect("open responder, second session");
+    let st = S::initiator(pi, prologue, r.public_static().clone());
+    let (m1, sent) = S::write_msg1(st, ki, psk, &[7u8; MSG1_PAYLOAD]).expect("write_msg1");
+    assert_ne!(
+        &m1[..first_e.len()],
+        first_e,
+        "fixture: the second session's ephemeral is fresh"
+    );
+    let rs = S::responder(pr, prologue, kr).expect("responder");
+    let (_claimed, mid) = S::read_msg1_intro(rs, &m1).expect("read_msg1_intro");
+    let (_payload, rr) = S::complete(mid, psk).expect("complete");
+    let (m2, tr) = S::write_msg2(rr).expect("write_msg2");
+    let ti = S::read_msg2(sent, &m2).expect("read_msg2");
+    let epoch = core::num::NonZeroU64::new(1 << 20).expect("nonzero");
+    let (si, _) = S::into_datagram(ti, epoch);
+    let (sr, _) = S::into_datagram(tr, epoch);
+    (S::session_id(&si).clone(), S::session_id(&sr).clone())
 }
 
 pub fn noise_wrong_psk<S: Keyed<Psk = Psk>>() {
@@ -996,6 +1173,7 @@ pub async fn establish_and_carry<S: Keyed>(
     a: Node<S>,
     b: Node<S>,
     w: Shape,
+    hashlen: usize,
     label: &str,
 ) {
     assert_eq!(a.pk.as_ref().len(), w.pk, "{label}: §2.4 canonical length");
@@ -1067,6 +1245,17 @@ pub async fn establish_and_carry<S: Keyed>(
     assert!(
         cb.remote_static().as_ref() == a.pk.as_ref(),
         "{label}: b's peer"
+    );
+    // Agreement and length only: a constant id passes both. The "a second
+    // session differs" half is pinned per row in tier 1 (`noise_positive`),
+    // where the suite's `Handshake::session_id` is called directly; the
+    // shell's generic accessor over it is ruling 89's test in `spec_shell.rs`.
+    let (sid_a, sid_b) = (ca.session_id(), cb.session_id());
+    assert_eq!(sid_a, sid_b, "{label}: both ends derive one session id");
+    assert_eq!(
+        sid_a.as_ref().len(),
+        hashlen,
+        "{label}: the session id is the handshake hash, so it is the row's HASHLEN bytes long"
     );
 
     let inits = packets_of(tap, PKT_INIT);
