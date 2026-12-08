@@ -42,8 +42,10 @@
 //!
 //! The prelude carries hiss's **curves and ciphers, not suite types**: it
 //! declares no suite over the offered curves, and any hash other than
-//! `Blake2b` is imported from hiss. A P-384 / AES-256-GCM / SHA-512 suite,
-//! for one, is declared as
+//! `Blake2b` — `Blake2s`, `Sha256`, `Sha384` or `Sha512` — is imported
+//! from `hiss::noise` (the usable hashes are listed at
+//! [`channel!`](crate::channel#the-usable-hashes)). A P-384 / AES-256-GCM /
+//! SHA-512 suite, for one, is declared as
 //!
 //! ```
 //! use slither::prelude::*;

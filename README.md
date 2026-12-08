@@ -37,7 +37,7 @@ certificates, no TLS, no PKI.
 slither = "0.5"
 # `slither::channel!` expands to `::hiss::…`, so your crate needs hiss too,
 # on the same minor line.
-hiss = "0.5.3"
+hiss = "0.5.4"
 # slither's driver runs on YOUR runtime; these are the features it uses.
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 rand_chacha = "0.10"   # only for `SoftwareIdentity` — it takes an RNG you own
@@ -150,7 +150,10 @@ keepalive/liveness timers, and a counter-driven key ratchet — over
 [`hiss`](https://crates.io/crates/hiss)'s Noise **IK** (**P-256 /
 ChaCha20-Poly1305 / BLAKE2b** by reference; an **AES-256-GCM** sibling suite
 is offered where the hardware carries it — 1.63× measured on Apple Silicon;
-no RustCrypto crates). Inside the sealed packets
+other suites declare the same way, over P-384, P-521, X25519 or X448 and any
+of hiss's hashes — BLAKE2s, SHA-256, SHA-512, or SHA-384, which is outside
+the Noise specification and interoperates only with hiss's choices; no
+RustCrypto crates). Inside the sealed packets
 rides a QUIC-shaped frame layer: streams, messages, datagrams, RFC 9002 loss
 recovery and NewReno.
 

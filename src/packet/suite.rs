@@ -204,6 +204,38 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 /// Cargo.toml requirement below** — the expansion names `::hiss`
 /// absolutely.
 ///
+/// # The usable hashes
+///
+/// The hash is any of hiss's five: `Blake2b` (the reference suite's, and
+/// the only one in the prelude), `Blake2s`, `Sha256`, `Sha384` and
+/// `Sha512`, the last four imported from `hiss::noise`. The hash moves
+/// **no wire size**: §2.3's lengths follow the curve alone, and mac1 is
+/// keyed-BLAKE2b whatever the suite (§4.4). It does move the protocol
+/// name, and so the initial handshake hash — two suites differing only in
+/// hash fail closed at msg1's first AEAD open (§2.2).
+///
+/// `Sha384` (hiss 0.5.4) is for a policy that requires SHA-384, such as a
+/// P-384 / AES-256-GCM / SHA-384 suite:
+///
+/// ```
+/// use slither::prelude::*;
+/// use hiss::noise::Sha384;
+///
+/// slither::channel! { pub Cnsa384<P384, AesGcm, Sha384>; }
+///
+/// # use slither::packet::Channel;
+/// assert_eq!(<Cnsa384 as Channel>::PROTOCOL_NAME, "Noise_IK_P384_AESGCM_SHA384");
+/// ```
+///
+/// It is **not** one of the Noise specification's hashes, and its HASHLEN
+/// of 48 lies outside the specification's 32 or 64: hiss runs the
+/// specification's functions at HASHLEN 48 — `h`, the chaining key and
+/// every HKDF output are 48 bytes — and takes each cipher key as the first
+/// 32 bytes of its HKDF output (in `MixKey`, `MixKeyAndHash` and `Split`).
+/// A `Sha384` suite therefore interoperates only with an implementation
+/// that makes hiss's choices — `hiss::noise::hash` states them. Without
+/// such a policy, use `Blake2b`.
+///
 /// The invocation stamps three items into the invoking module: the suite
 /// type you named, `impl`s of [`Channel`] and [`Handshake`] for it, and a
 /// type called `IK` — the `hiss::noise!` state machine for the handshake.
@@ -229,13 +261,13 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 /// ```toml
 /// [dependencies]
 /// slither = "0.5"
-/// hiss = "0.5.3"   # required, see below
+/// hiss = "0.5.4"   # required, see below
 /// ```
 ///
 /// hiss's default features match what slither itself asks for: the
 /// default `x25519-cryptoxide` selects cryptoxide as the backend of an
 /// X25519 suite. Without it, hiss runs X25519 on its eccoxide fallback,
-/// whose rustdoc hiss 0.5.3 no longer calls constant-time. Writing
+/// whose rustdoc hiss no longer calls constant-time (since 0.5.3). Writing
 /// `default-features = false` here does not reach that fallback: cargo
 /// unions a crate's features across the graph, and slither's own `hiss`
 /// requirement keeps the default on.

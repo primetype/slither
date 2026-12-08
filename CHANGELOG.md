@@ -44,6 +44,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prelude shadows the re-export; where it too comes in by glob, naming it
   is now an ambiguity error.
 
+- **SHA-384 is usable as a suite's hash (hiss 0.5.4).** `channel!` and
+  `channel_psk!` accept `hiss::noise::Sha384` with no change to slither — a
+  P-384 / AES-256-GCM / SHA-384 suite is
+  `channel! { pub S<P384, AesGcm, Sha384>; }`, its protocol name
+  `Noise_IK_P384_AESGCM_SHA384`. The usable hashes are now hiss's five:
+  `Blake2b`, `Blake2s`, `Sha256`, `Sha384` and `Sha512`. `Sha384` is not in
+  the prelude; import it from `hiss::noise`. It is **not** one of the Noise
+  specification's hashes: its HASHLEN is 48, outside the specification's 32
+  or 64, and hiss takes each cipher key as the first 32 bytes of its 48-byte
+  HKDF output (`h` and the chaining key stay 48 bytes), so a SHA-384 suite
+  interoperates only with an implementation that makes hiss's choices. The
+  hash moves no wire size (SPEC §2.3 follows the curve) and mac1 stays
+  keyed-BLAKE2b (§4.4). **No wire byte of the reference suite, or of any
+  existing suite, changes**: the golden-wire vectors are byte-identical.
+  slither's suite-matrix tests take SHA-384 as their fifth hash: every
+  curve, cipher, hash and pattern combination, 5 × 2 × 5 × 2 = 100, runs
+  at Noise level and as a paused-clock shell story. The hiss requirement
+  moves to 0.5.4 (Changed below).
+
 - **`testutil::CountingProvider` and `CountingIdentity` work on every curve
   `SoftwareIdentity` does** (feature `test-util`), so the DH-cost assertions
   run on any suite.
@@ -114,14 +133,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release by cargo's MSRV-aware resolver, or gets its `rust-version` error if
   this release is required explicitly.
 
-- **Breaking: hiss requirement raised from 0.4.1 to 0.5.3, with hiss's
+- **Breaking: hiss requirement raised from 0.4.1 to 0.5.4, with hiss's
   default features on.** slither 0.4.0 required
   `hiss = { version = "0.4.1", default-features = false }`; this release
-  requires `hiss = "0.5.3"`. `slither::hiss` is a public re-export and hiss
-  types appear in slither's API (`SessionId`, `Psk`, the curve, cipher and
-  hash markers, the key types, the `DhProvider` seam), so a consumer that
-  names `hiss` itself must move to 0.5 with this release: two hiss minors in
-  one graph are two unrelated sets of types. hiss 0.5.0 adds P-384 and P-521
+  requires `hiss = "0.5.4"` (0.5.4 for SHA-384, under Added above; the
+  facts below were established at 0.5.3 and 0.5.4 changes none of them).
+  `slither::hiss` is a public re-export and hiss types appear in slither's
+  API (`SessionId`, `Psk`, the curve, cipher and hash markers, the key
+  types, the `DhProvider` seam), so a consumer that names `hiss` itself
+  must move to 0.5 with this release: two hiss minors in one graph are two
+  unrelated sets of types. hiss 0.5.0 adds P-384 and P-521
   as DH curves and the PQNoise handshakes over ML-KEM; slither's software
   identity uses the curves (under Added above) and nothing of PQNoise yet.
   None of hiss 0.5.0's six breaking changes reaches slither's own code. One
@@ -141,20 +162,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   consumer's own `hiss = { ..., default-features = false }` no longer turns
   it off.
 
-  Dependency ranges, verified against hiss 0.5.3's own manifest: slither's
-  direct `cryptoxide` requirement (mac1's keyed BLAKE2b) moves from
-  `>=0.6.3, <0.7` to `>=0.6.9, <0.7`, exactly hiss's range, so a graph that
-  pins `cryptoxide` below 0.6.9 (`=0.6.8`, for instance) no longer resolves;
-  `rand_core` stays 0.10; `eccoxide`, reached only through hiss, is now
-  `>=0.6.0, <0.7`. Under slither 0.4.0 it was `>=0.4.3, <0.5` through hiss
-  0.4.1 or 0.4.2, and exactly 0.5.0 through hiss 0.4.3, which made
-  `eccoxide` 0.5.1 anywhere else in a graph a resolution failure (hiss held
-  that exact pin up to 0.5.2; 0.5.3 removed the failure). A graph in which
-  something else names an older `eccoxide` minor now holds two copies,
-  which no longer share features (hiss's changelog has the detail). The move
-  from hiss 0.4.1 to 0.5.3 needed no change to slither's own code, and no
-  slither API signature and no wire byte moves: the golden-wire vectors are
-  byte-identical.
+  Dependency ranges, verified against hiss 0.5.3's and 0.5.4's manifests:
+  slither's direct `cryptoxide` requirement (mac1's keyed BLAKE2b) moves
+  from `>=0.6.3, <0.7` to `>=0.6.9, <0.7`, exactly hiss's range, so a graph
+  that pins `cryptoxide` below 0.6.9 (`=0.6.8`, for instance) no longer
+  resolves; `rand_core` stays 0.10; `eccoxide`, reached only through hiss,
+  is now `>=0.6.0, <0.7`. Under slither 0.4.0 it was `>=0.4.3, <0.5`
+  through hiss 0.4.1 or 0.4.2, and exactly 0.5.0 through hiss 0.4.3, which
+  made `eccoxide` 0.5.1 anywhere else in a graph a resolution failure (hiss
+  held that exact pin up to 0.5.2; 0.5.3 removed the failure). A graph in
+  which something else names an older `eccoxide` minor now holds two
+  copies, which no longer share features (hiss's changelog has the detail).
+  The move from hiss 0.4.1 to 0.5.4 needed no change to slither's own code,
+  and no slither API signature and no wire byte moves: the golden-wire
+  vectors are byte-identical.
 
 ### Fixed
 
