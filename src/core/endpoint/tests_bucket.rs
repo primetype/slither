@@ -1010,3 +1010,24 @@ fn a_drop_emits_no_trace_event() {
         capture.len()
     );
 }
+
+/// A credit of 2^32 whole tokens or more fills the bucket.
+///
+/// Rate 2^31, burst 1: two seconds earn 2^32 tokens. Broken: a truncating
+/// `as u32` conversion credits 0 and refuses the second charge.
+#[test]
+fn a_credit_past_u32_max_fills_the_bucket() {
+    let t = Instant::now();
+    let mut e = Ep::responder(
+        t,
+        Config::new()
+            .with_intro_rate(2_147_483_648)
+            .with_intro_burst(1),
+    );
+    assert!(e.ep.charge_message1(t));
+    assert!(
+        e.ep.charge_message1(t + Duration::from_secs(2)),
+        "2^32 tokens earned"
+    );
+    assert_eq!(e.drops(), 0);
+}
