@@ -1923,3 +1923,22 @@ fn older_not_first<S: Fx>() {
 fn an_older_entry_not_parked_first_is_never_a_candidate() {
     both!(older_not_first);
 }
+
+/// pqIKpsk1: a candidate claiming another static under another PSK is
+/// left parked; its claim is compared before `complete()` runs.
+#[test]
+fn another_claim_under_another_psk_is_left_parked() {
+    type S = k1024p::Suite;
+    let mut r = Rig::<S>::new(8);
+    let t0 = r.t0;
+    let xi = x::<S>();
+    let yi = Id::<S>::seeded([6; 32]);
+    let (c, _) = chain(&mut r, t0, &xi, at(5001), 1, ts(100));
+    let (m, _) = write1::<S>(&yi, &r.pk, ts(100), &Psk::from_bytes([8; 32]));
+    let y = r.park(t0 + ms(1), at(5002), 12, &m);
+    let call = r.answer(t0 + ms(2), c);
+    assert_eq!(call.decaps, 1, "Y read once");
+    assert_eq!(call.resp_to::<S>(at(5002)), 0, "Y not answered");
+    assert_eq!(r.ep.intro_source(y), Some(at(5002)), "Y left as found");
+    assert_eq!(r.ep.intro_sender_index(y), Some(12), "Y's index");
+}
