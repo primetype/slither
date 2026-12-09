@@ -2,8 +2,9 @@
 //!
 //! One socket's worth of protocol state: the stage-0 introduction queue
 //! (§6.3), the timestamp guard (§17.1), the index and static tables
-//! (§17.2–17.4), and every in-flight outbound initiation (§5.5). It reads
-//! no clock, performs no I/O, and spawns nothing.
+//! (§17.2–17.4), every in-flight outbound initiation (§5.5), and, on a KEM
+//! endpoint, ruling 289's message-1 reassembly table ([`frag_table`]). It
+//! reads no clock, performs no I/O, and spawns nothing.
 //!
 //! # The drain contract
 //!
@@ -24,6 +25,13 @@
 //!   dropped. §17.3's corollary — "a datagram that routes by index but
 //!   fails to open touches nothing" — is the connection core's to keep;
 //!   the endpoint's part is that a miss changes nothing here.
+//!
+//! Those three are a DH endpoint's. A KEM endpoint admits `INIT_FRAG`,
+//! `RESP_FRAG` and `PKT_DATA` instead (ruling 288 item 3): an `INIT_FRAG`
+//! that passes the KEM gate and mac1 goes to [`frag_table`], and the
+//! message 1 it completes is charged to the same bucket and offered to the
+//! same queue; a `RESP_FRAG` is dropped until the KEM dial is built; a
+//! `PKT_DATA` routes as above.
 //!
 //! # §5.4's three-valued rule, all three rows
 //!

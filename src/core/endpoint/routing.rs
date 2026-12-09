@@ -258,9 +258,12 @@ impl<I: Identity> Endpoint<I> {
                 claimed,
                 mid: Box::new(mid),
             },
-            // KEM arm, built by slice S4/S7 (KEM stage-0, simultaneous open).
-            // A KEM claim may be used only to refuse (ruling
-            // 290); it is not carried. Answered as a malformed message 1.
+            // KEM arm, built by slice S7 (simultaneous open).
+            // Ruling 289's reassembly (slice S4) parks a KEM message 1
+            // without §6.5's hint check, so the arrival path does not call
+            // this read for one. A KEM claim may be used only to refuse
+            // (ruling 290); it is not carried. Answered as a malformed
+            // message 1.
             // Never reached on a DH suite (the sealed family, tied to the
             // curve, makes `KemOnlyOf` uninhabited there).
             Ok((ByFamily::Kem(..), _)) | Err(_) => EagerRead::Malformed,

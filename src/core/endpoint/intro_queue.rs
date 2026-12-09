@@ -20,9 +20,14 @@
 //! claimed static, or `sender_index`. [`IntroQueue::by_addr`] is keyed on
 //! the source address, and is admissible precisely because §6.3 mandates
 //! the queue and because it is **bounded and TTL'd** — 1024 entries, 15 s.
-//! That distinction is preserved by construction: this is the *only* map,
-//! counter or trace in the endpoint keyed on any of the three, and a review
-//! criterion for this slice is that no second one appears.
+//! That distinction is preserved by construction. On a DH endpoint this is
+//! the *only* map, counter or trace in the endpoint keyed on any of the
+//! three. On a KEM endpoint there is a second:
+//! [`FragTable`](super::frag_table::FragTable), ruling 289's message-1
+//! reassembly table, keyed on (source address, `sender_index`) and
+//! admitted by ruling 289 item 10's §6.1 carve-out on the same grounds —
+//! bounded, and every partial ages out. A review criterion is that no third
+//! one appears.
 //!
 //! # Age is measured from the last refresh, never from the original park
 //!

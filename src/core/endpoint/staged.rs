@@ -508,14 +508,16 @@ impl<I: Identity> Endpoint<I> {
                 }
                 Ok(claimed)
             }
-            // KEM arm, built by slice S4 (KEM stage-0).
-            // A KEM suite's claim is a hiss `Claimed` that may be
-            // used only to refuse (ruling 290); storing or surfacing it is a
-            // later slice's design. Until then it takes the refusal arm
-            // below: the entry is destroyed and the verb answers
-            // `Malformed`. Never reached on a DH suite: its `KemOnlyOf`
-            // witness is `Never`, read off the sealed family tied to the
-            // curve.
+            // KEM arm, built by slice S5 (the KEM claim read).
+            // KEM `Intro`s are parked (slice S4: ruling 289's reassembly
+            // parks each complete, charged message 1), so a KEM entry does
+            // reach this verb. A KEM suite's claim is a hiss `Claimed` that
+            // may be used only to refuse (ruling 290); storing or surfacing
+            // it is slice S5's design. Until then a KEM entry takes the
+            // refusal arm below: the entry is destroyed and the verb
+            // answers `Malformed`. Never reached on a DH suite: its
+            // `KemOnlyOf` witness is `Never`, read off the sealed family
+            // tied to the curve.
             Ok((ByFamily::Kem(..), _)) | Err(_) => {
                 // Ruling 72, the other half: the peer's bytes are at fault,
                 // 1 DH is spent and the verdict is definitive — so this arm
