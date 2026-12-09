@@ -142,12 +142,23 @@ pub(crate) enum KemCommand<I: Identity> {
 /// It **mirrors [`Connecting`](super::Connecting)**: a future that resolves
 /// to `Ok(Connection)` when the initiator confirms the session (its first
 /// record opens and is fresh; ruling 292 item 1), or to
-/// [`UnconfirmedError::NeverConfirmed`] when it never does, within the
-/// unconfirmed lifetime (4 s, provisional), or when the endpoint's driver
-/// stops, or earlier, when the same initiator's retried message 1 is
-/// answered in its place: this handle then resolves to `NeverConfirmed` and
-/// the retry's handle to the `Connection`. A `Connection` always means a
-/// proven peer (ruling 292 item 2).
+/// [`UnconfirmedError::NeverConfirmed`] when it never does. That happens
+/// at whichever of these comes first (ruling 292 item 1, ruling 296 item
+/// 5):
+///
+/// - the unconfirmed lifetime (4 s, provisional) runs out;
+/// - the endpoint's bound on unconfirmed sessions is full when another
+///   message 1 is answered, and this session is the oldest;
+/// - another session claiming the same static, answered after this one
+///   (the initiator's retried message 1), confirms: this handle resolves to
+///   `NeverConfirmed` in the same instant as that session's handle resolves
+///   to the `Connection`;
+/// - message 2 of our own dial to the same static arrives: the connection
+///   to that peer then comes through that dial's
+///   [`Connecting`](super::Connecting);
+/// - the endpoint's driver stops.
+///
+/// A `Connection` always means a proven peer (ruling 292 item 2).
 ///
 /// **Spawn each handle and keep `accept()` looping.** Awaited inline, one
 /// forged or lost initiation stalls the loop for up to that lifetime (ruling

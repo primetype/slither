@@ -122,9 +122,11 @@ impl<I: Identity> Endpoint<I> {
     /// this loop for up to the unconfirmed lifetime (4 s, provisional). The
     /// lost-msg2 case above takes another shape: no never-confirmed
     /// connection is left behind, and the handle resolves to
-    /// [`UnconfirmedError::NeverConfirmed`](super::UnconfirmedError::NeverConfirmed),
-    /// or, when the initiator's retried message 1 is answered in its place,
-    /// that retry's handle resolves to the `Connection`.
+    /// [`UnconfirmedError::NeverConfirmed`](super::UnconfirmedError::NeverConfirmed).
+    /// When the initiator's retried message 1 has been answered as well,
+    /// that happens when the retry's session confirms, in the same instant
+    /// as the retry's handle resolves to the `Connection` (the full list of
+    /// endings is on [`Answering`](super::Answering)).
     ///
     /// # Cancel-safety
     ///
