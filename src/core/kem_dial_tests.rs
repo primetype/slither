@@ -1913,3 +1913,37 @@ fn a_record_that_does_not_open_acknowledges_nothing() {
     forged_record_acknowledges_nothing::<k768::Suite>();
     forged_record_acknowledges_nothing::<k1024p::Suite>();
 }
+
+/// Ruling 297 RD3, with the abandon signal delivered late: attempt 1
+/// installs, the retry abandons it, attempt 2 installs, and only then does
+/// attempt 1's `Abandon` reach the connection. It names attempt 1, so it
+/// drops nothing of attempt 2.
+fn late_abandon_keeps_the_next_attempt<S: Fx>() {
+    let mut p = pair::<S>(A_RNG);
+    let t0 = p.t0;
+    let (conn, mut aconn, d) = dial(&mut p, t0);
+    let (_i1, old, _ping1, _) = answer_install(&mut p, &mut aconn, t0, &d.frames());
+    let (at2, burst2) = retry(&mut p);
+    let (_i2, new, _ping2, _) = answer_install(&mut p, &mut aconn, at2, &burst2);
+    assert_ne!(old, new);
+    assert_eq!(
+        p.a.take_kem_dial_signal(),
+        Some(KemDialSignal::Abandon {
+            conn,
+            our_index: old
+        })
+    );
+    aconn.abandon_kem_attempt(old);
+    assert!(drain_conn(&mut aconn).is_silent());
+    assert_eq!(
+        aconn.session().map(|s| s.our_index),
+        Some(new),
+        "a late abandon of attempt 1 leaves attempt 2 installed"
+    );
+}
+
+#[test]
+fn a_late_abandon_drops_nothing_of_the_next_attempt() {
+    late_abandon_keeps_the_next_attempt::<k768::Suite>();
+    late_abandon_keeps_the_next_attempt::<k1024p::Suite>();
+}
