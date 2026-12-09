@@ -27,10 +27,6 @@
 //! **Crate-private**, and unreachable from the DH path: nothing outside
 //! the KEM family's own modules and tests calls it.
 
-// Ruling 222's form: the writers' only callers are tests until the
-// endpoint slice drives a KEM handshake.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use packtool::{Packed, Packet};
 
 use super::kem_suite::{init_frag_len, resp_frag_len};
