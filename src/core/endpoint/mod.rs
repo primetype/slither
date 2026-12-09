@@ -941,10 +941,12 @@ impl<I: Identity> Endpoint<I> {
     /// * A charged message 1 then meets §6.5's hint check and, from a
     ///   hinted source, the eager read
     ///   ([`kem_route_initiation`](Self::kem_route_initiation), slice S7):
-    ///   a claim naming a pending dial goes to §6.6's KEM internal route,
-    ///   anything else is parked in §6.3's queue as an `Intro`, exactly as
-    ///   a DH `INIT` is, and the queue stores the reassembled Noise
-    ///   message.
+    ///   a claim naming a pending dial goes to §6.6's KEM internal route; a
+    ///   hinted message 1 whose eager read hiss refuses as malformed is
+    ///   dropped silently; anything else is offered to §6.3's queue as an
+    ///   `Intro`, exactly as a DH `INIT` is (parked, or refreshing the
+    ///   source's parked entry, or dropped, by the queue's rules), and the
+    ///   queue stores the reassembled Noise message.
     ///
     /// A `RESP_FRAG` goes to the KEM dial's message-2 reassembly
     /// ([`kem_resp_frag`](Self::kem_resp_frag), slice S6). A `DATA` packet
