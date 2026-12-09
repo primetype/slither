@@ -290,8 +290,9 @@ impl<I: Identity> Endpoint<I> {
 
     /// `drop_pending`'s KEM arm: the classical release, plus the attempt's
     /// session route, its partials, and an abandon signal for its session.
-    /// Shared by the give-up, a cancel (ruling 50) and a loud death of an
-    /// attempt's connection (its `Retired`).
+    /// Shared by the give-up and the `Retired` arm, which before the
+    /// acknowledgement is a cancel (ruling 50): an unacknowledged attempt's
+    /// own death is silent and emits no `Retired`.
     pub(super) fn drop_kem_pending(
         &mut self,
         now: Instant,
