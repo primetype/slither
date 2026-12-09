@@ -873,9 +873,10 @@ pub(crate) mod kem {
     /// start at 0, 1, 3, 7, 15, 31 and 63 s after `connect()`; the seventh
     /// waits 64 s and the dial ends where an eighth would fire. Each
     /// interval also takes §5.5's `U[0, RETRANSMIT_JITTER_MAX]` (ruling 297
-    /// item 3: "Keep 0 to 333 ms"). Fixed constants of the KEM suites, not
-    /// part of the `TimingProfile` (ruling 297), and the classical
-    /// `RETRANSMIT_BASE` / `HANDSHAKE_GIVEUP` are untouched by them.
+    /// item 3: "§5.5's jitter, uniform 0 to 333 ms added to each interval,
+    /// stays"). Fixed constants of the KEM suites, not part of the
+    /// `TimingProfile` (ruling 297), and the classical `RETRANSMIT_BASE` /
+    /// `HANDSHAKE_GIVEUP` are untouched by them.
     ///
     /// Slice S6. The SPEC text for it is a proposal beside §5.5 step 2.
     pub(crate) const DIAL_INTERVALS_MS: [u64; DIAL_ATTEMPTS] =
