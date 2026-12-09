@@ -164,7 +164,7 @@ pub(crate) enum KemCommand<I: Identity> {
 /// forged or lost initiation stalls the loop for up to that lifetime (ruling
 /// 292 open point 8).
 ///
-/// **Dropping it** before it resolves cancels the inbound session silently:
+/// **Dropping it** while it waits cancels the inbound session silently:
 /// nothing is transmitted. Dropped after confirmation without being polled,
 /// the `Connection` it holds is dropped too, which closes it.
 ///
