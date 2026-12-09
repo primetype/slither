@@ -1381,3 +1381,45 @@ macro_rules! frag_extra_tests {
 
 frag_extra_tests!(extra_on_mlkem1024, k1024::Suite, msg1_len = 4748);
 frag_extra_tests!(extra_on_mlkem768, k768::Suite, msg1_len = 3500);
+
+/// The table's own check of `frag_index` and chunk length, on the table
+/// alone (the endpoint's gate stops such fragments first). Broken: without
+/// it a malformed fragment opens a partial that holds its slot until it
+/// ages out. A well-formed fragment 0 does open one, so a table that
+/// refuses everything fails too.
+#[test]
+fn the_table_refuses_a_malformed_fragment_without_opening_a_partial() {
+    let t0 = Instant::now();
+    let s = v4(10, 66, 0, 1, 4000);
+    // (MSG1_LEN, count, chunk 0's length, the last chunk's length)
+    for (msg1_len, count, first_len, last_len) in [(4748, 5, 950, 949), (3500, 3, 1167, 1166)] {
+        let mut table = super::frag_table::FragTable::new(256, msg1_len, count);
+
+        assert!(table.accept(t0, s, 1, 0, &[0u8; 10]).is_none());
+        assert_eq!(
+            table.len(),
+            0,
+            "{msg1_len}: a wrong-length chunk opened a partial"
+        );
+
+        let at_count = u8::try_from(count).expect("count fits u8");
+        assert!(
+            table
+                .accept(t0, s, 2, at_count, &vec![0u8; last_len])
+                .is_none()
+        );
+        assert_eq!(
+            table.len(),
+            0,
+            "{msg1_len}: an index at the count opened a partial"
+        );
+
+        assert!(table.accept(t0, s, 3, 0, &vec![0u8; first_len]).is_none());
+        assert_eq!(
+            table.len(),
+            1,
+            "{msg1_len}: a well-formed fragment 0 opens a partial"
+        );
+        assert_eq!(table.held(s, 3), Some(1));
+    }
+}
