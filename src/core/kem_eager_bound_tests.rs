@@ -625,3 +625,87 @@ fn t7<S: Fx>() {
 fn the_eager_fault_trace_names_its_attempt_and_the_bound_traces_nothing() {
     both!(t7);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// An unhinted arrival at a spent count
+// ═══════════════════════════════════════════════════════════════════════
+
+fn t8<S: Fx>() {
+    let t0 = Instant::now();
+    let (mut a, mut b) = pair::<S>(t0);
+    // B dials A and A never dials B: B's address is not hinted at A
+    // throughout, so every arrival below parks with no read.
+    let (_, burst) = b.dial(t0, &a);
+    let base = a.counter.decaps();
+    let decaps = |a: &Node<S>| a.counter.decaps() - base;
+    let out = a.feed(t0 + ms(10), b.at, &burst);
+    let id = out.one_intro();
+    assert_eq!(decaps(&a), 0, "parked unread: no decapsulation");
+
+    a.counter.fail_next_decaps(ALWAYS);
+    for (k, at) in [(1u32, 20u64), (2, 30), (3, 40)] {
+        assert_eq!(
+            a.ep.read_identity(t0 + ms(at), id).err(),
+            Some(IntroError::Local),
+            "staged read {k} on our faulting provider"
+        );
+        let _ = a.after();
+        assert_eq!(decaps(&a), k, "staged read {k}: one decapsulation");
+    }
+    assert_eq!(a.ep.kem_decap_faults(id), 3, "three staged faults: count 3");
+    assert_eq!(a.ep.intro_source(id), Some(b.at), "count 3: the entry kept");
+
+    let out = a.feed(t0 + ms(50), b.at, &burst);
+    assert_eq!(decaps(&a), 3, "the unhinted arrival makes no decapsulation");
+    assert_eq!(
+        a.ep.intro_source(id),
+        Some(b.at),
+        "the unhinted arrival leaves the entry in place"
+    );
+    assert_eq!(
+        a.ep.kem_decap_faults(id),
+        3,
+        "the unhinted arrival leaves the count as it was"
+    );
+    assert!(out.intros.is_empty(), "the unhinted arrival: no IntroReady");
+    assert!(out.tx.is_empty(), "the unhinted arrival: no Transmit");
+
+    assert_eq!(
+        a.ep.read_identity(t0 + ms(60), id).err(),
+        Some(IntroError::Local),
+        "the next staged read: past the bound"
+    );
+    let _ = a.after();
+    assert_eq!(decaps(&a), 3, "the next staged read makes no decapsulation");
+    assert_eq!(
+        a.ep.intro_source(id),
+        None,
+        "the next staged read discards the entry"
+    );
+
+    assert_eq!(
+        a.ep.read_identity(t0 + ms(70), id).err(),
+        Some(IntroError::Expired),
+        "then the entry is gone"
+    );
+    let _ = a.after();
+    assert_eq!(
+        decaps(&a),
+        3,
+        "the read past the discard decapsulates nothing"
+    );
+}
+
+/// The bound is the eager read's alone: an unhinted arrival of the same
+/// bytes, at an entry whose count three staged faults have spent, parks as
+/// any unhinted arrival does. It makes no decapsulation and leaves the
+/// entry and its count in place, so the next staged read, not the arrival,
+/// meets the bound: `Local`, the entry discarded, then `Expired`.
+///
+/// Broken build it separates: the bound checked before the hint check (the
+/// unhinted arrival discards the entry, so `intro_source` is `None` after
+/// it and the next staged read answers `Expired`, not `Local`).
+#[test]
+fn an_unhinted_arrival_at_a_spent_count_leaves_the_entry_to_the_staged_read() {
+    both!(t8);
+}
