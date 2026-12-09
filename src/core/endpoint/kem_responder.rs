@@ -271,12 +271,15 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
-    /// Ruling 293 on the re-home walk (slice S9): a decapsulation fault on
-    /// a candidate counts in that entry's row, one more on the same bytes,
-    /// a distinct message 1 starting again at 1. The walk does not
-    /// decapsulate a candidate whose count has reached
-    /// [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS). The entry stays
-    /// parked.
+    /// Ruling 293's count, applied on the re-home walk (slice S9) as a
+    /// PROVISIONAL working call: ruling 293's State list names the staged
+    /// read and the eager hint-set read, not the walk. A decapsulation
+    /// fault on a candidate counts in that entry's row, one more on the
+    /// same bytes, a distinct message 1 starting again at 1. The walk does
+    /// not decapsulate a candidate whose count has reached
+    /// [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS), and leaves the
+    /// entry parked where ruling 293 discards an entry past its bound
+    /// (PROVISIONAL too).
     pub(super) fn count_walk_decap_fault(&mut self, id: IntroId, msg1: &[u8]) {
         let attempt = self.kem_decap_fault_count(id, msg1).saturating_add(1);
         self.kem
@@ -396,12 +399,15 @@ impl<I: Identity> Endpoint<I> {
     ///
     /// Keyed on the family before anything else and never reaching §5.4's
     /// three-valued rule: no `Replaced`, no `Contested`, no tie-break
-    /// action on a claim (rulings 290, 294); its one refusal on the claim
-    /// is ruling 294's RD4, `Stale` when we win §6.7's comparison and our
-    /// dial to the claimed static is pending. Writes no static row and no
-    /// guard record. Every refusal after the chain was taken ends it
-    /// through `discard_chain`: stage-0 slot freed, Claimed pin released,
-    /// nothing sent.
+    /// action on a claim (rulings 290, 294). Once the chain is taken it
+    /// answers `Stale` in four cases: ruling 294's RD4, when we win §6.7's
+    /// comparison and our dial to the claimed static is pending; the
+    /// re-home walk's exhaustion (below); our own provider failing on a
+    /// walk candidate (below); and a message 2 that does not write. Writes
+    /// no static row and no guard record.
+    /// Every refusal after the chain was taken ends it through
+    /// `discard_chain`: stage-0 slot freed, Claimed pin released, nothing
+    /// sent.
     ///
     /// §6.4's re-home walk runs here on these suites (slice S9, ruling 295,
     /// [`kem_rehome`](Endpoint::kem_rehome)): when a newer UNREAD message 1
@@ -410,7 +416,10 @@ impl<I: Identity> Endpoint<I> {
     /// in the chain's place, and the id returned is its session's. When
     /// candidates exist and none is admitted, the verb returns
     /// `AcceptError::Stale` and marks nothing (ruling 295 item 4, as
-    /// recorded). With no candidate it answers the chain's own initiation.
+    /// recorded). When our own provider fails on a candidate, it also
+    /// returns `Stale` and ends the chain (PROVISIONAL, a working call; no
+    /// ruling decides it). With no candidate it answers the chain's own
+    /// initiation.
     pub(crate) fn answer_kem(
         &mut self,
         now: Instant,
@@ -475,8 +484,10 @@ impl<I: Identity> Endpoint<I> {
                 (entry.src, entry.sender_index, read_x, t_x, Some(x))
             }
             // Ruling 295 item 4, as recorded: "Exhaustion returns
-            // `AcceptError::Stale` and marks nothing". The chain ends as
-            // every refusal here ends it; nothing is sent or written.
+            // `AcceptError::Stale` and marks nothing". Our own provider's
+            // fault on a candidate answers the same (PROVISIONAL). The
+            // chain ends as every refusal here ends it; nothing is sent or
+            // written on a claim.
             KemWalk::Exhausted | KemWalk::Local => {
                 self.discard_chain(now, id);
                 return Err(AcceptError::Stale);
