@@ -2147,3 +2147,52 @@ fn n11<S: Fx>() {
 fn an_internal_session_confirming_after_our_ack_replaces_our_connection() {
     both!(n11);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// A claim that fails message 1's tail tag on the internal route
+// ═══════════════════════════════════════════════════════════════════════
+
+/// pqIKpsk1 only (the tag needs a PSK to differ): a message 1 claiming the
+/// static our dial is pending to, keyed under a PSK the dial does not
+/// hold, fails message 1's tail tag under the dial's PSK. It is not
+/// answered, and the dial, its attempt, its retry schedule and its
+/// PENDING row stay exactly as they were: a claim writes nothing and
+/// cancels nothing (rulings 294 and 298).
+#[test]
+fn a_claim_failing_its_tail_tag_leaves_the_dial_pending() {
+    type S = k1024p::Suite;
+    let capture = Capture::install();
+    let t0 = Instant::now();
+    let (mut w, mut l) = wl::<S>(t0);
+    let wk = w.key();
+    let (lc, _) = l.dial(t0, &w);
+    let deadline = l.ep.next_deadline();
+    let (_, wburst) = w.dial_to(t0, l.at, l.pk.clone(), Psk::from_bytes([9; 32]));
+    let (_, out) = l.feed(t0 + ms(10), w.at, &wburst);
+    assert_eq!(
+        out.resp_count(),
+        0,
+        "a claim failing its tail tag is not answered"
+    );
+    assert!(out.tx.is_empty(), "nothing transmitted");
+    assert!(out.intros.is_empty(), "not parked");
+    assert!(out.failed.is_empty(), "no HandshakeFailed");
+    assert!(out.signals.is_empty(), "no KemDialSignal");
+    assert_eq!(policy(&capture, "kem_tiebreak_tag_death").len(), 1);
+    assert_eq!(
+        l.ep.kem_dial_attempts(lc),
+        Some(1),
+        "the dial is still pending"
+    );
+    assert_eq!(
+        l.ep.next_deadline(),
+        deadline,
+        "its retry schedule is unmoved"
+    );
+    assert_eq!(
+        l.ep.replacement_basis(&wk),
+        Some(None),
+        "the PENDING row stays"
+    );
+    assert_eq!(l.ep.unconfirmed().len(), 0);
+}
