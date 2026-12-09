@@ -166,9 +166,9 @@ impl<I: Identity> Intro<I> {
             .map_err(ReadIdentityError::into_error)
     }
 
-    /// Ruling 293's surviving handle (decided 2026-12-07, "Every suite
-    /// (Recommended)"): the read, with the handle given back on a `Local`
-    /// whose parked entry the core kept.
+    /// Ruling 293's surviving handle, on every suite (scope decided
+    /// 2026-12-07, "Every suite (Recommended)"): the read, with the handle
+    /// given back on a `Local` whose parked entry the core kept.
     ///
     /// **The presence rule.** Ruling 293 leaves open how the handle comes
     /// back (its open point 1); this is the rule built here. The error
