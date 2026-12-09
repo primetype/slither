@@ -2196,3 +2196,67 @@ fn a_claim_failing_its_tail_tag_leaves_the_dial_pending() {
     );
     assert_eq!(l.ep.unconfirmed().len(), 0);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Key-holder pins across an in-place completion
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A dial whose pending pinned an existing guard entry, while another chain
+/// holds a pin on the same entry: the claim the loser answers pins nothing,
+/// and the in-place completion turns the dial's pin into the connection's,
+/// so the count is the same before the claim and after the confirmation
+/// (neither leaked nor released twice). Saturating releases hide a double
+/// release unless another holder exists, hence the second chain.
+fn pins_at_an_in_place_completion<S: Fx>() {
+    let mut x = crossing::<S>();
+    let mut born = x.through4();
+    x.step5(&mut born);
+    let wk = x.w.key();
+    let t0 = x.t0;
+    let idx = born.session().expect("a session").our_index;
+    let _ = x.l.retire(t0 + secs(1), x.lc, idx);
+    // A second chain claiming W's static, parked (L has no dial and no
+    // hint), read and authenticated: it holds a pin on W's entry.
+    let mut w2 = Node::<S>::new(t0, seed_of(&x.w), [13; 32], addr(9), frozen(4_000_000_000));
+    let (_, b2) = w2.dial(t0 + ms(1100), &x.l);
+    let (_, out) = x.l.feed(t0 + ms(1110), addr(9), &b2);
+    let id = out.one_intro();
+    x.l.ep
+        .read_identity(t0 + ms(1111), id)
+        .expect("read_identity");
+    let _ = x.l.after();
+    x.l.ep
+        .authenticate(t0 + ms(1112), id, S::psk())
+        .expect("authenticate");
+    let _ = x.l.after();
+    // L dials W again: the new pending pins the existing entry.
+    let (lc2, _) = x.l.dial(t0 + secs(2), &x.w);
+    let pins = x.l.ep.guard_pins(&wk);
+    assert!(pins >= 2, "the dial and the second chain both pin: {pins}");
+    // A W-seed node with a newer clock at W's (hinted) address dials L: L
+    // loses the tie-break and answers on the internal route.
+    let mut w3 = Node::<S>::new(t0, seed_of(&x.w), [14; 32], x.w.at, frozen(4_000_000_010));
+    let (w3c, b3) = w3.dial(t0 + secs(3), &x.l);
+    let (_, out) = x.l.feed(t0 + secs(3) + ms(10), x.w.at, &b3);
+    assert_eq!(out.resp_count(), S::RESP_N, "the loser answers");
+    assert_eq!(
+        x.l.ep.guard_pins(&wk),
+        pins,
+        "nothing is pinned on the claim"
+    );
+    let (_, out) = w3.feed(t0 + secs(3) + ms(20), x.l.at, &out.data());
+    let ping = w3.install_ping(t0 + secs(3) + ms(20), w3c, out.installs);
+    let _ = x.l.feed1(t0 + secs(3) + ms(30), x.w.at, &ping);
+    let (conn, _) = x.l.confirmed();
+    assert_eq!(conn, lc2, "completed in place, under the dial's id");
+    assert_eq!(
+        x.l.ep.guard_pins(&wk),
+        pins,
+        "the dial's pin became the connection's: neither leaked nor released twice"
+    );
+}
+
+#[test]
+fn an_in_place_completion_neither_leaks_nor_double_releases_a_pin() {
+    both!(pins_at_an_in_place_completion);
+}
