@@ -1802,3 +1802,44 @@ fn demoted_guard_refused<S: Fx>() {
 fn a_demoted_candidate_refused_by_the_guard_releases_its_claimed_pin() {
     both!(demoted_guard_refused);
 }
+
+fn guard_at_equality<S: Fx>() {
+    // A candidate claiming exactly the guard's greatest timestamp: refused.
+    {
+        let mut r = Rig::<S>::new(8);
+        let t0 = r.t0;
+        let xi = x::<S>();
+        let xk = key(&xi);
+        let (c, _) = chain(&mut r, t0, &xi, at(5001), 1, ts(100));
+        r.fill(&xk, 150);
+        let (xp, _) = candidate(&mut r, t0 + ms(1), &xi, at(5002), 2, ts(150));
+        let call = r.answer(t0 + ms(2), c);
+        assert_eq!(call.decaps, 1, "equal: X' read");
+        assert_eq!(call.resp_to::<S>(at(5002)), 0, "equal: X' refused");
+        assert!(!r.unconfirmed_from(at(5002)), "equal: no session for X'");
+        assert!(!r.present(xp), "equal: X' discarded");
+        assert_eq!(r.ep.greatest(&xk), Some(ts(150)), "equal: a check only");
+    }
+    // One nanosecond above it: admitted.
+    {
+        let mut r = Rig::<S>::new(8);
+        let t0 = r.t0;
+        let xi = x::<S>();
+        let xk = key(&xi);
+        let (c, _) = chain(&mut r, t0, &xi, at(5001), 1, ts(100));
+        r.fill(&xk, 150);
+        let (xp, _) = candidate(&mut r, t0 + ms(1), &xi, at(5002), 2, Timestamp::new(150, 1));
+        let call = r.answer(t0 + ms(2), c);
+        assert!(call.r.is_ok(), "above: answered");
+        assert_eq!(call.decaps, 1, "above: X' read");
+        call.one_msg2_to::<S>(at(5002), 2, "above: X' admitted");
+        assert!(!r.present(xp), "above: X' consumed");
+    }
+}
+
+/// The walk's guard check is strict: a candidate whose claimed timestamp
+/// equals the guard's greatest is refused, the next nanosecond admitted.
+#[test]
+fn the_walks_guard_check_refuses_an_equal_timestamp() {
+    both!(guard_at_equality);
+}
