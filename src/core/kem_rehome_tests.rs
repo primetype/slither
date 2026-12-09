@@ -1902,3 +1902,24 @@ fn fault_count_restarts<S: Fx>() {
 fn a_walk_fault_count_starts_again_at_one_on_new_bytes() {
     both!(fault_count_restarts);
 }
+
+fn older_not_first<S: Fx>() {
+    let mut r = Rig::<S>::new(8);
+    let t0 = r.t0;
+    let xi = x::<S>();
+    let _first = r.park(t0, far(7000), 70, &rubbish::<S>());
+    let (older, _) = candidate(&mut r, t0, &xi, at(5009), 9, ts(99));
+    let (c, _) = chain(&mut r, t0 + ms(1), &xi, at(5001), 1, ts(100));
+    let call = r.answer(t0 + ms(2), c);
+    assert!(call.r.is_ok(), "answered");
+    assert_eq!(call.decaps, 0, "no candidate");
+    call.one_msg2_to::<S>(at(5001), 1, "C's own");
+    assert!(r.present(older), "the older entry left");
+}
+
+/// T8 (i) with the older entry NOT the endpoint's first park, so the
+/// park-order floor is the chain's own and not zero by coincidence.
+#[test]
+fn an_older_entry_not_parked_first_is_never_a_candidate() {
+    both!(older_not_first);
+}
