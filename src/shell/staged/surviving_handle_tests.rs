@@ -1079,3 +1079,47 @@ async fn evicted<S: Set>() {
     assert_eq!(rig.decaps() - d0, 1, "evicted: one decapsulation in all");
     assert_eq!(rig.b_sent(), 0, "evicted: B transmits nothing");
 }
+
+/// A handle held after a `Local` while the endpoint is dropped: the retry
+/// answers `EndpointDropped` with no handle.
+///
+/// Broken: a handle handed back on `EndpointDropped` (each retry would
+/// answer `EndpointDropped` with a handle again, a retry loop that never
+/// ends).
+#[tokio::test(start_paused = true)]
+async fn a_dropped_endpoint_returns_no_handle() {
+    local(async {
+        endpoint_dropped::<k768::Suite>().await;
+        endpoint_dropped::<k1024p::Suite>().await;
+    })
+    .await;
+}
+
+async fn endpoint_dropped<S: Set>() {
+    let rig = kem_rig::<S>();
+    let intro = rig.park(7, 7).await;
+    rig.counter.fail_next_decaps(1);
+    let h = local_with_handle(intro, "endpoint dropped: the faulting read").await;
+    let KemRig { net, b, .. } = rig;
+    drop(b);
+    settle().await;
+    let e = failed(
+        h.read_identity_with_handle().await,
+        "endpoint dropped: the retry",
+    );
+    assert_eq!(
+        e.error(),
+        &IntroError::EndpointDropped,
+        "endpoint dropped: the error"
+    );
+    assert!(!e.can_retry(), "endpoint dropped: no handle");
+    assert!(
+        e.into_retry().is_none(),
+        "endpoint dropped: into_retry() on EndpointDropped"
+    );
+    assert_eq!(
+        sent_by(&net, addr(2)).len(),
+        0,
+        "endpoint dropped: B transmits nothing"
+    );
+}
