@@ -1020,3 +1020,62 @@ async fn t13<S: Set>() {
     assert_eq!(rig.decaps() - d0, 3, "T13 (iv): no decapsulation");
     assert_eq!(rig.b_sent(), 0, "T13: B transmits nothing");
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Group A, continued: no handle on the outcomes that end the entry
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A handle held after a `Local` whose entry §6.3 then evicts: the retry
+/// answers `Evicted` with no handle, and the stale handle's discard
+/// touches none of the entries that evicted it (ruling 293: "A `Local`
+/// entry stays in §6.3's queue and can still be evicted or expire,
+/// reported as today").
+///
+/// Broken: a handle handed back on `Evicted` (an application that retries
+/// while `into_retry()` is `Some` would loop for as long as the eviction
+/// is remembered).
+#[tokio::test(start_paused = true)]
+async fn an_evicted_entry_returns_no_handle() {
+    local(async {
+        evicted::<k768::Suite>().await;
+        evicted::<k1024p::Suite>().await;
+    })
+    .await;
+}
+
+async fn evicted<S: Set>() {
+    let rig = kem_rig::<S>();
+    let intro = rig.park(7, 7).await;
+    let (shell, id) = (intro.shell.clone(), intro.id);
+    let d0 = rig.decaps();
+    rig.counter.fail_next_decaps(1);
+    let h = local_with_handle(intro, "evicted: the faulting read").await;
+    // Four more message 1s from the same IP on other ports, 1 ms apart:
+    // with §6.3's per-source cap of 4, the fourth evicts the oldest entry,
+    // the held one.
+    let mut fresh = Vec::new();
+    for k in 1..=4u16 {
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let from = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 4000 + k);
+        for f in rig.frames(20 + u32::from(k), 20 + u64::from(k), false) {
+            rig.net.inject(from, addr(2), &f);
+        }
+        fresh.push(rig.surfaces("evicted: a same-IP message 1").await);
+    }
+    settle().await;
+    assert!(!present(&shell, id), "evicted: the held entry was evicted");
+    let e = failed(h.read_identity_with_handle().await, "evicted: the retry");
+    assert_eq!(e.error(), &IntroError::Evicted, "evicted: the error");
+    assert!(!e.can_retry(), "evicted: no handle on Evicted");
+    assert!(e.into_retry().is_none(), "evicted: into_retry() on Evicted");
+    settle().await;
+    for f in &fresh {
+        assert_ne!(f.id, id, "evicted: a new entry, not the evicted one");
+        assert!(
+            present(&shell, f.id),
+            "evicted: the stale handle's discard leaves the newer entries parked"
+        );
+    }
+    assert_eq!(rig.decaps() - d0, 1, "evicted: one decapsulation in all");
+    assert_eq!(rig.b_sent(), 0, "evicted: B transmits nothing");
+}
