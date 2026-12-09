@@ -128,13 +128,14 @@ impl<I: Identity> Intro<I> {
     /// entry is still parked, this `Intro` handed back.
     ///
     /// * **[`IntroError::Local`] with the entry still parked** — our own
-    ///   provider failed and the peer's bytes are not at fault. The handle
+    ///   provider failed and the peer's bytes are not at fault. On every
+    ///   suite (decided 2026-12-07, "Every suite (Recommended)") the handle
     ///   comes back, unconsumed: [`ReadIdentityError::into_retry`] returns
     ///   it, calling `read_identity` on it again reads the entry's
     ///   **newest** bytes (§6.3 may have replaced them meanwhile), and
-    ///   dropping it is §6.2's silent reject, as for any `Intro`. This
-    ///   holds on every suite (decided 2026-12-07, "Every suite
-    ///   (Recommended)"). Where the suite bounds its retries, the handle
+    ///   dropping it is §6.2's silent reject, as for any `Intro`. Which
+    ///   outcomes carry it is the rule built here on ruling 293's open
+    ///   point 1. Where the suite bounds its retries, the handle
     ///   that comes back after the last fault the bound allows reads the
     ///   entry once more, and that read decapsulates only if a newer
     ///   message 1 has replaced the entry's bytes; otherwise it is the
