@@ -2180,6 +2180,47 @@ fn a_failed_open_does_not_make_an_unconfirmed_session_younger() {
     both!(evict_after_failed_open);
 }
 
+/// Broken builds: the endpoint's `Timeout` taken from the newest session's
+/// reap instant, and a reap that stops after the first due session. With
+/// two sessions answered 1 s apart, the announced instant is the older
+/// one's, and at the younger one's instant both are reaped in one tick.
+fn reap_every_due<S: Fx>() {
+    let t0 = Instant::now();
+    let (mut ep, _c, rpk) = responder::<S>(t0, Config::default());
+    let (ia, _ipa) = initiator::<S>(3);
+    let (ib, _ipb) = initiator::<S>(4);
+    let a = session::<S>(&mut ep, t0, &ia, &rpk, src_a(), 1, ts(1));
+    let b = session::<S>(
+        &mut ep,
+        t0 + Duration::from_secs(1),
+        &ib,
+        &rpk,
+        src_b(),
+        2,
+        ts(1),
+    );
+    assert_eq!(ep.unconfirmed().len(), 2);
+    let (_outs, timeout) = drain_t(&mut ep);
+    assert_eq!(timeout, Some(t0 + LIFE), "the older session's reap instant");
+    ep.handle_timeout(t0 + Duration::from_secs(1) + LIFE);
+    assert!(drain(&mut ep).is_empty(), "a reap outputs nothing");
+    assert_eq!(ep.unconfirmed().len(), 0, "both are reaped in one tick");
+    assert_eq!(
+        never(ep.take_kem_outcome(), "first reap"),
+        (a.conn, NeverConfirmed::Reaped)
+    );
+    assert_eq!(
+        never(ep.take_kem_outcome(), "second reap"),
+        (b.conn, NeverConfirmed::Reaped)
+    );
+    no_outcome(&mut ep, "two reaps");
+}
+
+#[test]
+fn every_due_unconfirmed_session_is_reaped_and_the_oldest_is_announced() {
+    both!(reap_every_due);
+}
+
 /// The DH fault [`FaultDhProvider`] injects.
 #[derive(Debug)]
 struct DhFault;
