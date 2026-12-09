@@ -82,6 +82,9 @@ fn rng_of(n: u8) -> [u8; 32] {
         1 => [4; 32],
         2 => [2; 32],
         3 => [6; 32],
+        4 => [8; 32],
+        5 => [10; 32],
+        6 => [12; 32],
         _ => panic!("no endpoint is placed at 10.0.0.{n}"),
     }
 }
@@ -1441,4 +1444,51 @@ async fn cancelled_final_verb<S: Set>() {
             .collect::<Vec<_>>()
     );
     assert!(!resolved(&ic), "{}: I's Connecting unresolved", S::NAME);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Each Connection names its own peer
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Each confirmed `Connection` names the static of its own initiator, with
+/// several LIVE rows at the responder. Five initiators at 10.0.0.1, .3,
+/// .4, .5 and .6, each with its own identity, dial R in turn; R answers
+/// each, and keeps every `Connection`. Each handle's `remote_static()` is
+/// its own initiator's key.
+///
+/// Broken: the static read from a row other than the confirmed
+/// connection's, such as the first row of the map. The map's order is
+/// drawn per process, so the kill is by odds, not by construction: such a
+/// build was measured red in 60 runs of 60.
+#[tokio::test(start_paused = true)]
+async fn each_connection_names_its_own_initiator() {
+    both!(each_names_its_own);
+}
+
+async fn each_names_its_own<S: Set>() {
+    let net = Network::new();
+    let r = node::<S>(&net, 2, R_SEED, &[]);
+    let peers = [
+        (1u8, [3u8; 32]),
+        (3, [5; 32]),
+        (4, [7; 32]),
+        (5, [9; 32]),
+        (6, [11; 32]),
+    ];
+    let mut kept = Vec::new();
+    for (n, seed) in peers {
+        let i = node::<S>(&net, n, seed, &[]);
+        let ic = watch(dial(&i, &r));
+        let h = ladder(&r).await;
+        let r_conn = connection(h.await, "the handle");
+        assert_eq!(
+            key_bytes(&r_conn.remote_static()),
+            key_bytes(&i.key),
+            "{}: the Connection for 10.0.0.{n} names that initiator ({} rows held)",
+            S::NAME,
+            kept.len() + 1
+        );
+        kept.push((i, ic, r_conn));
+    }
+    assert_alive(&r, "R after five confirmations");
 }
