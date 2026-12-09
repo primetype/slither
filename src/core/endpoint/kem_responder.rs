@@ -82,6 +82,14 @@ pub(crate) struct KemResponder<I: Identity> {
     /// `IntroId` is never reused, and the table holds at most the intro
     /// queue's cap plus one rows.
     decap_faults: HashMap<IntroId, (u64, u8)>,
+    /// One item per confirmation and per unconfirmed ending, oldest first.
+    /// **Unbounded**, and outside `poll_output`'s drain to `Timeout`: its
+    /// only drain is [`take_kem_outcome`](Endpoint::take_kem_outcome),
+    /// which has no production caller until slice S10 wires it to the
+    /// shell. Until then a KEM endpoint grows it by one item per answered
+    /// message 1. Nothing outside the crate can fill it before then: every
+    /// item follows a message 2, and the verb that writes one is
+    /// crate-private.
     outcomes: VecDeque<KemOutcome<I::Suite>>,
     scratch: Vec<u8>,
 }
@@ -572,7 +580,9 @@ impl<I: Identity> Endpoint<I> {
             .push_back(KemOutcome::NeverConfirmed(session.conn(), cause));
     }
 
-    /// The next KEM outcome, oldest first (S10 drains it).
+    /// The next KEM outcome, oldest first (S10 drains it). The queue is
+    /// unbounded and is not part of `poll_output`'s drain: a driver that
+    /// does not call this leaves every outcome queued.
     pub(crate) fn take_kem_outcome(&mut self) -> Option<KemOutcome<I::Suite>> {
         self.kem.outcomes.pop_front()
     }
