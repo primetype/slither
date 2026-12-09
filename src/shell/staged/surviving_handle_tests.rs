@@ -1151,3 +1151,37 @@ async fn an_intercepted_read_returns_no_handle() {
     })
     .await;
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Group A, continued: cancel safety and diagnostics
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Dropping the read future after its first poll (the request is on its
+/// way to the driver) rejects the entry, as the read's docs promise:
+/// the entry is gone, and A's retransmit surfaces as a new `Intro`.
+///
+/// Broken: the handle marked consumed before the reply is in hand (the
+/// dropped future sends no reject; the driver reads the chain, which then
+/// stays parked with no handle until INTRO_TTL, and the retransmit is
+/// replaced into it without surfacing).
+#[tokio::test(start_paused = true)]
+async fn a_dropped_read_future_rejects_the_entry() {
+    local(async {
+        let (rig, intro) = classic_rig().await;
+        let (shell, id) = (intro.shell.clone(), intro.id);
+        let fut = intro.read_identity_with_handle();
+        assert!(
+            timeout(Duration::ZERO, fut).await.is_err(),
+            "dropped future: still pending after its first poll"
+        );
+        settle().await;
+        assert!(
+            !present(&shell, id),
+            "dropped future: the entry is rejected"
+        );
+        assert_eq!(rig.b_sent(), 0, "dropped future: nothing transmitted");
+        let fresh = rig.retransmit_surfaces(id, "dropped future").await;
+        drop(fresh);
+    })
+    .await;
+}
