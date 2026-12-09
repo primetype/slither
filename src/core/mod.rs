@@ -108,23 +108,15 @@ mod kem_rehome_tests;
 #[cfg(test)]
 mod psklog_tests;
 
-// ── INTEGRATION ─────────────────────────────────────────────────────────
-// Ruling 293's bound on the eager hint-set read, and a read that fails on
-// our own provider leaving its entry unread: acceptance tests written
-// apart from the code they test, in two files this change does not
-// create. The declarations below stay commented out until those files
-// arrive; the integrator uncomments them (a `mod` naming a missing file
-// does not build).
-//
-// /// Ruling 293's bound on the eager hint-set read: acceptance tests
-// /// written apart from the code they test.
-// #[cfg(test)]
-// mod kem_eager_bound_tests;
-//
-// /// A read that fails on our own provider leaves its entry unread:
-// /// acceptance tests written apart from the code they test.
-// #[cfg(test)]
-// mod local_read_unread_tests;
+/// Ruling 293's bound on the eager hint-set read: acceptance tests
+/// written apart from the code they test.
+#[cfg(test)]
+mod kem_eager_bound_tests;
+
+/// A read that fails on our own provider leaves its entry unread:
+/// acceptance tests written apart from the code they test.
+#[cfg(test)]
+mod local_read_unread_tests;
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
