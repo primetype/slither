@@ -22,10 +22,14 @@
 //! instant is `t0` plus a `Duration`. Nothing sleeps; the cores never read
 //! a clock.
 
+use std::cell::Cell;
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU64;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use hiss::provider::{CryptoKeyProvider, DhProvider};
 use hiss::psk::Psk;
 use packtool::Packet;
 use rand_chacha::ChaCha20Rng;
@@ -41,7 +45,10 @@ use crate::core::{
 };
 use crate::error::{AcceptError, AuthError, ConnectionLost, IntroError};
 use crate::identity::kem::SoftwareKemProvider;
-use crate::identity::{Identity, PublicKeyOf, SoftwareIdentity};
+use crate::identity::{
+    Identity, PrivateKeyOf, PublicKeyOf, SoftwareCurve, SoftwareIdentity, SoftwareKey,
+    SoftwareProvider,
+};
 use crate::packet::fragment::{chunk_offset, frag_count, frame_init_frags};
 use crate::packet::kem_gate::{KemInbound, classify_kem};
 use crate::packet::kem_handshake::KemHandshake;
@@ -2171,4 +2178,137 @@ fn evict_after_failed_open<S: Fx>() {
 #[test]
 fn a_failed_open_does_not_make_an_unconfirmed_session_younger() {
     both!(evict_after_failed_open);
+}
+
+/// The DH fault [`FaultDhProvider`] injects.
+#[derive(Debug)]
+struct DhFault;
+
+impl fmt::Display for DhFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("injected DH fault")
+    }
+}
+
+impl std::error::Error for DhFault {}
+
+/// `SoftwareProvider` that counts its `dh` calls and fails the next
+/// `armed` of them.
+struct FaultDhProvider {
+    inner: SoftwareProvider,
+    dhs: Rc<Cell<u32>>,
+    armed: Rc<Cell<u32>>,
+}
+
+impl<C: SoftwareCurve> CryptoKeyProvider<C> for FaultDhProvider {
+    type Error = DhFault;
+    type PrivateKey = SoftwareKey<C>;
+
+    fn public_key(&self, key: &SoftwareKey<C>) -> Result<C::PublicKey, DhFault> {
+        CryptoKeyProvider::<C>::public_key(&self.inner, key).map_err(|_| DhFault)
+    }
+
+    fn generate_static_key(&mut self) -> Result<SoftwareKey<C>, DhFault> {
+        CryptoKeyProvider::<C>::generate_static_key(&mut self.inner).map_err(|_| DhFault)
+    }
+
+    fn generate_ephemeral_key(&mut self) -> Result<SoftwareKey<C>, DhFault> {
+        CryptoKeyProvider::<C>::generate_ephemeral_key(&mut self.inner).map_err(|_| DhFault)
+    }
+}
+
+impl<C: SoftwareCurve> DhProvider<C> for FaultDhProvider {
+    fn dh(&self, key: &SoftwareKey<C>, peer: &C::PublicKey) -> Result<C::SharedSecret, DhFault> {
+        self.dhs.set(self.dhs.get() + 1);
+        if self.armed.get() > 0 {
+            self.armed.set(self.armed.get() - 1);
+            return Err(DhFault);
+        }
+        DhProvider::<C>::dh(&self.inner, key, peer).map_err(|_| DhFault)
+    }
+}
+
+/// A classical identity whose providers share one DH count and one armed
+/// fault count.
+struct FaultDhIdentity {
+    inner: DhId,
+    dhs: Rc<Cell<u32>>,
+    armed: Rc<Cell<u32>>,
+}
+
+impl Identity for FaultDhIdentity {
+    type Suite = ReferenceSuite;
+    type Provider = FaultDhProvider;
+    type Error = <DhId as Identity>::Error;
+
+    fn public_static(&self) -> &PublicKeyOf<Self> {
+        self.inner.public_static()
+    }
+
+    fn open(&self) -> Result<(FaultDhProvider, PrivateKeyOf<Self>), Self::Error> {
+        let (inner, key) = self.inner.open()?;
+        Ok((
+            FaultDhProvider {
+                inner,
+                dhs: Rc::clone(&self.dhs),
+                armed: Rc::clone(&self.armed),
+            },
+            key,
+        ))
+    }
+}
+
+/// Broken build: a classical read sent through the KEM claim read, whose
+/// provider fault is ruling 293's retried `Local`. On a DH suite the read's
+/// error arm is ruling 72's: the entry is destroyed after one DH and the
+/// verb answers `Malformed`, with no `slither::io` event and no retry.
+#[test]
+fn a_classical_read_fault_is_not_the_kem_retry() {
+    let capture = Capture::install();
+    let t0 = Instant::now();
+    let res_addr = v4(10, 6, 0, 1, 6001);
+    let ini_addr = v4(10, 6, 0, 2, 6002);
+    let dhs = Rc::new(Cell::new(0u32));
+    let armed = Rc::new(Cell::new(0u32));
+    let res_id = FaultDhIdentity {
+        inner: dh_identity(1),
+        dhs: Rc::clone(&dhs),
+        armed: Rc::clone(&armed),
+    };
+    let res_pk = *res_id.public_static();
+    let mut ep = Endpoint::new(t0, Config::default(), res_id, [2; 32]);
+    let _ = drain(&mut ep);
+    let mut dialler = Endpoint::new(t0, Config::default(), dh_identity(41), [42; 32]);
+    let (dconn, _dc) = dialler
+        .mint_pending(t0, res_addr, res_pk, ())
+        .expect("a DH dial is admitted");
+    dialler.start_attempt(t0, dconn);
+    let init = txs(drain(&mut dialler));
+    assert_eq!(init.len(), 1, "one Init");
+    assert_eq!(
+        ep.handle_datagram(t0, ini_addr, &init[0].data),
+        Disposition::Done
+    );
+    let r = readies(&drain(&mut ep));
+    assert_eq!(r.len(), 1);
+    let id = r[0].0;
+    capture.clear();
+    let d0 = dhs.get();
+    armed.set(1);
+    assert!(
+        matches!(ep.read_identity(t0, id), Err(IntroError::Malformed)),
+        "a DH fault at the read is Malformed"
+    );
+    assert_eq!(dhs.get() - d0, 1, "one DH spent");
+    assert!(ep.intro_stored_msg1(id).is_none(), "the entry is gone");
+    assert!(
+        capture.with_target("slither::io").is_empty(),
+        "no slither::io event"
+    );
+    assert!(
+        matches!(ep.read_identity(t0, id), Err(IntroError::Expired)),
+        "a second read finds no chain"
+    );
+    assert_eq!(dhs.get() - d0, 1, "no retry spends a DH");
+    assert!(txs(drain(&mut ep)).is_empty(), "nothing sent");
 }
