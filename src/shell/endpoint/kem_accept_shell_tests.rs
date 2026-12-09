@@ -38,7 +38,7 @@ use hiss::psk::Psk;
 use tokio::task::LocalSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::error::{AcceptError, ConnectError};
+use crate::error::{AcceptError, ConnectError, ConnectionLost};
 use crate::identity::{Identity, PublicKeyOf};
 use crate::packet::Handshake;
 use crate::packet::kem_handshake::KemHandshake;
@@ -1491,4 +1491,52 @@ async fn each_names_its_own<S: Set>() {
         kept.push((i, ic, r_conn));
     }
     assert_alive(&r, "R after five confirmations");
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// The handle dropped after confirmation, never polled
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A handle whose session confirmed, dropped without being polled, closes
+/// the connection it holds, as dropping the last `Connection` handle does
+/// (the cancel-silently rule covers the handle only while its session
+/// waits). R's session confirms at 150 ms; I's `Connecting` resolves at
+/// 200 ms; R drops the handle at 300 ms, unpolled. I's `closed()` resolves
+/// at 350 ms, one delay later.
+///
+/// Broken: the confirmed `Connection` kept alive with no handle, by the
+/// slot leaking it on the handle's drop or by the driver keeping the
+/// confirmed waiter in its map: the connection then lives on.
+#[tokio::test(start_paused = true)]
+async fn an_unpolled_handle_dropped_after_confirmation_closes() {
+    both!(unpolled_drop_closes);
+}
+
+async fn unpolled_drop_closes<S: Set>() {
+    let t0 = Instant::now();
+    let net = Network::new();
+    let i = node::<S>(&net, 1, I_SEED, &[]);
+    let r = node::<S>(&net, 2, R_SEED, &[]);
+    let ic = watch(dial(&i, &r));
+    let h = ladder(&r).await;
+    at(t0, 300).await;
+    let (_, out) = taken(&ic, "I's Connecting");
+    let i_conn = connection(out, "I's Connecting");
+    let closed = watch(async move { i_conn.closed().await });
+    drop(h);
+
+    at(t0, 1000).await;
+    assert_alive(&r, "R after the drop");
+    let (when, lost) = taken(&closed, "I's closed()");
+    assert_eq!(
+        when - t0,
+        ms(350),
+        "{}: I's connection closed one delay after the drop",
+        S::NAME
+    );
+    assert!(
+        matches!(lost, ConnectionLost::PeerClosed { code: 0, .. }),
+        "{}: closed by the peer, code 0: {lost:?}",
+        S::NAME
+    );
 }
