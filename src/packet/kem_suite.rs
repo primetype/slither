@@ -86,25 +86,36 @@ pub(crate) trait KemChannel: Channel<Curve = <Self as KemChannel>::Kem> {
 }
 
 /// The exact datagram length of `INIT_FRAG` number `index` for suite `K`,
-/// or `None` when `index >= K::INIT_FRAG_COUNT`. Ruling 289 items 2 and 4
-/// and its length gate.
+/// or `None` when `index` is at or above the suite's `INIT_FRAG` count.
+/// Ruling 289 items 2 and 4 and its length gate.
 ///
 /// **This is the one place the fragment-index bound is enforced** (see the
 /// module documentation). [`fragment::chunk_len`]'s 0 past the count is only a
 /// no-panic fallback, never the gate.
-pub(crate) fn init_frag_len<K: KemChannel>(index: usize) -> Option<usize> {
-    (index < K::INIT_FRAG_COUNT).then(|| {
-        fragment::chunk_len(K::MSG1_LEN, K::INIT_FRAG_COUNT, index) + kem::INIT_FRAG_OVERHEAD
-    })
+///
+/// Bounded on [`Channel`] rather than [`KemChannel`] so that the endpoint
+/// core, which knows its suite only as a `Channel`, can run the KEM gate.
+/// The count is therefore computed here as `frag_count(MSG1_LEN,
+/// INIT_FRAG_OVERHEAD)`, the same expression the KEM stamps
+/// ([`kem_channel!`], [`kem_channel_psk!`]) write for
+/// [`KemChannel::INIT_FRAG_COUNT`], so on a stamped suite the two cannot
+/// differ.
+pub(crate) fn init_frag_len<K: Channel>(index: usize) -> Option<usize> {
+    let count = fragment::frag_count(K::MSG1_LEN, kem::INIT_FRAG_OVERHEAD);
+    (index < count)
+        .then(|| fragment::chunk_len(K::MSG1_LEN, count, index) + kem::INIT_FRAG_OVERHEAD)
 }
 
 /// The exact datagram length of `RESP_FRAG` number `index` for suite `K`,
-/// or `None` when `index >= K::RESP_FRAG_COUNT`. Ruling 289 items 2 and 4
-/// and its length gate. The same single bound as [`init_frag_len`].
-pub(crate) fn resp_frag_len<K: KemChannel>(index: usize) -> Option<usize> {
-    (index < K::RESP_FRAG_COUNT).then(|| {
-        fragment::chunk_len(K::MSG2_LEN, K::RESP_FRAG_COUNT, index) + kem::RESP_FRAG_OVERHEAD
-    })
+/// or `None` when `index` is at or above the suite's `RESP_FRAG` count.
+/// Ruling 289 items 2 and 4 and its length gate. The same single bound as
+/// [`init_frag_len`], and on the same [`Channel`] bound: the count is
+/// `frag_count(MSG2_LEN, RESP_FRAG_OVERHEAD)`, the expression the KEM
+/// stamps write for [`KemChannel::RESP_FRAG_COUNT`].
+pub(crate) fn resp_frag_len<K: Channel>(index: usize) -> Option<usize> {
+    let count = fragment::frag_count(K::MSG2_LEN, kem::RESP_FRAG_OVERHEAD);
+    (index < count)
+        .then(|| fragment::chunk_len(K::MSG2_LEN, count, index) + kem::RESP_FRAG_OVERHEAD)
 }
 
 /// Declare a `pqIK` KEM suite over `<ParameterSet, Cipher, Hash>`. Rulings

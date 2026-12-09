@@ -27,8 +27,9 @@
 // endpoint slice runs a KEM endpoint.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use super::Channel;
 use super::fragment::{InitFragHeader, RespFragHeader};
-use super::kem_suite::{KemChannel, init_frag_len, resp_frag_len};
+use super::kem_suite::{init_frag_len, resp_frag_len};
 use super::{DataHeader, unpack};
 use crate::constants::{self, kem};
 
@@ -102,7 +103,7 @@ pub(crate) enum KemInbound<'a> {
 /// Every step that cannot decode is a drop, never a panic: no `unwrap`, no
 /// unchecked index, no `unreachable!` — a panic in the DoS gate is a worse
 /// failure than a dropped packet.
-pub(crate) fn classify_kem<K: KemChannel>(dgram: &[u8]) -> Option<KemInbound<'_>> {
+pub(crate) fn classify_kem<K: Channel>(dgram: &[u8]) -> Option<KemInbound<'_>> {
     // 1. Oversize. Type-independent, so it comes first (§3.5).
     if dgram.len() > constants::MAX_DATAGRAM {
         return None;
