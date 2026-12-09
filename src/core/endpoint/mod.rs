@@ -874,7 +874,11 @@ impl<I: Identity> Endpoint<I> {
     /// §3.1's KEM gate, mac1 on every fragment, ruling 289's reassembly,
     /// ruling 302's one charge, and §6.3's park.
     ///
-    /// Every drop here is silent: no output, no error, no trace, no counter.
+    /// Every drop here is silent: no output, no error, no trace. One drop is
+    /// counted: a complete message 1 whose charge is refused, which the
+    /// bucket counts ([`intro_rate_drops`](Self::intro_rate_drops)). No
+    /// other drop on this path is counted; the test build's count of mac1
+    /// verifications counts checks, not drops.
     ///
     /// * The gate (ruling 288 item 3, ruling 289's length gate) admits only
     ///   `INIT_FRAG`, `RESP_FRAG` and `DATA`, each fragment at the exact
