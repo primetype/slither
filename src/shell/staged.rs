@@ -602,6 +602,9 @@ async fn round_trip<I: Identity, T>(
     rx.await.ok()
 }
 
+/// The KEM family's rungs after `Claimed` (slice S10, crate-private).
+mod kem;
+
 /// Ruling 293's surviving handle at the shell, on every suite: acceptance
 /// tests written apart from the code they test.
 #[cfg(test)]
