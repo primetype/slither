@@ -438,14 +438,31 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
     pub(super) fn handle_kem_command(&mut self, command: KemCommand<I>) {
         match command {
             KemCommand::Answer { id, reply } => {
+                // The verb's future was dropped before this command ran (a
+                // timeout, a `select!`): the chain is rejected, as dropping
+                // the staged object rejects it, and message 2 is neither
+                // written nor sent. The staged object's own reject, which
+                // follows on the channel, then finds nothing.
+                if reply.is_closed() {
+                    self.shell.state.borrow_mut().endpoint.reject(now(), id);
+                    return;
+                }
                 let answered = self.shell.state.borrow_mut().endpoint.answer_kem(now(), id);
                 match answered {
                     Ok(conn) => {
                         let slot = Rc::new(RefCell::new(AnsweringSlot::new()));
                         self.kem.answering.insert(conn, Rc::clone(&slot));
-                        // If the verb's future was dropped, the handle is
-                        // dropped here and its `Drop` cancels the session.
-                        drop(reply.send(Ok(Answering::new(self.shell.clone(), slot, conn))));
+                        let handle = Answering::new(self.shell.clone(), slot, conn);
+                        // Not reachable while the check above holds: no
+                        // await sits between it and this send, and the
+                        // receiver lives in a `!Send` future. Were it
+                        // reached, the handle must not run its own `Drop`
+                        // here: that drain is the handle side's, and would
+                        // pop the message 2 this call just queued.
+                        if let Err(Ok(handle)) = reply.send(Ok(handle)) {
+                            self.kem.answering.remove(&conn);
+                            handle.cancel_on_driver();
+                        }
                     }
                     Err(error) => drop(reply.send(Err(error))),
                 }

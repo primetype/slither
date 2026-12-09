@@ -1376,3 +1376,69 @@ async fn t18<S: Set>() {
     assert_eq!(r.counts(), (1, 2, 4), "{}: after answer()", S::NAME);
     drop(h);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// The final verb's future, cancelled in flight
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The final verb's future dropped while its command is in flight (a
+/// timeout or a `select!` around `answer()`): the chain is rejected and
+/// message 2 is neither written nor sent. R's application polls `answer()`
+/// once, then drops it. At 60 ms R holds no unconfirmed session; through
+/// 400 ms (before I retransmits message 1) R has sent nothing, its provider
+/// counts are still those of the check rung, and its driver runs.
+///
+/// Broken: the driver builds the handle, the reply fails, and the handle's
+/// `Drop` runs the handle side's drain on the driver task. In a debug
+/// build that drain asserts on message 2's queued output and stops the
+/// driver; in a release build it pops message 2 after both encapsulations
+/// were spent.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_final_verb_rejects_the_chain_and_sends_nothing() {
+    both!(cancelled_final_verb);
+}
+
+async fn cancelled_final_verb<S: Set>() {
+    let t0 = Instant::now();
+    let net = Network::new();
+    let i = node::<S>(&net, 1, I_SEED, &[]);
+    let r = node::<S>(&net, 2, R_SEED, &[]);
+    let ic = watch(dial(&i, &r));
+    let intro = r.ep.accept().await.expect("accept()");
+    let claimed = intro.read_identity().await.expect("read_identity()");
+    let checked = claimed
+        .check_claim_with(S::psk())
+        .await
+        .expect("check_claim_with()");
+    let before = r.counts();
+    let mut answer = Box::pin(checked.answer());
+    assert!(
+        still_pending(&mut answer),
+        "{}: the final verb is in flight",
+        S::NAME
+    );
+    drop(answer);
+
+    at(t0, 60).await;
+    assert_alive(&r, "R at 60 ms");
+    assert_eq!(r.unconfirmed(), 0, "{}: no session held at 60 ms", S::NAME);
+
+    at(t0, 400).await;
+    assert_alive(&r, "R at 400 ms");
+    assert_eq!(
+        r.counts(),
+        before,
+        "{}: the cancelled verb spent no encapsulation",
+        S::NAME
+    );
+    assert!(
+        r.sent().is_empty(),
+        "{}: R sent nothing: {:?}",
+        S::NAME,
+        r.sent()
+            .iter()
+            .map(|s| (ms_of(t0, s.at), s.bytes.len(), s.bytes[0]))
+            .collect::<Vec<_>>()
+    );
+    assert!(!resolved(&ic), "{}: I's Connecting unresolved", S::NAME);
+}

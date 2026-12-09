@@ -168,6 +168,21 @@ impl<I: Identity> Answering<I> {
         self.conn
     }
 
+    /// Cancel, on the driver task, a handle the driver built but could not
+    /// hand over: the session is discarded as `Drop` discards it, but the
+    /// endpoint's queued outputs are left to the driver's own drain, which
+    /// runs next (§16.4). `Drop`'s drain is the handle side's, and run here
+    /// it would pop the output the final verb just queued.
+    pub(crate) fn cancel_on_driver(mut self) {
+        self.resolved = true;
+        let _discarded = self
+            .shell
+            .state
+            .borrow_mut()
+            .endpoint
+            .discard_unconfirmed(self.conn);
+    }
+
     /// The handle's one face (ruling 53: written once).
     pub(crate) fn poll_confirmed(
         &mut self,
