@@ -1185,3 +1185,24 @@ async fn a_dropped_read_future_rejects_the_entry() {
     })
     .await;
 }
+
+/// The error's `Debug` shows the handle it carries.
+///
+/// Broken: a `Debug` that leaves the handle out.
+#[tokio::test(start_paused = true)]
+async fn the_errors_debug_shows_the_handle() {
+    local(async {
+        let (rig, intro) = classic_rig().await;
+        rig.fail.set(1);
+        let e = failed(intro.read_identity_with_handle().await, "debug");
+        assert!(e.can_retry(), "debug: a Local read on a parked entry");
+        let debug = format!("{e:?}");
+        assert!(
+            debug.contains("Some(Intro"),
+            "debug: the handle is shown: {debug}"
+        );
+        drop(e);
+        drop(rig);
+    })
+    .await;
+}
