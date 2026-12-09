@@ -2316,3 +2316,32 @@ fn rd6_keeps_another_statics_session<S: Fx>() {
 fn the_answer_order_discard_spares_other_statics() {
     both!(rd6_keeps_another_statics_session);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// RD5 reaches one static only
+// ═══════════════════════════════════════════════════════════════════════
+
+/// T's session is answered at L; then L's dial to W reads W's message 2.
+/// RD5 discards W's unconfirmed sessions only, so T's survives.
+fn rd5_keeps_another_statics_session<S: Fx>() {
+    let t0 = Instant::now();
+    let (mut w, mut l) = wl::<S>(t0);
+    let mut t = Node::<S>::new(t0, [5; 32], [6; 32], addr(5), Config::default());
+    let (_, tb) = t.dial(t0, &l);
+    let (_, out) = l.feed(t0 + ms(1), t.at, &tb);
+    let (r, _) = l.stage(t0 + ms(2), out.one_intro());
+    r.expect("T answered");
+    let (_lc, lb) = l.dial(t0 + ms(3), &w);
+    let (_, out) = w.feed(t0 + ms(4), l.at, &lb);
+    let (r, out) = w.stage(t0 + ms(5), out.one_intro());
+    r.expect("W answers L");
+    let (_, out) = l.feed(t0 + ms(6), w.at, &out.data());
+    assert_eq!(out.installs.len(), 1, "L's attempt installs");
+    l.no_outcome("T's session is not ended by W's message 2");
+    assert_eq!(l.ep.unconfirmed().len(), 1, "T's session survives");
+}
+
+#[test]
+fn rd5_spares_other_statics() {
+    both!(rd5_keeps_another_statics_session);
+}
