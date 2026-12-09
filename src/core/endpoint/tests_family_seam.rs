@@ -138,11 +138,12 @@ fn real_init(now: Instant, to: SocketAddr, to_static: PublicKeyOf<DhId>) -> Vec<
 // B1-B3: the reachable refusals, and the credit
 // ═══════════════════════════════════════════════════════════════════════
 
-/// B1. "No other output" includes `Install`: with B2, the behavioural pin
-/// that a KEM endpoint emits no `Install` from the inputs a test can reach.
-/// Broken: the refusal removed; the WARN line removed.
+/// B1. On a KEM suite `mint_pending` mints a pending (ruling 90's first
+/// half, 0 DH) and, as on a DH suite, emits nothing and writes no
+/// `slither::io` line until its first attempt. Broken: the pre-S6 refusal
+/// kept.
 #[test]
-fn a_kem_dial_is_refused_locally_with_one_warn_line() {
+fn a_kem_dial_mints_a_pending_and_emits_nothing_before_its_first_attempt() {
     let now = Instant::now();
     let mut ep = Endpoint::new(now, Config::default(), kem_identity(1), [3u8; 32]);
     let _ = drain(&mut ep);
@@ -150,27 +151,15 @@ fn a_kem_dial_is_refused_locally_with_one_warn_line() {
 
     let capture = Capture::install();
     let outcome = ep.mint_pending(now, addr(2), peer.public_static().clone(), ());
-    assert_eq!(
-        outcome.err(),
-        Some(ConnectError::Local),
-        "the ML-KEM dial is refused locally"
-    );
+    assert!(outcome.is_ok(), "the ML-KEM dial mints a pending");
     let outs = drain(&mut ep);
     assert!(
         outs.is_empty(),
-        "a refused KEM dial emits nothing but the terminal Timeout: {outs:?}"
+        "a minted KEM dial emits nothing before start_attempt: {outs:?}"
     );
 
     let io = capture.with_target("slither::io");
-    assert_eq!(io.len(), 1, "exactly one slither::io event: {io:?}");
-    let event = &io[0];
-    assert_eq!(event.level, "WARN", "{event:?}");
-    assert_eq!(event.field("verb"), Some("connect"), "{event:?}");
-    assert_eq!(event.field("stage"), Some("kem dial"), "{event:?}");
-    assert_eq!(
-        event.message, "the ML-KEM dial is not built yet (slice S6): refused",
-        "{event:?}"
-    );
+    assert!(io.is_empty(), "no slither::io event: {io:?}");
 }
 
 /// B2. Broken: a KEM gate that admits a classical Init.
@@ -367,10 +356,11 @@ fn the_credit_constructor_reads_the_family_before_any_length() {
     }
 }
 
-/// B5. Broken: a refusal keyed on `INIT_DATAGRAM_LEN.is_none()`. B1 cannot
-/// tell that apart on a stamped suite: this check is the only killer.
+/// B5. Broken: a dispatch keyed on `INIT_DATAGRAM_LEN.is_none()`. B1
+/// cannot tell that apart on a stamped suite: this check is the only
+/// killer.
 #[test]
-fn the_dial_refusal_reads_the_family_first() {
+fn the_dial_dispatch_reads_the_family_first() {
     let code = code_of(include_str!("mod.rs"));
     let at = code
         .find("pub(crate) fn mint_pending(")
@@ -392,13 +382,15 @@ fn the_dial_refusal_reads_the_family_first() {
         "the first `if` of mint_pending reads the family: `{condition}`"
     );
 
-    let refusal = body
-        .find("return Err(ConnectError::Local);")
-        .expect("mint_pending returns `Err(ConnectError::Local)`");
+    // The family read dispatches to the KEM dial before any state is
+    // touched.
+    let dispatch = body
+        .find("return self.mint_kem_pending(")
+        .expect("mint_pending dispatches to `mint_kem_pending`");
     let statics = body.find("self.statics").expect("self.statics");
     assert!(
-        refusal < statics,
-        "the refusal comes before any state is touched"
+        dispatch < statics,
+        "the dispatch comes before any state is touched"
     );
 }
 
@@ -803,25 +795,25 @@ fn a_dh_suite_without_both_datagram_lengths_is_credited_nothing() {
     );
 }
 
-/// The refused KEM dial touches no endpoint state: a second dial to the
-/// same static is refused for the same reason, not as `AlreadyConnected`.
-/// Broken: the refusal moved after the statics entry is written, which
-/// B1's verdict, WARN line and empty output do not see (only B5's source
-/// order does).
+/// A KEM dial writes the PENDING row, so a second dial to the same static
+/// is `AlreadyConnected` (ruling 297 RD2: "a dial is in flight until it
+/// ends under item 1"). Broken: the KEM mint writing no static row.
 #[test]
-fn a_refused_kem_dial_leaves_no_static_entry_behind() {
+fn a_second_kem_dial_to_one_static_is_already_connected() {
     let now = Instant::now();
     let mut ep = Endpoint::new(now, Config::default(), kem_identity(11), [13u8; 32]);
     let _ = drain(&mut ep);
     let peer = kem_identity(12);
-    for attempt in 1..=2 {
-        let outcome = ep.mint_pending(now, addr(12), peer.public_static().clone(), ());
-        assert_eq!(
-            outcome.err(),
-            Some(ConnectError::Local),
-            "dial {attempt}: refused locally, with nothing left from an earlier refusal"
-        );
-        let outs = drain(&mut ep);
-        assert!(outs.is_empty(), "dial {attempt}: no output: {outs:?}");
-    }
+    let first = ep.mint_pending(now, addr(12), peer.public_static().clone(), ());
+    assert!(first.is_ok(), "dial 1 mints a pending");
+    let outs = drain(&mut ep);
+    assert!(outs.is_empty(), "dial 1: no output: {outs:?}");
+    let second = ep.mint_pending(now, addr(12), peer.public_static().clone(), ());
+    assert_eq!(
+        second.err(),
+        Some(ConnectError::AlreadyConnected),
+        "dial 2: the PENDING row answers"
+    );
+    let outs = drain(&mut ep);
+    assert!(outs.is_empty(), "dial 2: no output: {outs:?}");
 }

@@ -614,27 +614,13 @@ impl<I: Identity> Endpoint<I> {
         remote_static: PublicKeyOf<I>,
         psk: crate::identity::PskOf<I>,
     ) -> Result<(ConnectionId, Connection<I::Suite>), ConnectError> {
-        // KEM arm, built by slice S6 (the KEM initiator dial). The
-        // dial below frames message 1 into one classical Init packet; a KEM
+        // KEM arm, built by slice S6 (the KEM initiator dial). A KEM
         // message 1 does not fit one datagram (ruling 288) and is sent as
-        // fragments, which this core does not build yet. Without this arm
-        // a KEM identity's dial put a 3 522-byte 0x01 datagram on the wire.
-        // Refused before any state is touched or any key opened. `Local`
-        // stands in until S6 builds the dial: its doc promises the cause on
-        // `slither::io`, which this WARN line supplies.
+        // fragments on ruling 297's schedule: the whole dial is
+        // `kem_dial.rs`'s, reached from here before any state is touched.
         if <<I::Suite as crate::packet::Channel>::Family as crate::packet::FamilyKind>::IS_KEM {
-            tracing::warn!(
-                target: "slither::io",
-                verb = "connect",
-                stage = "kem dial",
-                "the ML-KEM dial is not built yet (slice S6): refused"
-            );
-            return Err(ConnectError::Local);
+            return self.mint_kem_pending(now, remote, remote_static, psk);
         }
-        // The KEM dial is built (`kem_dial.rs`), but this refusal stays:
-        // three tests in tests_family_seam.rs pin it, and the switch to
-        // `return self.mint_kem_pending(now, remote, remote_static, psk);`
-        // is a separate change.
         let key = remote_static.as_ref().to_vec();
         if self.statics.get(&key).is_some() {
             return Err(ConnectError::AlreadyConnected);

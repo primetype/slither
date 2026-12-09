@@ -326,12 +326,15 @@ struct PathPacked {
 /// the two DH entry points below compile for one as well and
 /// would arm it with [`Self::dh`]'s zero KEM credit. Neither the
 /// type nor those entry points keep a KEM session out of the
-/// core any longer (ruling 292 item 2). What does, until slices
-/// S4 to S7 build the KEM paths, is the endpoint at run time:
-/// its packet gate drops a classical Init or Resp on a KEM
-/// suite, `mint_pending` refuses a KEM dial, and the stage-0,
-/// accept, eager-read and simultaneous-open KEM arms refuse
-/// before any `Install` is emitted or any connection built. A
+/// core any longer (ruling 292 item 2). What does is the
+/// endpoint at run time: its packet gate drops a classical Init
+/// or Resp on a KEM suite; it builds a KEM responder's
+/// connection only through [`Connection::established_kem`],
+/// with [`Self::kem`]'s credit; and the one KEM `Install` it
+/// emits, a dial attempt's, goes to a connection minted by
+/// `connecting_kem`, whose `handle_endpoint_event` hands it to
+/// `kem_attempt.rs` before any credit is armed (a dialled
+/// anchor starts validated and needs no credit). A
 /// source fence in `tests_session_split.rs` still pins that the
 /// `*_with_credit` entry points have only the two DH callers and
 /// that `dh` is the only constructor; it no longer implies the
@@ -389,9 +392,14 @@ impl AnchorCredit {
 /// driver's `Install` delivery) and every existing test reaches the core
 /// through them, so the credit has one source.
 ///
-/// Since seam part two they also compile for a KEM suite; no production
-/// path reaches them with one, because the endpoint emits no KEM `Install`
-/// until slice S5 (see `AnchorCredit`).
+/// Since seam part two they also compile for a KEM suite. The one
+/// production path that reaches them with one is a KEM dial's attempt
+/// `Install` (a KEM `connect()`), which [`handle_endpoint_event`]
+/// hands to `kem_attempt.rs` before any credit is armed; no production
+/// path calls [`established`](Self::established) with one (see
+/// `AnchorCredit`).
+///
+/// [`handle_endpoint_event`]: Self::handle_endpoint_event
 impl<C: SessionKeys + crate::packet::Channel> Connection<C> {
     /// A connection `accept()` returned, on a DH suite: see
     /// [`established_with_credit`](Self::established_with_credit).

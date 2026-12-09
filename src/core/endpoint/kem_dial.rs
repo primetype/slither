@@ -2,13 +2,10 @@
 //!
 //! Every function here is a **new function** beside the classical dial in
 //! `mod.rs`, reached by a dispatch on the family at the entry of the
-//! classical function (`build_attempt`, `drop_pending`) or from the KEM
-//! datagram gate's `RESP_FRAG` arm. `mint_pending` still refuses a KEM
-//! dial (three tests in `tests_family_seam.rs` pin the refusal), so
-//! [`mint_kem_pending`](Endpoint::mint_kem_pending) is reached only from
-//! the crate's tests. Nothing in this file runs on a DH suite, and the
-//! classical schedule (`RETRANSMIT_BASE`, `HANDSHAKE_GIVEUP`), completion
-//! and teardown are untouched.
+//! classical function (`mint_pending`, `build_attempt`, `drop_pending`)
+//! or from the KEM datagram gate's `RESP_FRAG` arm. Nothing in this file
+//! runs on a DH suite, and the classical schedule (`RETRANSMIT_BASE`,
+//! `HANDSHAKE_GIVEUP`), completion and teardown are untouched.
 //!
 //! What differs from the classical dial, by ruling:
 //!
