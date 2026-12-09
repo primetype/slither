@@ -108,10 +108,11 @@ pub(crate) enum NeverConfirmed {
     Discarded,
     /// The session confirmed while the static map already held a row for
     /// its static. **Interim**: replacing that row at confirmation, and the
-    /// answer-order ending of ruling 296 item 5 (f), are ruling 294's RD5
-    /// and RD6, which slice S7 builds. Until then the confirmed session
-    /// ends here, unrouted and without a connection, rather than reach
-    /// `StaticMap::insert`'s one-row assertion.
+    /// answer-order ending of ruling 296 item 5 (f), are ruling 294's RD6
+    /// (its replacement and its answer-order discard), which slice S7
+    /// builds. Until then the confirmed session ends here, unrouted and
+    /// without a connection, rather than reach `StaticMap::insert`'s
+    /// one-row assertion.
     AwaitsReplacement,
 }
 

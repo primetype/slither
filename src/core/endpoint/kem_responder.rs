@@ -487,7 +487,7 @@ impl<I: Identity> Endpoint<I> {
 
         let key = confirmed.peer_static.as_ref().to_vec();
         if self.statics.get(&key).is_some() {
-            // Ruling 294's RD5 (replacement at confirmation) is slice S7's.
+            // Ruling 294's RD6 (replacement at confirmation) is slice S7's.
             self.indices.remove_session(our_index);
             self.kem.outcomes.push_back(KemOutcome::NeverConfirmed(
                 confirmed.conn,
