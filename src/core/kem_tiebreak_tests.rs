@@ -2345,3 +2345,25 @@ fn rd5_keeps_another_statics_session<S: Fx>() {
 fn rd5_spares_other_statics() {
     both!(rd5_keeps_another_statics_session);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// RD4's refusal at the staged final verb ends the chain
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The winner's `Stale` at the KEM final verb is the chain's end: the
+/// chain, and the stage-0 slot it held, are gone.
+fn rd4_refusal_ends_the_chain<S: Fx>() {
+    let (t0, mut w, _l, id, _wc) = n1_setup::<S>();
+    assert!(
+        w.ep.intro_source(id).is_some(),
+        "the chain is held before the verb"
+    );
+    assert_eq!(w.ep.answer_kem(t0 + ms(14), id), Err(AcceptError::Stale));
+    let _ = w.after();
+    assert_eq!(w.ep.intro_source(id), None, "the refused chain is gone");
+}
+
+#[test]
+fn rd4_stale_at_the_final_verb_ends_the_chain() {
+    both!(rd4_refusal_ends_the_chain);
+}
