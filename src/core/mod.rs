@@ -74,10 +74,10 @@ mod rehome_tests;
 #[cfg(test)]
 mod kem_responder_tests;
 
-// HELD (S5, ruling 301's KEM credit): uncommented only together with the
-// KEM credit constructor, on the maintainer's word.
-// #[cfg(test)]
-// mod kem_responder_credit_tests;
+/// Ruling 301's KEM credit at confirmation: acceptance tests written apart
+/// from the code they test.
+#[cfg(test)]
+mod kem_responder_credit_tests;
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
