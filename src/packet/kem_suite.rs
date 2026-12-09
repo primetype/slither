@@ -39,7 +39,9 @@
 
 // The macros are invoked only from test code until the endpoint slice
 // declares a KEM suite, so the non-test library build would otherwise warn
-// on an unused macro, its unused re-export and the functions below.
+// on an unused macro, its unused re-export and the unused
+// `KemChannel::CIPHERTEXT_LEN`. The two length functions below are used:
+// the KEM gate, which the endpoint calls, calls them.
 #![cfg_attr(not(test), allow(dead_code, unused_macros, unused_imports))]
 
 use super::fragment;
