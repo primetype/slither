@@ -1339,6 +1339,42 @@ macro_rules! frag_extra_tests {
                     Some(0xA1B2_C3D4)
                 );
             }
+
+            /// Broken: a tie on fragments held and on last refresh is broken
+            /// by map order (the smallest address) or goes to the newest
+            /// partial, not to the one created first. The first partial
+            /// comes from the address that sorts last, then 255 more from
+            /// lower addresses, all one fragment at `t0`; a newcomer at `t0`
+            /// must evict the first one and spare the other 255.
+            #[test]
+            fn a_tie_on_held_and_refresh_evicts_the_partial_created_first() {
+                let t0 = Instant::now();
+                let (mut ep, key) = responder(t0);
+                let d = first(5, 5, &key);
+                let oldest = v4(10, 250, 0, 1, 60000);
+                let _ = ep.handle_datagram(t0, oldest, &d);
+                for i in 0..255u16 {
+                    let _ = ep.handle_datagram(t0, v4(10, 64, 0, 1, 10000 + i), &d);
+                }
+                assert_eq!(ep.frag_partials_len(), 256);
+
+                let newcomer = v4(10, 65, 0, 1, 4000);
+                let _ = ep.handle_datagram(t0, newcomer, &d);
+                assert_eq!(ep.frag_partials_len(), 256);
+                assert_eq!(
+                    ep.frag_partial_held(oldest, 5),
+                    None,
+                    "the partial created first is the victim"
+                );
+                assert_eq!(ep.frag_partial_held(newcomer, 5), Some(1));
+                for i in 0..255u16 {
+                    assert_eq!(
+                        ep.frag_partial_held(v4(10, 64, 0, 1, 10000 + i), 5),
+                        Some(1),
+                        "partial {i} is spared"
+                    );
+                }
+            }
         }
     };
 }
