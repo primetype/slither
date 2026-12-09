@@ -589,9 +589,7 @@ async fn round_trip<I: Identity, T>(
     rx.await.ok()
 }
 
-// INTEGRATION (slice S8): the test author's acceptance tests for
-// ruling 293's surviving handle. The integrator uncomments this when
-// src/shell/staged/surviving_handle_tests.rs exists (CLAUDE.md working
-// rules 6 and 15, ruling 211).
-// #[cfg(test)]
-// mod surviving_handle_tests;
+/// Ruling 293's surviving handle at the shell, on every suite: acceptance
+/// tests written apart from the code they test.
+#[cfg(test)]
+mod surviving_handle_tests;
