@@ -272,7 +272,11 @@ pub enum AuthError {
     /// could not complete message 1: a tampered tail on `pqIK`, and a
     /// tampered tail or a wrong pre-shared key on `pqIKpsk1` (rulings 290
     /// and 298). Provisional: §18.1's text does not yet give this signal's
-    /// KEM meaning. It is still the one signal, with no detail.
+    /// KEM meaning. It is still the one signal, with no detail. On `pqIK` it
+    /// says nothing about the claimed static, and on neither suite does any
+    /// outcome signal a forged claim of a static (ruling 290): a tampered
+    /// tail can be anyone's tampering with a genuine message 1. Do not
+    /// attribute it to the claimed static.
     #[error("the handshake failed to authenticate")]
     HandshakeFailed,
     /// The parked introduction is no longer queued — it outlived
