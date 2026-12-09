@@ -266,7 +266,8 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
     }
 
     /// Take the next answer-order number. Strictly increasing over the
-    /// endpoint's life.
+    /// endpoint's life until it saturates at `u64::MAX` (unreachable in
+    /// practice), after which it repeats.
     pub(crate) fn take_answer_seq(&mut self) -> u64 {
         let seq = self.next_answer_seq;
         self.next_answer_seq = self.next_answer_seq.saturating_add(1);
