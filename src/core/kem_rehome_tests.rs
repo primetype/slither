@@ -1843,3 +1843,30 @@ fn guard_at_equality<S: Fx>() {
 fn the_walks_guard_check_refuses_an_equal_timestamp() {
     both!(guard_at_equality);
 }
+
+fn passed_stays_unread<S: Fx>() {
+    let mut r = Rig::<S>::new(8);
+    let t0 = r.t0;
+    let xi = x::<S>();
+    let zi = Id::<S>::seeded([9; 32]);
+    let yi = Id::<S>::seeded([6; 32]);
+    let (c1, _) = chain(&mut r, t0, &xi, at(5001), 1, ts(100));
+    let (c2, _) = chain(&mut r, t0, &zi, at(5002), 2, ts(100));
+    let (y, _) = candidate(&mut r, t0 + ms(1), &yi, at(5003), 3, ts(100));
+    let call = r.answer(t0 + ms(2), c1);
+    assert_eq!(call.decaps, 1, "C1's walk reads Y");
+    assert!(r.present(y), "Y left");
+    let call = r.answer(t0 + ms(3), c2);
+    assert_eq!(
+        call.decaps, 1,
+        "Y is still UNREAD: C2's walk reads it again"
+    );
+    assert!(r.present(y), "Y left again");
+}
+
+/// A candidate passed for claiming another static is left UNREAD, so a
+/// later walk from the same source key reads it again.
+#[test]
+fn a_candidate_passed_for_another_claim_stays_unread() {
+    both!(passed_stays_unread);
+}
