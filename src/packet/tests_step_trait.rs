@@ -1207,13 +1207,14 @@ fn without_word(hay: &str, token: &str) -> String {
     out
 }
 
-/// "No KEM item is exported": every module that holds a KEM item stays
-/// `pub(crate)`, the KEM stamp's macros are not exported, and no public
-/// re-export names a KEM item. Broken: `pub mod kem_suite` (with
-/// `KemChannel` made `pub`, it is nameable from outside), `pub mod kem`,
-/// `#[macro_export]` on a stamp, or a `pub use` of a KEM item. Only
-/// `cargo doc -D warnings` sees the first two, and only while those
-/// modules' docs happen to link private items.
+/// "Exactly the published KEM items are exported" (inverted at the
+/// publication slice): every module that holds a KEM item stays
+/// `pub(crate)`, exactly the six KEM stamp macros are exported (two
+/// documented, four hidden helpers), and the only public re-exports that
+/// name a KEM item are the listed ones. Broken: `pub mod kem_suite`,
+/// `pub mod kem`, a seventh `#[macro_export]`, or any other `pub use` of a
+/// KEM item. Only `cargo doc -D warnings` sees the first two, and only
+/// while those modules' docs happen to link private items.
 ///
 /// One name is exempt, in `src/packet/mod.rs` only: `KemOnlyOf`, the
 /// family's KEM witness. It is defined for every suite of either family
@@ -1262,20 +1263,38 @@ fn no_kem_item_is_exported() {
         "src/constants.rs: module `kem` is no longer pub(crate)"
     );
 
-    for (file, src) in [
-        ("src/packet/kem_suite.rs", include_str!("kem_suite.rs")),
+    for (file, src, exported) in [
+        ("src/packet/kem_suite.rs", include_str!("kem_suite.rs"), 6),
         (
             "src/packet/kem_handshake.rs",
             include_str!("kem_handshake.rs"),
+            0,
         ),
-        ("src/identity/kem.rs", include_str!("../identity/kem.rs")),
+        ("src/identity/kem.rs", include_str!("../identity/kem.rs"), 0),
     ] {
         assert_eq!(
             code_of(src).matches("macro_export").count(),
-            0,
-            "{file}: a KEM macro is exported"
+            exported,
+            "{file}: the set of exported KEM macros changed"
         );
     }
+    // The public KEM re-exports, each exactly (the publication slice).
+    let published = [
+        ("src/packet/mod.rs", "pub use self::kem_suite::KemChannel"),
+        (
+            "src/identity.rs",
+            "pub use self::kem::{SoftwareKem, SoftwareKemIdentity, SoftwareKemProvider}",
+        ),
+        (
+            "src/constants.rs",
+            "pub use self::kem::{INIT_FRAG_HEADER_LEN, PKT_INIT_FRAG, PKT_RESP_FRAG, RESP_FRAG_HEADER_LEN}",
+        ),
+        (
+            "src/constants.rs",
+            "pub use self::kem::{INIT_FRAG_OVERHEAD, RESP_FRAG_OVERHEAD}",
+        ),
+    ];
+    let mut published_seen = 0;
 
     let roots = [
         ("src/lib.rs", code_of(include_str!("../lib.rs"))),
@@ -1297,15 +1316,24 @@ fn no_kem_item_is_exported() {
             } else {
                 statement.to_string()
             };
-            assert!(
-                !scanned.to_ascii_lowercase().contains("kem"),
-                "{file}: a public re-export names a KEM item: {statement}"
-            );
+            if published.contains(&(*file, statement)) {
+                published_seen += 1;
+            } else {
+                assert!(
+                    !scanned.to_ascii_lowercase().contains("kem"),
+                    "{file}: a public re-export names a KEM item: {statement}"
+                );
+            }
             reexports += 1;
         }
     }
     assert!(
         reexports >= 10,
         "the re-export scan found {reexports} `pub use` statements, so it would pass on nothing"
+    );
+    assert_eq!(
+        published_seen,
+        published.len(),
+        "every listed public KEM re-export is present, once"
     );
 }

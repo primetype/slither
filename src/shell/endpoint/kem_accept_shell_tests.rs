@@ -1569,31 +1569,67 @@ fn bare_pub_lines(source: &str) -> Vec<(usize, String)> {
     found
 }
 
-/// The KEM shell surface stays crate-private until the publication slice:
-/// no item of the four new files is declared with a bare `pub` (a
-/// `pub(crate)` item cannot be re-exported publicly, and an inherent method
-/// on a public type is reachable wherever the type is); `src/shell/mod.rs`
-/// declares `mod kem_accept;` privately and names it in no other code line;
-/// `src/shell/staged.rs` declares `mod kem;` privately and names it in no
-/// other code line. The existing export fence scans the packet, identity
-/// and test-support modules only.
+/// The KEM shell surface is exactly the published set (inverted at the
+/// publication slice): the items of the four new files declared with a
+/// bare `pub` are exactly the listed ones (a `pub(crate)` item cannot be
+/// re-exported publicly, and an inherent method on a public type is
+/// reachable wherever the type is); `src/shell/mod.rs` declares
+/// `mod kem_accept;` privately and names it in exactly one re-export;
+/// `src/shell/staged.rs` declares `mod kem;` privately and names it in
+/// exactly one re-export. The existing export fence scans the packet,
+/// identity and test-support modules only.
 ///
-/// Broken: `UnconfirmedError` made `pub` and re-exported from
-/// `slither::shell` (every other test, clippy and rustdoc stay green); the
-/// KEM rungs made `pub` on the public `Claimed`.
+/// Broken: any further KEM shell item made `pub` (every other test, clippy
+/// and rustdoc stay green), or a second re-export of either module.
 #[test]
 fn no_kem_shell_item_is_public() {
-    for (path, source) in NEW_FILES {
-        let public = bare_pub_lines(source);
-        assert!(
-            public.is_empty(),
-            "{path}: items declared with a bare `pub`: {public:?}"
+    let expected: [(&str, &[&str]); 4] = [
+        ("src/shell/driver/kem.rs", &[]),
+        (
+            "src/shell/kem_accept.rs",
+            &[
+                "pub enum UnconfirmedError {",
+                "pub struct Answering<I: Identity> {",
+            ],
+        ),
+        (
+            "src/shell/staged/kem.rs",
+            &[
+                "pub async fn check_claim(self) -> Result<CheckedClaim<I>, AuthError>",
+                "pub async fn check_claim_with(mut self, psk: PskOf<I>) -> Result<CheckedClaim<I>, AuthError> {",
+                "pub struct CheckedClaim<I: Identity> {",
+                "pub fn claimed_static(&self) -> &PublicKeyOf<I> {",
+                "pub fn claimed_timestamp(&self) -> Timestamp {",
+                "pub async fn answer(mut self) -> Result<Answering<I>, AcceptError> {",
+            ],
+        ),
+        ("src/core/endpoint/kem_shell_reads.rs", &[]),
+    ];
+    for ((path, source), (expected_path, expected_items)) in NEW_FILES.into_iter().zip(expected) {
+        assert_eq!(path, expected_path);
+        let public: Vec<String> = bare_pub_lines(source)
+            .into_iter()
+            .map(|(_, l)| l.trim().to_string())
+            .collect();
+        assert_eq!(
+            public, expected_items,
+            "{path}: items declared with a bare `pub` changed"
         );
     }
 
-    for (path, source, module) in [
-        ("src/shell/mod.rs", include_str!("../mod.rs"), "kem_accept"),
-        ("src/shell/staged.rs", include_str!("../staged.rs"), "kem"),
+    for (path, source, module, reexport) in [
+        (
+            "src/shell/mod.rs",
+            include_str!("../mod.rs"),
+            "kem_accept",
+            "pub use self::kem_accept::{Answering, UnconfirmedError};",
+        ),
+        (
+            "src/shell/staged.rs",
+            include_str!("../staged.rs"),
+            "kem",
+            "pub use self::kem::CheckedClaim;",
+        ),
     ] {
         let declaration = format!("mod {module};");
         let naming: Vec<&str> = code_lines(source)
@@ -1605,8 +1641,8 @@ fn no_kem_shell_item_is_public() {
             .collect();
         assert_eq!(
             naming,
-            [declaration.as_str()],
-            "{path}: `{module}` is named only by its private declaration"
+            [declaration.as_str(), reexport],
+            "{path}: `{module}` is named only by its private declaration and its one re-export"
         );
     }
 }

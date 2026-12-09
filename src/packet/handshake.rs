@@ -88,8 +88,8 @@ pub type PskFor<C> = <C as Handshake>::Psk;
 /// # Who implements it
 ///
 /// Only slither's suite stamps: [`crate::channel!`] and
-/// [`crate::channel_psk!`] for the DH suites, and the KEM suites' stamp,
-/// which is crate-private in this release. Never by hand.
+/// [`crate::channel_psk!`] for the DH suites, and [`crate::kem_channel!`]
+/// and [`crate::kem_channel_psk!`] for the KEM suites. Never by hand.
 ///
 /// The trait is not sealed, and that is deliberate: [`Handshake`] requires
 /// it, and code bounded `S: Handshake` names its items (`S::Seal`,
@@ -191,8 +191,8 @@ pub trait SessionKeys {
 /// The suite's handshake ladder — `IK`'s, or `IKpsk1`'s, or their ML-KEM
 /// counterparts'. Implemented by slither's suite stamps:
 /// [`crate::channel!`] and [`crate::channel_psk!`] for the DH suites, and
-/// the KEM suites' stamp, which is crate-private in this release. Never by
-/// hand.
+/// [`crate::kem_channel!`] and [`crate::kem_channel_psk!`] for the KEM
+/// suites. Never by hand.
 ///
 /// The established session's halves and the verbs on them (`Seal`,
 /// `Open`, `next_counter`, `session_id`, `seal`, `open`) are not here but
@@ -215,9 +215,10 @@ pub trait SessionKeys {
 /// and session-free: the rung types (GATs over the provider),
 /// [`Psk`](Self::Psk), [`Transport`](Self::Transport) and its split,
 /// [`into_datagram`](Self::into_datagram). The trait also carries
-/// per-family items that are not public API until the KEM publication
-/// slice, and so are not rendered: the step outputs sorted by family,
-/// their classifiers, the KEM responder's unconfirmed end and its split.
+/// per-family items that are not public API, and so are not rendered: the
+/// step outputs sorted by family, their classifiers, the KEM responder's
+/// unconfirmed end and its split. The KEM stamps implement them in the
+/// caller's crate.
 pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// The initiator before msg1 is written. `IKInitiatorMsg1<P>`.
     ///

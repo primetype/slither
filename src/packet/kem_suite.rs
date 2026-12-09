@@ -20,12 +20,15 @@
 //! / `RESP_PACKET_LEN` mean on a KEM suite are not ruled: the stamp defines
 //! those two constants as compile-time tripwires.
 //!
-//! **Crate-private.** The macros and [`KemChannel`] are not reachable from
-//! slither's public API, and nothing on the DH path calls them.
-//! [`KemChannel`] is named by the KEM fragment codec, the KEM gate and the
-//! KEM identity; the two length functions by the codec and the gate; and
-//! the macros are invoked only by tests until an endpoint declares a KEM
-//! suite.
+//! **Public through the two exported macros.**
+//! [`kem_channel!`](crate::kem_channel) and
+//! [`kem_channel_psk!`](crate::kem_channel_psk) are `#[macro_export]`ed, as
+//! `channel!` is, and a consumer crate declares its own suite with them
+//! (ruling 306: slither exports no pre-declared suite). Their four helper
+//! macros and [`KemChannel`] are `#[doc(hidden)] pub` because the expansion
+//! names them in the caller's crate (ruling 307 item 4). Nothing on the DH
+//! path calls any of them.
+//! Every name here is a working name (ruling 292 open point 1).
 //!
 //! # The fragment-index bound lives here, once
 //!
@@ -37,19 +40,17 @@
 //! of its own. A second copy of the bound is a second place for it to be
 //! off by one.
 
-// The macros are invoked only from test code until the endpoint slice
-// declares a KEM suite, so the non-test library build would otherwise warn
-// on an unused macro, its unused re-export and the unused
-// `KemChannel::CIPHERTEXT_LEN`. The two length functions below are used:
-// the KEM gate, which the endpoint calls, calls them.
-#![cfg_attr(not(test), allow(dead_code, unused_macros, unused_imports))]
-
 use super::fragment;
 use crate::constants::kem;
 use crate::packet::Channel;
 
 /// A KEM-family suite's extension of [`Channel`]: the parameter set and
-/// the sizes ruling 289 adds for fragmentation. Crate-private.
+/// the sizes ruling 289 adds for fragmentation.
+///
+/// Not public API: macro plumbing. It is `pub` only because
+/// [`kem_channel!`](crate::kem_channel) and
+/// [`kem_channel_psk!`](crate::kem_channel_psk) implement it in the
+/// caller's crate (ruling 307 item 4).
 ///
 /// The suite's [`Channel`] impl now carries the cipher, the
 /// hash, the protocol name and the sizes ruling 288 item 7 derives
@@ -59,15 +60,16 @@ use crate::packet::Channel;
 /// `INIT_PACKET_LEN` / `RESP_PACKET_LEN` mean on a KEM suite, is OPEN
 /// (ruling 307 leaves the encoding of shape (ii) open).
 ///
-/// Implemented only by [`kem_channel!`] and [`kem_channel_psk!`], whose
-/// expansion writes every constant as its derivation rather than a
+/// Implemented only by [`kem_channel!`](crate::kem_channel) and
+/// [`kem_channel_psk!`](crate::kem_channel_psk), whose expansion writes every constant as its derivation rather than a
 /// literal and then asserts the two message lengths against hiss's
 /// `MSG1_SIZE` / `MSG2_SIZE` for the machine it stamped (ruling 288 item
 /// 7: *"The KEM stamp must assert its sizes against hiss's
 /// MSG1_SIZE/MSG2_SIZE"*).
 ///
 /// **Unattested name** — the rulings name the suites, not a trait.
-pub(crate) trait KemChannel: Channel<Curve = <Self as KemChannel>::Kem> {
+#[doc(hidden)]
+pub trait KemChannel: Channel<Curve = <Self as KemChannel>::Kem> {
     /// The ML-KEM parameter set: `hiss::noise::MlKem768` or
     /// `hiss::noise::MlKem1024`, the same type as [`Channel::Curve`]. Its
     /// `PublicKey` octets are §2.4's canonical static encoding, which mac1
@@ -99,7 +101,8 @@ pub(crate) trait KemChannel: Channel<Curve = <Self as KemChannel>::Kem> {
 /// core, which knows its suite only as a `Channel`, can run the KEM gate.
 /// The count is therefore computed here as `frag_count(MSG1_LEN,
 /// INIT_FRAG_OVERHEAD)`, the same expression the KEM stamps
-/// ([`kem_channel!`], [`kem_channel_psk!`]) write for
+/// ([`kem_channel!`](crate::kem_channel),
+/// [`kem_channel_psk!`](crate::kem_channel_psk)) write for
 /// [`KemChannel::INIT_FRAG_COUNT`], so on a stamped suite the two cannot
 /// differ.
 pub(crate) fn init_frag_len<K: Channel>(index: usize) -> Option<usize> {
@@ -123,12 +126,25 @@ pub(crate) fn resp_frag_len<K: Channel>(index: usize) -> Option<usize> {
 /// Declare a `pqIK` KEM suite over `<ParameterSet, Cipher, Hash>`. Rulings
 /// 288 items 5 and 9, 289.
 ///
-/// ```text
-/// kem_channel! {
-///     /// docs
-///     pub(crate) Name<hiss::noise::MlKem1024, hiss::noise::AesGcm, hiss::noise::Sha512>;
-/// }
 /// ```
+/// // The expansion names `::hiss`: a consumer crate depends on hiss itself,
+/// // on the line slither does, exactly as for `channel!`.
+/// mod pq {
+///     slither::kem_channel! {
+///         /// ML-KEM-1024 with AES-256-GCM and SHA-512.
+///         pub Suite<hiss::noise::MlKem1024, hiss::noise::AesGcm, hiss::noise::Sha512>;
+///     }
+/// }
+/// use slither::packet::Channel;
+/// assert_eq!(pq::Suite::PROTOCOL_NAME, "Noise_pqIK_MLKEM1024_AESGCM_SHA512");
+/// assert_eq!((pq::Suite::MSG1_LEN, pq::Suite::MSG2_LEN), (4748, 3168));
+/// ```
+///
+/// Pick the other parameter set with `hiss::noise::MlKem768`, a PSK with
+/// [`kem_channel_psk!`](crate::kem_channel_psk), and any cipher
+/// (`AesGcm`, `ChaChaPoly`) and hash (`Sha256`, `Sha384`, `Sha512`,
+/// `Blake2s`, `Blake2b`) hiss offers: the declaration fixes none of them
+/// (ruling 288 item 9).
 ///
 /// Expands, in the caller's module, to hiss's `PqIK` state machine (wire
 /// name `"pqIK"`, carrying §5.2's 12-byte payload on message 1); a unit
@@ -136,8 +152,23 @@ pub(crate) fn resp_frag_len<K: Channel>(index: usize) -> Option<usize> {
 /// compile-time assertions tying its sizes to hiss's; and `Name`'s
 /// `SessionKeys`, `Handshake` and `HandshakeSteps<P>` impls over that
 /// machine, with `Psk = ()`. One invocation per module, since each stamps
-/// a type named `PqIK`. Crate-internal: never exported from the crate,
-/// reached only through this module's `pub(crate) use`.
+/// a type named `PqIK`.
+///
+/// # `INIT_PACKET_LEN` and `RESP_PACKET_LEN` are compile-time errors here
+///
+/// What [`Channel::INIT_PACKET_LEN`] and [`Channel::RESP_PACKET_LEN`] mean
+/// on a KEM suite is not ruled (a KEM message never fits one datagram), so
+/// the stamp defines both as a `const` panic: code that evaluates either
+/// for a KEM suite fails to compile. Read `MSG1_LEN` and `MSG2_LEN`.
+///
+/// # The accept ladder on these suites
+///
+/// There is no `Proven` rung: the responder checks a **claim**
+/// ([`Claimed::check_claim`](crate::shell::Claimed::check_claim)), answers
+/// it ([`CheckedClaim::answer`](crate::shell::CheckedClaim::answer)) and
+/// gets an [`Answering`](crate::shell::Answering) handle that resolves to
+/// the `Connection` when the initiator confirms.
+#[macro_export]
 macro_rules! kem_channel {
     (
         $(#[$meta:meta])*
@@ -152,13 +183,13 @@ macro_rules! kem_channel {
             }
         }
 
-        $crate::packet::kem_suite::__kem_channel_impl! {
+        $crate::__kem_channel_impl! {
             $(#[$meta])*
             $vis $name < $kem, $cipher, $hash >;
             machine = PqIK;
         }
 
-        $crate::packet::kem_suite::__kem_handshake_impl! {
+        $crate::__kem_handshake_impl! {
             $name < $kem >;
             kind           = no_psk;
             psk_ty         = ();
@@ -175,14 +206,28 @@ macro_rules! kem_channel {
 /// Declare a `pqIKpsk1` KEM suite over `<ParameterSet, Cipher, Hash>`.
 /// Rulings 288 items 5 and 9, 289.
 ///
-/// The same grammar and expansion as [`kem_channel!`], stamping hiss's
-/// `PqIKpsk1` machine (wire name `"pqIKpsk1"`), the marker type with its
+/// The same grammar and expansion as [`kem_channel!`](crate::kem_channel),
+/// stamping hiss's `PqIKpsk1` machine (wire name `"pqIKpsk1"`), the marker
+/// type with its
 /// [`Channel`] and [`KemChannel`] impls and assertions, and its
 /// `SessionKeys`, `Handshake` and `HandshakeSteps<P>` impls, with
 /// `Psk = hiss::psk::Psk`. The `psk` token puts no bytes on the wire, so the
 /// sizes equal `pqIK`'s over the same triple (ruling 288 item 5: *"Within
 /// one parameter set the two patterns' wire lengths coincide"*); the
 /// protocol names differ.
+///
+/// ```
+/// mod pq {
+///     slither::kem_channel_psk! {
+///         /// ML-KEM-768 with a PSK, ChaCha20-Poly1305 and BLAKE2b.
+///         pub Suite<hiss::noise::MlKem768, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
+///     }
+/// }
+/// use slither::packet::Channel;
+/// assert_eq!(pq::Suite::PROTOCOL_NAME, "Noise_pqIKpsk1_MLKEM768_ChaChaPoly_BLAKE2b");
+/// assert_eq!((pq::Suite::MSG1_LEN, pq::Suite::MSG2_LEN), (3500, 2208));
+/// ```
+#[macro_export]
 macro_rules! kem_channel_psk {
     (
         $(#[$meta:meta])*
@@ -197,13 +242,13 @@ macro_rules! kem_channel_psk {
             }
         }
 
-        $crate::packet::kem_suite::__kem_channel_impl! {
+        $crate::__kem_channel_impl! {
             $(#[$meta])*
             $vis $name < $kem, $cipher, $hash >;
             machine = PqIKpsk1;
         }
 
-        $crate::packet::kem_suite::__kem_handshake_impl! {
+        $crate::__kem_handshake_impl! {
             $name < $kem >;
             kind           = psk;
             psk_ty         = ::hiss::psk::Psk;
@@ -217,7 +262,8 @@ macro_rules! kem_channel_psk {
     };
 }
 
-/// The shared body of [`kem_channel!`] and [`kem_channel_psk!`]: the marker
+/// The shared body of [`kem_channel!`](crate::kem_channel) and
+/// [`kem_channel_psk!`](crate::kem_channel_psk): the marker
 /// type, its [`KemChannel`] impl and the compile-time ties. Rulings 288
 /// item 7, 289 items 4 and 5.
 ///
@@ -226,6 +272,8 @@ macro_rules! kem_channel_psk {
 /// sizes disagree with the formula cannot be declared, and the assertions
 /// at the bottom check the formula against hiss for whichever machine was
 /// stamped.
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __kem_channel_impl {
     (
         $(#[$meta:meta])*
@@ -268,12 +316,12 @@ macro_rules! __kem_channel_impl {
             // ephemeral in clear, the sealed static, the sealed payload.
             // Message 2 is `ekem, skem`: two ciphertexts, the second sealed,
             // and the empty payload's tag.
-            const MSG1_LEN: usize = <Self as $crate::packet::kem_suite::KemChannel>::CIPHERTEXT_LEN
+            const MSG1_LEN: usize = <Self as $crate::packet::KemChannel>::CIPHERTEXT_LEN
                 + Self::STATIC_PUBLIC_LEN
                 + (Self::STATIC_PUBLIC_LEN + Self::AEAD_TAG_LEN)
                 + ($crate::constants::MSG1_PAYLOAD_LEN + Self::AEAD_TAG_LEN);
-            const MSG2_LEN: usize = <Self as $crate::packet::kem_suite::KemChannel>::CIPHERTEXT_LEN
-                + (<Self as $crate::packet::kem_suite::KemChannel>::CIPHERTEXT_LEN
+            const MSG2_LEN: usize = <Self as $crate::packet::KemChannel>::CIPHERTEXT_LEN
+                + (<Self as $crate::packet::KemChannel>::CIPHERTEXT_LEN
                     + Self::AEAD_TAG_LEN)
                 + Self::AEAD_TAG_LEN;
 
@@ -301,18 +349,18 @@ macro_rules! __kem_channel_impl {
             const RESP_DATAGRAM_LEN: ::core::option::Option<usize> = ::core::option::Option::None;
         }
 
-        impl $crate::packet::kem_suite::KemChannel for $name {
+        impl $crate::packet::KemChannel for $name {
             type Kem = $kem;
 
             const CIPHERTEXT_LEN: usize = <$kem as ::hiss::curve::KemCurve>::CIPHERTEXT_SIZE;
 
-            const INIT_FRAG_COUNT: usize = $crate::packet::fragment::frag_count(
+            const INIT_FRAG_COUNT: usize = $crate::packet::frag_count(
                 <Self as $crate::packet::Channel>::MSG1_LEN,
-                $crate::constants::kem::INIT_FRAG_OVERHEAD,
+                $crate::constants::INIT_FRAG_OVERHEAD,
             );
-            const RESP_FRAG_COUNT: usize = $crate::packet::fragment::frag_count(
+            const RESP_FRAG_COUNT: usize = $crate::packet::frag_count(
                 <Self as $crate::packet::Channel>::MSG2_LEN,
-                $crate::constants::kem::RESP_FRAG_OVERHEAD,
+                $crate::constants::RESP_FRAG_OVERHEAD,
             );
         }
 
@@ -339,13 +387,13 @@ macro_rules! __kem_channel_impl {
         const _: () = assert!(
             $crate::constants::AMPLIFICATION_FACTOR as usize
                 * (<$name as $crate::packet::Channel>::MSG1_LEN
-                    + <$name as $crate::packet::kem_suite::KemChannel>::INIT_FRAG_COUNT
-                        * $crate::constants::kem::INIT_FRAG_OVERHEAD
+                    + <$name as $crate::packet::KemChannel>::INIT_FRAG_COUNT
+                        * $crate::constants::INIT_FRAG_OVERHEAD
                     + $crate::constants::DATA_HEADER_LEN
                     + $crate::constants::AEAD_TAG_LEN)
                 >= <$name as $crate::packet::Channel>::MSG2_LEN
-                    + <$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT
-                        * $crate::constants::kem::RESP_FRAG_OVERHEAD
+                    + <$name as $crate::packet::KemChannel>::RESP_FRAG_COUNT
+                        * $crate::constants::RESP_FRAG_OVERHEAD
                     + $crate::constants::MAX_DATAGRAM,
             "ruling 301: the KEM arming admits the ACK and the challenge after message 2"
         );
@@ -359,36 +407,36 @@ macro_rules! __kem_channel_impl {
         // the longest under item 4's near-equal split, so it bounds them
         // all.
         const _: () = assert!(
-            $crate::packet::fragment::chunk_len(
+            $crate::packet::chunk_len(
                 <$name as $crate::packet::Channel>::MSG1_LEN,
-                <$name as $crate::packet::kem_suite::KemChannel>::INIT_FRAG_COUNT,
+                <$name as $crate::packet::KemChannel>::INIT_FRAG_COUNT,
                 0,
-            ) + $crate::constants::kem::INIT_FRAG_OVERHEAD
+            ) + $crate::constants::INIT_FRAG_OVERHEAD
                 <= $crate::constants::MAX_DATAGRAM
         );
         const _: () = assert!(
-            $crate::packet::fragment::chunk_len(
+            $crate::packet::chunk_len(
                 <$name as $crate::packet::Channel>::MSG2_LEN,
-                <$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT,
+                <$name as $crate::packet::KemChannel>::RESP_FRAG_COUNT,
                 0,
-            ) + $crate::constants::kem::RESP_FRAG_OVERHEAD
+            ) + $crate::constants::RESP_FRAG_OVERHEAD
                 <= $crate::constants::MAX_DATAGRAM
         );
 
         // A KEM message never fits one datagram — ruling 288's reason for
         // not reusing 0x01 / 0x02 for the KEM family.
         const _: () =
-            assert!(<$name as $crate::packet::kem_suite::KemChannel>::INIT_FRAG_COUNT >= 2);
+            assert!(<$name as $crate::packet::KemChannel>::INIT_FRAG_COUNT >= 2);
         const _: () =
-            assert!(<$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT >= 2);
+            assert!(<$name as $crate::packet::KemChannel>::RESP_FRAG_COUNT >= 2);
 
         // Ruling 289 item 6: frag_index is one byte.
         const _: () = assert!(
-            <$name as $crate::packet::kem_suite::KemChannel>::INIT_FRAG_COUNT
+            <$name as $crate::packet::KemChannel>::INIT_FRAG_COUNT
                 <= u8::MAX as usize + 1
         );
         const _: () = assert!(
-            <$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT
+            <$name as $crate::packet::KemChannel>::RESP_FRAG_COUNT
                 <= u8::MAX as usize + 1
         );
 
@@ -396,14 +444,14 @@ macro_rules! __kem_channel_impl {
         // `INIT_FRAG` in a `u8` bitmap: a suite with more fragments could
         // never complete a message 1 there.
         const _: () = assert!(
-            <$name as $crate::packet::kem_suite::KemChannel>::INIT_FRAG_COUNT
+            <$name as $crate::packet::KemChannel>::INIT_FRAG_COUNT
                 <= u8::BITS as usize,
             "the reassembly table's bitmap holds at most 8 INIT_FRAGs"
         );
         // The initiator's message-2 table (slice S6) keeps one bit per
         // `RESP_FRAG` in a `u8` bitmap likewise.
         const _: () = assert!(
-            <$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT
+            <$name as $crate::packet::KemChannel>::RESP_FRAG_COUNT
                 <= u8::BITS as usize,
             "the message-2 reassembly table's bitmap holds at most 8 RESP_FRAGs"
         );
@@ -424,6 +472,8 @@ macro_rules! __kem_channel_impl {
 /// The five state names are passed in because `macro_rules` cannot
 /// concatenate identifiers, the same reason `__channel_impl!` takes them;
 /// `kind` picks the PSK arm of the two helpers below.
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __kem_handshake_impl {
     (
         $name:ident < $kem:ty >;
@@ -525,9 +575,8 @@ macro_rules! __kem_handshake_impl {
                 (::std::vec::Vec<u8>, $init_sent<P>),
                 ::hiss::noise::HandshakeError,
             > {
-                let (bytes, next) = $crate::packet::kem_suite::__kem_write_msg1!(
-                    $kind, state, static_key, psk, payload
-                )?;
+                let (bytes, next) =
+                    $crate::__kem_write_msg1!($kind, state, static_key, psk, payload)?;
                 ::core::result::Result::Ok((bytes.to_vec(), next))
             }
 
@@ -590,7 +639,7 @@ macro_rules! __kem_handshake_impl {
                 ),
                 ::hiss::noise::HandshakeError,
             > {
-                $crate::packet::kem_suite::__kem_complete!($kind, mid, psk)
+                $crate::__kem_complete!($kind, mid, psk)
             }
 
             fn write_msg2(
@@ -648,6 +697,8 @@ macro_rules! __kem_handshake_impl {
 /// before the payload, pqIK's takes none. On `no_psk` the `&()` binding
 /// makes the arm compile only where `Psk = ()`, so a pqIK stamp cannot be
 /// handed a PSK it would silently ignore.
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __kem_write_msg1 {
     (no_psk, $state:expr, $key:expr, $psk:expr, $payload:expr) => {{
         let _: &() = $psk;
@@ -661,6 +712,8 @@ macro_rules! __kem_write_msg1 {
 /// `complete`'s argument list per pattern: pqIKpsk1's takes the PSK (its
 /// `psk` token follows the `s`, so hiss asks for it here), pqIK's takes
 /// none. The `&()` binding does what it does in `__kem_write_msg1!`.
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __kem_complete {
     (no_psk, $mid:expr, $psk:expr) => {{
         let _: &() = $psk;
@@ -671,7 +724,8 @@ macro_rules! __kem_complete {
     };
 }
 
-pub(crate) use {
-    __kem_channel_impl, __kem_complete, __kem_handshake_impl, __kem_write_msg1, kem_channel,
-    kem_channel_psk,
-};
+// The crate's own tests reach the stamps by the path they always used
+// (`crate::packet::kem_suite::kem_channel!`); the exported macros live at
+// the crate root. Test-only: nothing else in the library names this path.
+#[cfg(test)]
+pub(crate) use crate::{kem_channel, kem_channel_psk};

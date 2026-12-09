@@ -254,12 +254,25 @@ pub enum AuthError {
     ///
     /// The safe reading is the literal one: **this initiation cannot open a
     /// connection.** Retry, back off, ignore — do not attribute.
+    ///
+    /// **On the KEM suites** (`pqIK`, `pqIKpsk1`) this arrives from the
+    /// claim rung, [`check_claim`](crate::shell::Claimed::check_claim), and
+    /// the paragraphs above are about the classical suites: there is no `ss`
+    /// and the static is **not** proven when the guard runs. The guard reads
+    /// the **claimed** timestamp (ruling 298), so the reading is the same
+    /// and stronger still: this says nothing about the claimed peer.
     #[error("the timestamp guard rejected this initiation as a replay")]
     Replay,
     /// The handshake failed to authenticate.
     ///
     /// This is a **security signal**, and deliberately carries no detail:
     /// a caller learns that authentication failed, never why.
+    ///
+    /// **On the KEM suites** it comes from the claim rung and means hiss
+    /// could not complete message 1: a tampered tail on `pqIK`, and a
+    /// tampered tail or a wrong pre-shared key on `pqIKpsk1` (rulings 290
+    /// and 298). Provisional: §18.1's text does not yet give this signal's
+    /// KEM meaning. It is still the one signal, with no detail.
     #[error("the handshake failed to authenticate")]
     HandshakeFailed,
     /// The parked introduction is no longer queued — it outlived

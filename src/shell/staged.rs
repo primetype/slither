@@ -602,8 +602,11 @@ async fn round_trip<I: Identity, T>(
     rx.await.ok()
 }
 
-/// The KEM family's rungs after `Claimed` (slice S10, crate-private).
+/// The KEM family's rungs after `Claimed` (slice S10); the rung type is
+/// re-exported from [`shell`](super).
 mod kem;
+
+pub use self::kem::CheckedClaim;
 
 /// Ruling 293's surviving handle at the shell, on every suite: acceptance
 /// tests written apart from the code they test.

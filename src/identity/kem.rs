@@ -1,5 +1,6 @@
-//! The KEM family's software identity (crate-private; rulings 291, 296,
-//! 298 and 303).
+//! The KEM family's software identity (rulings 291, 296, 298 and 303),
+//! re-exported from [`identity`](super) as [`SoftwareKemIdentity`],
+//! [`SoftwareKem`] and [`SoftwareKemProvider`] (working names).
 //!
 //! There is **one** identity trait,
 //! [`Identity`](super::Identity), for both families. A KEM identity
@@ -27,10 +28,6 @@
 //! [`SoftwareProvider`]'s one construction point,
 //! so this module builds no generator of its own.
 
-// Ruling 222's form: the KEM identity's only callers are tests until an
-// endpoint runs on a KEM suite, so the lint stays live in the test build.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::fmt;
@@ -44,56 +41,64 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::{CryptoRng, Rng};
 
 use super::{Identity, PrivateKeyOf, PublicKeyOf, SoftwareProvider};
+use crate::packet::Channel;
 use crate::packet::HandshakeSteps;
-use crate::packet::kem_suite::KemChannel;
 
 /// The private-key handle a KEM identity's provider mints: what
 /// [`Identity::open`] hands one handshake. It is now the same
 /// projection as [`PrivateKeyOf`], kept as an alias for slice 2's tests.
+#[cfg(test)]
 pub(crate) type KemPrivateKeyOf<I> = PrivateKeyOf<I>;
 
 mod sealed {
     /// Closes [`SoftwareKem`](super::SoftwareKem) to hiss's two ML-KEM
     /// parameter sets.
-    pub(crate) trait Sealed {}
+    pub trait Sealed {}
     impl Sealed for hiss::noise::MlKem768 {}
     impl Sealed for hiss::noise::MlKem1024 {}
 }
 
 /// A parameter set a [`SoftwareKemIdentity`] can hold a static on:
-/// ML-KEM-768 or ML-KEM-1024. Sealed and crate-private; the KEM counterpart
-/// of [`SoftwareCurve`](super::SoftwareCurve).
+/// ML-KEM-768 or ML-KEM-1024. Sealed; the KEM counterpart of
+/// [`SoftwareCurve`](super::SoftwareCurve). Its items are plumbing between
+/// [`SoftwareKemProvider`] and hiss, hidden from the rendered docs.
 ///
 /// It exists because hiss implements its software provider's KEM traits
 /// once per parameter set, not generically over `KemCurve`, so the generic
 /// [`SoftwareKemProvider`] impls below need a per-set item to route each
 /// operation to the right one.
-pub(crate) trait SoftwareKem: KemCurve + sealed::Sealed {
+pub trait SoftwareKem: KemCurve + sealed::Sealed {
     /// hiss's software private key for this parameter set. `Sync` because
     /// hiss's `SharedKem` requires it of the key it shares; `Send` because
     /// hiss requires it of every private key.
+    #[doc(hidden)]
     type Key: Send + Sync;
 
     /// `CryptoKeyProvider::public_key` through `SharedKem`.
+    #[doc(hidden)]
     fn public(
         p: &SoftwareKemProvider,
         key: &SharedKemKey<Self::Key>,
     ) -> Result<Self::PublicKey, MlKemError>;
     /// `CryptoKeyProvider::generate_static_key` through `SharedKem`: the
     /// new key lands in a shared allocation of its own.
+    #[doc(hidden)]
     fn generate_static(p: &mut SoftwareKemProvider) -> Result<SharedKemKey<Self::Key>, MlKemError>;
     /// `CryptoKeyProvider::generate_ephemeral_key` through `SharedKem`: an
     /// owned, single-use key.
+    #[doc(hidden)]
     fn generate_ephemeral(
         p: &mut SoftwareKemProvider,
     ) -> Result<SharedKemKey<Self::Key>, MlKemError>;
     /// `KemProvider::encapsulate` through `SharedKem`.
+    #[doc(hidden)]
     fn encapsulate(
         p: &mut SoftwareKemProvider,
         peer: &Self::PublicKey,
     ) -> Result<(Self::Ciphertext, Self::SharedSecret), MlKemError>;
     /// `KemProvider::decapsulate` through `SharedKem`, with the key behind
     /// the handle.
+    #[doc(hidden)]
     fn decapsulate(
         p: &SoftwareKemProvider,
         key: &SharedKemKey<Self::Key>,
@@ -156,7 +161,7 @@ software_kem!(
 /// handshake from a fresh sub-seed, and `generate` one to make the static.
 /// **Not `Clone`**: two copies of one provider would draw the same coins,
 /// ephemerals and encapsulations alike.
-pub(crate) struct SoftwareKemProvider {
+pub struct SoftwareKemProvider {
     inner: SharedKem<EphemeralOnly<ChaCha20Rng>>,
 }
 
@@ -213,7 +218,8 @@ impl<C: SoftwareKem> KemProvider<C> for SoftwareKemProvider {
     }
 }
 
-/// An in-memory ML-KEM static identity for KEM suite `S`. Crate-private.
+/// An in-memory ML-KEM static identity for KEM suite `S` (working name),
+/// the KEM counterpart of [`SoftwareIdentity`](super::SoftwareIdentity).
 ///
 /// The static is held once and every handshake gets a handle to it, never
 /// a copy (ruling 296). A static is wiped once, when the identity and every
@@ -254,16 +260,16 @@ impl<C: SoftwareKem> KemProvider<C> for SoftwareKemProvider {
 /// repeats them the same way, and slither cannot detect that it happened.
 /// The `R: CryptoRng` bound describes the algorithm, not where its seed
 /// came from. A seeded `R` belongs in tests.
-pub(crate) struct SoftwareKemIdentity<S: KemChannel<Kem: SoftwareKem>, R = ChaCha20Rng> {
+pub struct SoftwareKemIdentity<S: Channel<Curve: SoftwareKem>, R = ChaCha20Rng> {
     /// The static key, held once (ruling 296): `open()` hands out
     /// `handle()`s, never a copy.
-    key: SharedKemStatic<<S::Kem as SoftwareKem>::Key>,
-    public: <S::Kem as Curve>::PublicKey,
+    key: SharedKemStatic<<S::Curve as SoftwareKem>::Key>,
+    public: <S::Curve as Curve>::PublicKey,
     rng: RefCell<R>,
     suite: ::core::marker::PhantomData<fn() -> S>,
 }
 
-impl<S: KemChannel<Kem: SoftwareKem>, R> fmt::Debug for SoftwareKemIdentity<S, R> {
+impl<S: Channel<Curve: SoftwareKem>, R> fmt::Debug for SoftwareKemIdentity<S, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The key is never printed.
         f.debug_struct("SoftwareKemIdentity")
@@ -273,7 +279,7 @@ impl<S: KemChannel<Kem: SoftwareKem>, R> fmt::Debug for SoftwareKemIdentity<S, R
 
 impl<S, R> SoftwareKemIdentity<S, R>
 where
-    S: KemChannel<Kem: SoftwareKem>,
+    S: Channel<Curve: SoftwareKem>,
     R: CryptoRng,
 {
     /// Generate a fresh static key and keep `rng` as the sub-seed source
@@ -290,12 +296,12 @@ where
     ///
     /// **`rng` must be seeded from the operating system**: see the type's
     /// documentation.
-    pub(crate) fn generate(mut rng: R) -> Result<Self, MlKemError> {
+    pub fn generate(mut rng: R) -> Result<Self, MlKemError> {
         let mut seed = [0u8; 32];
         rng.fill_bytes(&mut seed);
         let mut provider = SoftwareKemProvider::from_sub_seed(&mut seed);
-        let handle = CryptoKeyProvider::<S::Kem>::generate_static_key(&mut provider)?;
-        let public = CryptoKeyProvider::<S::Kem>::public_key(&provider, &handle)?;
+        let handle = CryptoKeyProvider::<S::Curve>::generate_static_key(&mut provider)?;
+        let public = CryptoKeyProvider::<S::Curve>::public_key(&provider, &handle)?;
         Ok(Self {
             key: handle.into_shared(),
             public,
@@ -307,7 +313,7 @@ where
 
 impl<S, R> Identity for SoftwareKemIdentity<S, R>
 where
-    S: KemChannel<Kem: SoftwareKem> + HandshakeSteps<SoftwareKemProvider>,
+    S: Channel<Curve: SoftwareKem> + HandshakeSteps<SoftwareKemProvider>,
     R: CryptoRng,
 {
     type Suite = S;
@@ -322,7 +328,7 @@ where
     /// `SoftwareIdentity::open` does, seed this handshake's provider with
     /// it, and hand over a new handle to the one static: no allocation and
     /// no copy of the key, and no provider call.
-    fn open(&self) -> Result<(SoftwareKemProvider, KemPrivateKeyOf<Self>), Infallible> {
+    fn open(&self) -> Result<(SoftwareKemProvider, PrivateKeyOf<Self>), Infallible> {
         let mut seed = [0u8; 32];
         self.rng.borrow_mut().fill_bytes(&mut seed);
         Ok((

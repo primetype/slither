@@ -112,6 +112,20 @@ impl<I: Identity> Endpoint<I> {
     /// and the live connection is untouched. Documentation obligation #6 in
     /// the [crate docs](crate) states both halves.
     ///
+    /// # On the KEM suites
+    ///
+    /// The ladder ends at an accept handle,
+    /// [`Answering`](super::Answering), not at a `Connection`: no connection
+    /// exists until the initiator confirms the session (ruling 292). **Spawn
+    /// each handle (`tokio::task::spawn_local`) and keep calling
+    /// `accept()`**; awaited inline, one forged or lost initiation stalls
+    /// this loop for up to the unconfirmed lifetime (4 s, provisional). The
+    /// lost-msg2 case above takes another shape: no never-confirmed
+    /// connection is left behind, and the handle resolves to
+    /// [`UnconfirmedError::NeverConfirmed`](super::UnconfirmedError::NeverConfirmed),
+    /// or, when the initiator's retried message 1 is answered in its place,
+    /// that retry's handle resolves to the `Connection`.
+    ///
     /// # Cancel-safety
     ///
     /// Dropping the future before it resolves takes nothing: the
@@ -333,6 +347,25 @@ impl<I: Identity> Endpoint<I> {
     /// the dial ends at [`ConnectError::TimedOut`] like any unanswered
     /// handshake. There is no "wrong PSK" error, deliberately — §18.1 gives
     /// an unauthenticated peer no oracle.
+    ///
+    /// # On the KEM suites
+    ///
+    /// On a [`kem_channel!`](crate::kem_channel) or
+    /// [`kem_channel_psk!`](crate::kem_channel_psk) suite the same two verbs
+    /// dial, and the `Connecting` resolves **one round trip later** than on
+    /// a classical suite: after message 2 the connection sends one PING that
+    /// confirms the session to the responder, and the dial resolves when a
+    /// record from the responder opens under the new keys (ruling 297). The
+    /// retransmit schedule is the KEM one (seven whole-message attempts).
+    ///
+    /// **Known gap (ruling 294 open point 2, undecided).** When this dial
+    /// and the peer's own initiation cross, the session kept may be the
+    /// peer's. If it confirms when no dial of ours is waiting for it, no
+    /// public verb delivers it yet: a `Connection` this dial already
+    /// returned can close as [`ConnectionLost::Replaced`](crate::error::ConnectionLost::Replaced),
+    /// and `connect()` to that peer answers
+    /// [`ConnectError::AlreadyConnected`] for as long as the peer keeps the
+    /// undelivered session alive.
     pub fn connect_with(
         &self,
         remote: SocketAddr,

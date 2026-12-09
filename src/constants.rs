@@ -89,6 +89,17 @@ pub const RESP_HEADER_LEN: usize = 10;
 /// Bytes in the data-packet header, before the sealed ciphertext. §3.4.
 pub const DATA_HEADER_LEN: usize = 14;
 
+// The KEM family's packet type codes (0x06, 0x07) and fragment header
+// lengths (7, 11), public beside the DH ones above (ruling 288: "A new
+// constants block for the KEM packet types and fragment header lengths goes
+// beside `src/constants.rs:61-90`"). They are declared, with their
+// derivations, in the crate-private `kem` block at the end of this file.
+pub use self::kem::{INIT_FRAG_HEADER_LEN, PKT_INIT_FRAG, PKT_RESP_FRAG, RESP_FRAG_HEADER_LEN};
+// Macro plumbing: the exported KEM stamps name these two (ruling 307 item
+// 4). Not public API.
+#[doc(hidden)]
+pub use self::kem::{INIT_FRAG_OVERHEAD, RESP_FRAG_OVERHEAD};
+
 // ═══════════════════════════════════════════════════════════════════════
 // mac1, the day-one DoS gate (§4.1)
 // ═══════════════════════════════════════════════════════════════════════
@@ -757,9 +768,13 @@ const _: () = assert!(ACK_ELICITING_PER_ACK <= ACK_COALESCE_MAX);
 // The KEM packet family (rulings 288, 289)
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The KEM family's wire constants (rulings 288, 289). Crate-private for
-/// now: a `pub` item in this public module would be public API at once,
-/// and the KEM family is not yet reachable from the public API.
+/// The KEM family's wire constants (rulings 288, 289). The module stays
+/// crate-private: its four wire constants are re-exported flat beside the
+/// DH packet types ([`PKT_INIT_FRAG`], [`PKT_RESP_FRAG`],
+/// [`INIT_FRAG_HEADER_LEN`], [`RESP_FRAG_HEADER_LEN`]; ruling 288's
+/// code-doc list), the two fragment overheads `#[doc(hidden)]` because the
+/// exported KEM stamps name them (ruling 307 item 4), and the timers and
+/// caps, several of them provisional, are not public.
 ///
 /// The post-quantum suites (`pqIK` and `pqIKpsk1` over ML-KEM-768 or
 /// ML-KEM-1024) join wire version 1 as a second packet family, told apart
@@ -782,27 +797,27 @@ pub(crate) mod kem {
     ///
     /// `0x05` was not taken for it: that byte keeps its §3.1 and §19
     /// reservation for a future cookie round.
-    pub(crate) const PKT_INIT_FRAG: u8 = 0x06;
+    pub const PKT_INIT_FRAG: u8 = 0x06;
 
     /// Packet type byte of a message-2 fragment. Ruling 288 item 2.
-    pub(crate) const PKT_RESP_FRAG: u8 = 0x07;
+    pub const PKT_RESP_FRAG: u8 = 0x07;
 
     /// Bytes of an `INIT_FRAG` header: `type(1) ‖ version(1) ‖
     /// sender_index(4) ‖ frag_index(1)`. Ruling 289's grammar.
-    pub(crate) const INIT_FRAG_HEADER_LEN: usize = 7;
+    pub const INIT_FRAG_HEADER_LEN: usize = 7;
 
     /// Bytes of a `RESP_FRAG` header: `type(1) ‖ version(1) ‖
     /// sender_index(4) ‖ receiver_index(4) ‖ frag_index(1)`. Ruling 289's
     /// grammar.
-    pub(crate) const RESP_FRAG_HEADER_LEN: usize = 11;
+    pub const RESP_FRAG_HEADER_LEN: usize = 11;
 
     /// Bytes an `INIT_FRAG` adds around its chunk: header and mac1, 23.
     /// Ruling 289 item 5. No mac2 field and no reserved bytes (item 7).
-    pub(crate) const INIT_FRAG_OVERHEAD: usize = INIT_FRAG_HEADER_LEN + MAC1_LEN;
+    pub const INIT_FRAG_OVERHEAD: usize = INIT_FRAG_HEADER_LEN + MAC1_LEN;
 
     /// Bytes a `RESP_FRAG` adds around its chunk: header and mac1, 27.
     /// Ruling 289 item 5.
-    pub(crate) const RESP_FRAG_OVERHEAD: usize = RESP_FRAG_HEADER_LEN + MAC1_LEN;
+    pub const RESP_FRAG_OVERHEAD: usize = RESP_FRAG_HEADER_LEN + MAC1_LEN;
 
     /// `INIT_FRAG`s per message 1 on ML-KEM-1024. Ruling 289, decided
     /// 2026-12-05.

@@ -47,10 +47,12 @@ pub(crate) mod mac;
 pub(crate) mod payload;
 
 // The KEM packet family (rulings 288, 289) and its handshake seam (ruling
-// 291): crate-private, and not called from the DH path. A
-// KEM suite now implements the same public traits a DH suite does
+// 291): the modules stay crate-private and are not called from the DH path.
+// A KEM suite implements the same public traits a DH suite does
 // (`Channel`, `SessionKeys`, `Handshake`, `HandshakeSteps<P>`);
-// `kem_handshake` keeps only type aliases and a test-only alias trait.
+// `kem_handshake` keeps only type aliases and a test-only alias trait. The
+// three items the exported KEM stamps name in the caller's crate are
+// re-exported below, `#[doc(hidden)]` (ruling 307 item 4).
 pub(crate) mod fragment;
 pub(crate) mod kem_gate;
 pub(crate) mod kem_handshake;
@@ -88,6 +90,12 @@ pub use self::suite::FamilyKind;
 #[doc(hidden)]
 pub use self::suite::KemOnlyOf;
 pub use self::suite::{Channel, ReferenceSuite};
+// Macro plumbing for `kem_channel!` / `kem_channel_psk!`: their expansion
+// names these in the caller's crate (ruling 307 item 4). Not public API.
+#[doc(hidden)]
+pub use self::fragment::{chunk_len, frag_count};
+#[doc(hidden)]
+pub use self::kem_suite::KemChannel;
 
 /// A datagram that survived §3.1's gate.
 ///

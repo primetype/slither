@@ -111,7 +111,8 @@ const _: () = assert!(<RespFragHeader as Packed>::SIZE == kem::RESP_FRAG_HEADER_
 /// Returns 0 when `overhead` leaves no room for a chunk at all, rather
 /// than dividing by zero: a suite whose count is 0 then fails its
 /// stamp's `>= 2` assertion at build time.
-pub(crate) const fn frag_count(msg_len: usize, overhead: usize) -> usize {
+#[doc(hidden)]
+pub const fn frag_count(msg_len: usize, overhead: usize) -> usize {
     match MAX_DATAGRAM.checked_sub(overhead) {
         Some(room) if room > 0 => msg_len.div_ceil(room),
         _ => 0,
@@ -127,7 +128,8 @@ pub(crate) const fn frag_count(msg_len: usize, overhead: usize) -> usize {
 /// the gate is [`init_frag_len`](crate::packet::kem_suite::init_frag_len)
 /// and [`resp_frag_len`](crate::packet::kem_suite::resp_frag_len)
 /// returning `None`.
-pub(crate) const fn chunk_len(msg_len: usize, count: usize, index: usize) -> usize {
+#[doc(hidden)]
+pub const fn chunk_len(msg_len: usize, count: usize, index: usize) -> usize {
     if index >= count {
         return 0;
     }

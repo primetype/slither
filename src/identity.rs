@@ -84,6 +84,11 @@ use rand_core::{CryptoRng, Rng, SeedableRng};
 use crate::packet::{Channel, Handshake, HandshakeSteps};
 pub(crate) mod kem;
 
+// The KEM family's software identity (rulings 291, 296, 298, 303). The
+// module stays crate-private; its three public items are re-exported here,
+// beside their DH counterparts. Working names.
+pub use self::kem::{SoftwareKem, SoftwareKemIdentity, SoftwareKemProvider};
+
 /// The curve an identity's suite uses: its DH curve, or its ML-KEM
 /// parameter set, as [`Channel::Curve`] says.
 pub type CurveOf<I> = <<I as Identity>::Suite as Channel>::Curve;
@@ -112,7 +117,7 @@ pub trait Identity {
     /// rather than [`Channel`] so the core needs no second `where`
     /// clause: `HandshakeSteps` extends [`Handshake`], which extends [`Channel`]
     /// and `SessionKeys`, and `slither::channel!` stamps all four (as
-    /// does the crate-private KEM stamp).
+    /// does `slither::kem_channel!`).
     type Suite: HandshakeSteps<Self::Provider>;
 
     /// The provider one handshake runs on. Bounded only on

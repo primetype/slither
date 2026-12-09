@@ -1,9 +1,8 @@
 //! The KEM family's staged rungs after `Claimed` (slice S10; rulings 290,
-//! 292, 298). **Crate-private, every name a working name** (ruling 292
-//! open point 1: the names are settled at the API review, under decided
-//! item 3's honesty rule: no name reached before confirmation may assert
-//! that the initiator is proven, and what can be read is labelled a
-//! claim).
+//! 292, 298). **Every name a working name** (ruling 292 open point 1: the
+//! names are settled at the API review, under decided item 3's honesty
+//! rule: no name reached before confirmation may assert that the initiator
+//! is proven, and what can be read is labelled a claim).
 //!
 //! The ladder on these suites (provisional: open point 2 recommends, and
 //! has not decided, that pqIK gets the same rungs as pqIKpsk1; the
@@ -27,10 +26,10 @@
 //!
 //! # The accept loop on these suites
 //!
-//! A `text` block, not a doctest: these names are crate-private. Spawn
-//! each handle: awaiting it inline stalls the accept loop for up to the
-//! unconfirmed lifetime per forged or lost initiation (ruling 292 open
-//! point 8: the stall bound is that lifetime, 4 s provisional).
+//! Compiled as a doctest on [`Answering`] (which renders; this module does
+//! not). Spawn each handle: awaiting it inline stalls the accept loop for up
+//! to the unconfirmed lifetime per forged or lost initiation (ruling 292
+//! open point 8: the stall bound is that lifetime, 4 s provisional).
 //!
 //! ```text
 //! while let Some(intro) = endpoint.accept().await {
@@ -47,10 +46,6 @@
 //! }
 //! ```
 
-// INTEGRATION (S10): reached only by crate-internal KEM suites and by
-// this slice's tests until the publication slice.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::core::{IntroId, Timestamp};
 use crate::error::{AcceptError, AuthError};
 use crate::identity::{CurveOf, Identity, PskOf, PublicKeyOf};
@@ -63,8 +58,11 @@ impl<I: Identity> Claimed<I>
 where
     CurveOf<I>: hiss::curve::KemCurve,
 {
-    /// The KEM check rung on a suite with no pre-shared key (working name).
-    pub(crate) async fn check_claim(self) -> Result<CheckedClaim<I>, AuthError>
+    /// The KEM check rung on a suite with no pre-shared key (working name):
+    /// [`check_claim_with`](Self::check_claim_with) with `()`.
+    ///
+    /// Answers a claim, not a proof: nothing here proves the initiator.
+    pub async fn check_claim(self) -> Result<CheckedClaim<I>, AuthError>
     where
         I::Suite: crate::packet::Handshake<Psk = ()>,
     {
@@ -80,10 +78,7 @@ where
     /// and no handle comes back.
     ///
     /// Answers a claim, not a proof: nothing here proves the initiator.
-    pub(crate) async fn check_claim_with(
-        mut self,
-        psk: PskOf<I>,
-    ) -> Result<CheckedClaim<I>, AuthError> {
+    pub async fn check_claim_with(mut self, psk: PskOf<I>) -> Result<CheckedClaim<I>, AuthError> {
         let shell = self.shell.clone();
         let id = self.id;
         // The driver arm is the classical one: the core's `authenticate`
@@ -109,9 +104,16 @@ where
 
 /// A KEM chain whose claim was checked (working name). Still a claim:
 /// nothing is proven until confirmation. Drop is a silent reject.
+///
+/// The KEM suites' rung in the place `Proven` holds on the classical ones
+/// (ruling 292 item 3: no rung before confirmation is named as proven).
+/// Before confirmation the application may only refuse, and only on the
+/// claimed key (ruling 292 item 4): read
+/// [`claimed_static`](Self::claimed_static), then drop this to refuse or
+/// call [`answer`](Self::answer).
 #[must_use = "dropping a staged accept object silently rejects the inbound \
               connection; call answer(), or drop it deliberately"]
-pub(crate) struct CheckedClaim<I: Identity> {
+pub struct CheckedClaim<I: Identity> {
     shell: Shell<I>,
     id: IntroId,
     claimed_static: PublicKeyOf<I>,
@@ -121,24 +123,23 @@ pub(crate) struct CheckedClaim<I: Identity> {
 
 impl<I: Identity> CheckedClaim<I> {
     /// The static the initiator **claims**. Not proven.
-    // INTEGRATION (S10): no test reads this; its caller is the application's
-    // accept ladder on a KEM suite, which no code in the crate is yet.
-    #[allow(dead_code)]
-    pub(crate) fn claimed_static(&self) -> &PublicKeyOf<I> {
+    pub fn claimed_static(&self) -> &PublicKeyOf<I> {
         &self.claimed_static
     }
 
     /// The timestamp the initiator **claims**. Not proven.
-    // INTEGRATION (S10): no test reads this; its caller is the application's
-    // accept ladder on a KEM suite, which no code in the crate is yet.
-    #[allow(dead_code)]
-    pub(crate) fn claimed_timestamp(&self) -> Timestamp {
+    pub fn claimed_timestamp(&self) -> Timestamp {
         self.claimed_timestamp
     }
 
     /// The KEM final verb (working name): message 2, once, as `RESP_FRAG`s
     /// to message 1's source, and the accept handle back at once. No
     /// `Connection` exists yet (ruling 292 item 2).
+    ///
+    /// **Spawn the handle** (`tokio::task::spawn_local`) and go back to
+    /// [`Endpoint::accept`](crate::shell::Endpoint::accept): awaited inline,
+    /// a forged or lost initiation stalls the accept loop for up to the
+    /// unconfirmed lifetime (4 s, provisional; ruling 292).
     ///
     /// `AcceptError::Stale` is the core's answer unchanged (provisional:
     /// ruling 292 open point 3 leaves the meaning of `Stale` on this verb
@@ -170,7 +171,7 @@ impl<I: Identity> CheckedClaim<I> {
     /// Dropped after the driver ran it, the future drops the handle it was
     /// about to return, with the effect of dropping that handle (see
     /// `Answering`); message 2 is already out by then.
-    pub(crate) async fn answer(mut self) -> Result<Answering<I>, AcceptError> {
+    pub async fn answer(mut self) -> Result<Answering<I>, AcceptError> {
         let shell = self.shell.clone();
         let id = self.id;
         let result = round_trip(&shell, move |reply| {

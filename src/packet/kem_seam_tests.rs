@@ -1119,7 +1119,7 @@ fn not_send_provider_drives_a_handshake() {
 /// "a responder whose coins can be predicted can be made to accept an
 /// impersonated initiator".
 ///
-/// The doc block directly above `pub(crate) struct SoftwareKemIdentity`
+/// The doc block directly above `pub struct SoftwareKemIdentity`
 /// carries the eight phrases; the classical sentence appears nowhere in
 /// the file.
 #[test]
@@ -1127,11 +1127,8 @@ fn kem_identity_docs_state_auth_cost_and_os_seeding() {
     let lines: Vec<&str> = IDENTITY_KEM_SRC.lines().collect();
     let at = lines
         .iter()
-        .position(|l| {
-            l.trim_start()
-                .starts_with("pub(crate) struct SoftwareKemIdentity")
-        })
-        .expect("src/identity/kem.rs declares `pub(crate) struct SoftwareKemIdentity`");
+        .position(|l| l.trim_start().starts_with("pub struct SoftwareKemIdentity"))
+        .expect("src/identity/kem.rs declares `pub struct SoftwareKemIdentity`");
     let mut block: Vec<&str> = Vec::new();
     for line in lines[..at].iter().rev() {
         let t = line.trim_start();
