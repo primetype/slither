@@ -142,9 +142,12 @@ impl<I: Identity> Intro<I> {
     ///   re-arrival does not reset the count); otherwise it is the attempt
     ///   past the bound.
     /// * **Every other error** — the chain is discarded and no handle comes
-    ///   back. This includes a `Local` whose entry is gone: where the
-    ///   suite bounds its retries, the attempt past the bound discards the
-    ///   entry and reports `Local` (ruling 293).
+    ///   back. This includes a `Local` whose entry is gone by the time the
+    ///   reply is read: where the suite bounds its retries, the attempt
+    ///   past the bound discards the entry and reports `Local` (ruling
+    ///   293); and on every suite, a read made at the very instant the
+    ///   entry expires is answered before the entry expires in the same
+    ///   turn, so it can report `Local` with the entry already gone.
     ///
     /// Leaving a chain parked **without** handing it back would be worse
     /// than discarding it: §6.3's dedup replaces a same-source entry
@@ -228,9 +231,11 @@ impl<I: Identity> Intro<I> {
                 })
             }
             // Every other outcome: the core has already removed the entry
-            // (Expired, Evicted, Internal, Malformed, a `Local` past the
-            // bound), so this `Reject` is a no-op kept as the backstop it
-            // always was.
+            // (Expired, Evicted, Internal, Malformed, and a `Local` whose
+            // entry is gone by the time the reply is read: the attempt past
+            // the KEM bound, or, on every suite, an entry the driver expired
+            // in the same turn as the read), so this `Reject` is a no-op
+            // kept as the backstop it always was.
             Some(Err(error)) => {
                 shell.send(Command::Reject(id));
                 Err(ReadIdentityError { error, retry: None })
