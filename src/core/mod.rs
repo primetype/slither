@@ -103,16 +103,10 @@ mod kem_tiebreak_tests;
 #[cfg(test)]
 mod kem_rehome_tests;
 
-// ── INTEGRATION ─────────────────────────────────────────────────────────
-// The responder's PSK-mismatch log line: acceptance tests written apart
-// from the code they test, in a file this change does not create. The
-// declaration below stays commented out until that file arrives; the
-// integrator uncomments it (a `mod` naming a missing file does not build).
-//
-// /// The responder's PSK-mismatch log line: acceptance tests written apart
-// /// from the code they test.
-// #[cfg(test)]
-// mod psklog_tests;
+/// The responder's PSK-mismatch log line: acceptance tests written apart
+/// from the code they test.
+#[cfg(test)]
+mod psklog_tests;
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
