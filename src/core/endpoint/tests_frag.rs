@@ -1205,3 +1205,118 @@ fn dh_and_kem_endpoints_keep_the_other_familys_type_byte_as_today() {
         assert_eq!(ep.frag_partials_len(), 0);
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Beyond T1-T22
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Added after T1-T22 and written against the built code: each test turns
+// red a broken build that T1-T22 let through, and names it.
+
+macro_rules! frag_extra_tests {
+    ($set:ident, $suite:ty, msg1_len = $msg1_len:literal $(,)?) => {
+        mod $set {
+            use super::*;
+
+            type S = $suite;
+            type Ep = Endpoint<SoftwareKemIdentity<S>>;
+
+            /// MSG1_LEN, a literal (4748 on ML-KEM-1024, 3500 on ML-KEM-768).
+            const MSG1_LEN: usize = $msg1_len;
+
+            /// A fresh responder at `t0` and the mac1 key on its static.
+            fn responder(t0: Instant) -> (Ep, Mac1Key) {
+                let id = SoftwareKemIdentity::<S>::generate(ChaCha20Rng::from_seed([60; 32]))
+                    .expect("generate");
+                let key = Mac1Key::derive(id.public_static().as_ref());
+                let mut ep = Endpoint::new(t0, Config::default(), id, [61; 32]);
+                assert!(drain(&mut ep).is_empty(), "construction emits nothing");
+                (ep, key)
+            }
+
+            /// Fragment 0 of a message from `sender_index`, mac1 under `key`.
+            fn first(sender_index: u32, salt: u8, key: &Mac1Key) -> Vec<u8> {
+                frame_init_frags::<S>(sender_index, &pattern(MSG1_LEN, salt), key).expect("frame")
+                    [0]
+                .clone()
+            }
+
+            /// Fragment 0 with one bit of its mac1 flipped.
+            fn forged_first(sender_index: u32, salt: u8, key: &Mac1Key) -> Vec<u8> {
+                let mut d = first(sender_index, salt, key);
+                let last = d.len() - 1;
+                d[last] ^= 1;
+                d
+            }
+
+            /// Broken: a new key makes room in the table (evicting a
+            /// genuine partial) before mac1 is checked. The source already
+            /// holds its two partials, so the forged fragment's new key
+            /// would replace one of them.
+            #[test]
+            fn a_forged_fragment_evicts_nothing_at_the_source_bound() {
+                let t0 = Instant::now();
+                let (mut ep, key) = responder(t0);
+                let s = v4(10, 60, 0, 1, 4000);
+                let _ = ep.handle_datagram(t0, s, &first(1, 1, &key));
+                let _ = ep.handle_datagram(t0, s, &first(2, 2, &key));
+                assert_eq!(ep.frag_partials_len(), 2);
+
+                let _ = ep.handle_datagram(t0 + ms(1), s, &forged_first(3, 3, &key));
+                assert_eq!(ep.kem_mac1_checks(), 3, "the forged fragment reached mac1");
+                assert_eq!(
+                    ep.frag_partial_held(s, 1),
+                    Some(1),
+                    "genuine partial 1 stays"
+                );
+                assert_eq!(
+                    ep.frag_partial_held(s, 2),
+                    Some(1),
+                    "genuine partial 2 stays"
+                );
+                assert_eq!(
+                    ep.frag_partial_held(s, 3),
+                    None,
+                    "nothing opened for the forgery"
+                );
+                assert_eq!(ep.frag_partials_len(), 2);
+                assert!(drain(&mut ep).is_empty());
+            }
+
+            /// Broken: as above, on the table's own bound: the table holds
+            /// 256 partials from 256 sources, and a forged fragment from a
+            /// 257th source would evict one of them.
+            #[test]
+            fn a_forged_fragment_evicts_nothing_from_a_full_table() {
+                let t0 = Instant::now();
+                let (mut ep, key) = responder(t0);
+                let d = first(5, 5, &key);
+                for i in 0..256u16 {
+                    let _ = ep.handle_datagram(t0, v4(10, 61, 0, 1, 10000 + i), &d);
+                }
+                assert_eq!(ep.frag_partials_len(), 256);
+
+                let s = v4(10, 62, 0, 1, 4000);
+                let _ = ep.handle_datagram(t0 + ms(1), s, &forged_first(6, 6, &key));
+                assert_eq!(
+                    ep.kem_mac1_checks(),
+                    257,
+                    "the forged fragment reached mac1"
+                );
+                assert_eq!(ep.frag_partials_len(), 256, "nothing evicted by a forgery");
+                assert_eq!(ep.frag_partial_held(s, 6), None);
+                for i in 0..256u16 {
+                    assert_eq!(
+                        ep.frag_partial_held(v4(10, 61, 0, 1, 10000 + i), 5),
+                        Some(1),
+                        "genuine partial {i} stays"
+                    );
+                }
+                assert!(drain(&mut ep).is_empty());
+            }
+        }
+    };
+}
+
+frag_extra_tests!(extra_on_mlkem1024, k1024::Suite, msg1_len = 4748);
+frag_extra_tests!(extra_on_mlkem768, k768::Suite, msg1_len = 3500);
