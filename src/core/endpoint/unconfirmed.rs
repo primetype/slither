@@ -134,6 +134,12 @@ pub(crate) struct UnconfirmedSession<C: SessionKeys, K> {
 
 /// What [`UnconfirmedSet::release`] hands back: the session's parts, its
 /// claims now released as the peer's.
+///
+/// Its fields are readable crate-wide, but it has one private field, so
+/// only this module can build one, and this module builds it only in
+/// [`UnconfirmedSet::release`], which consumes a [`Confirmation`]. A
+/// transition that takes a `Confirmed` therefore cannot run without the
+/// confirmation value having been spent on the same session.
 pub(crate) struct Confirmed<C: SessionKeys, K> {
     /// The connection id reserved at message 2.
     pub(crate) conn: ConnectionId,
@@ -152,6 +158,8 @@ pub(crate) struct Confirmed<C: SessionKeys, K> {
     pub(crate) msg1_credit: u64,
     /// Message 2's wire bytes, sent once to message 1's source.
     pub(crate) msg2_sent: u64,
+    /// Private: keeps every construction of a `Confirmed` in this module.
+    _released: (),
 }
 
 impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
@@ -352,6 +360,7 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
             timestamp,
             msg1_credit: session.msg1_credit,
             msg2_sent: session.msg2_sent,
+            _released: (),
         })
     }
 
