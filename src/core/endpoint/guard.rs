@@ -5,7 +5,15 @@
 //! than the entry passes; anything else is a replay. Where we have recorded
 //! nothing the check passes vacuously.
 //!
-//! # Every write site is post-`ss`
+//! # Every write site is post-`ss`, or a KEM confirmation
+//!
+//! On the KEM suites (pqIK, pqIKpsk1) there is no `ss`, and the one write
+//! site is the responder's **confirmation**: the first record from the
+//! initiator that opens under the session's receive half and is
+//! window-fresh (rulings 290, 298; `kem_responder.rs`, slice S5). Nothing
+//! is recorded at `complete()` or at message 2, and the write records and
+//! commits in one step, so the next section's provisional record does not
+//! arise there. The rest of this section is the classical suites'.
 //!
 //! §17.1 has four write sites and all four sit **after** the proving `ss`,
 //! so **only a key-holder can write a guard entry**, and all four are now
