@@ -1123,3 +1123,31 @@ async fn endpoint_dropped<S: Set>() {
         "endpoint dropped: B transmits nothing"
     );
 }
+
+/// A read that §6.5 intercepts (B is dialling the claimed static itself)
+/// answers `Internal` with no handle, and the entry is gone.
+///
+/// Broken: a handle handed back on `Internal`.
+#[tokio::test(start_paused = true)]
+async fn an_intercepted_read_returns_no_handle() {
+    local(async {
+        let (rig, intro) = classic_rig().await;
+        let (shell, id) = (intro.shell.clone(), intro.id);
+        let b_dial = rig.b.connect(addr(1), rig.a_static).expect("B dials A");
+        let e = failed(
+            intro.read_identity_with_handle().await,
+            "intercepted: the read",
+        );
+        assert_eq!(e.error(), &IntroError::Internal, "intercepted: the error");
+        assert!(!e.can_retry(), "intercepted: no handle on Internal");
+        assert!(
+            e.into_retry().is_none(),
+            "intercepted: into_retry() on Internal"
+        );
+        settle().await;
+        assert!(!present(&shell, id), "intercepted: the entry is gone");
+        drop(b_dial);
+        drop(rig);
+    })
+    .await;
+}
