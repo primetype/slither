@@ -84,6 +84,11 @@ mod kem_responder_credit_tests;
 #[cfg(test)]
 mod kem_dial_tests;
 
+/// A stale acknowledgement of a KEM dial resolves nothing while a newer
+/// attempt is installed.
+#[cfg(test)]
+mod kem_dial_stale_ack_tests;
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
