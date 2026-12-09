@@ -89,6 +89,15 @@ mod kem_dial_tests;
 #[cfg(test)]
 mod kem_dial_stale_ack_tests;
 
+// INTEGRATION (S7): the test author's acceptance tests for KEM
+// simultaneous open and replacement. The integrator uncomments this
+// when src/core/kem_tiebreak_tests.rs exists (CLAUDE.md working
+// rules 6 and 15, ruling 211).
+// /// KEM simultaneous open and replacement at confirmation:
+// /// acceptance tests written apart from the code they test.
+// #[cfg(test)]
+// mod kem_tiebreak_tests;
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
