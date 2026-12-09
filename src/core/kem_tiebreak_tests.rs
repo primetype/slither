@@ -2407,3 +2407,23 @@ fn eager_fault_count_same_and_newer_bytes<S: Fx>() {
 fn an_eager_fault_on_the_same_bytes_adds_one_and_newer_bytes_reset() {
     both!(eager_fault_count_same_and_newer_bytes);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// The hint is the exact address
+// ═══════════════════════════════════════════════════════════════════════
+
+/// W's message 1 from W's host but another port is not from the hinted
+/// address: it is parked as an `Intro`, not read eagerly, not answered.
+fn hint_is_the_exact_address<S: Fx>() {
+    let mut x = crossing::<S>();
+    let other = SocketAddr::new(x.w.at.ip(), x.w.at.port() + 1);
+    let (_, out) = x.l.feed(x.t0 + ms(10), other, &x.wburst);
+    assert_eq!(out.intros.len(), 1, "parked: the source is not hinted");
+    assert_eq!(out.resp_count(), 0, "not answered");
+    assert_eq!(x.l.ep.unconfirmed().len(), 0);
+}
+
+#[test]
+fn a_message1_from_another_port_of_the_hinted_host_is_parked() {
+    both!(hint_is_the_exact_address);
+}
