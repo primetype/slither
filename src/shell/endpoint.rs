@@ -704,6 +704,16 @@ impl<I: Identity, W: Wire> std::fmt::Debug for EndpointBuilder<I, W> {
     }
 }
 
+// INTEGRATION (S10): the acceptance tests of the KEM shell surface,
+// written apart from the code they test. The integrator uncomments
+// these when src/shell/endpoint/kem_accept_shell_tests.rs and
+// src/shell/endpoint/kem_dial_shell_tests.rs exist (CLAUDE.md working
+// rules 6 and 15, ruling 211).
+// #[cfg(test)]
+// mod kem_accept_shell_tests;
+// #[cfg(test)]
+// mod kem_dial_shell_tests;
+
 #[cfg(test)]
 mod tests {
     //! The `LocalSet` guard's pin — round 44 §8(ii).
