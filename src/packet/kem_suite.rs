@@ -328,6 +328,27 @@ macro_rules! __kem_channel_impl {
             <$name as $crate::packet::Channel>::MSG2_LEN == $mach::MSG2_SIZE,
             "ruling 288's KEM MSG2_LEN disagrees with hiss's computed MSG2_SIZE"
         );
+        // Ruling 301: the KEM analogue of `constants.rs`'s classical
+        // `AMPLIFICATION_FACTOR × INIT_PACKET_LEN >= RESP_PACKET_LEN`, over
+        // wire lengths and asserted for each parameter set. The arming at
+        // confirmation credits message 1's canonical fragments and the
+        // smallest confirming datagram (an empty-plaintext keepalive) and
+        // charges message 2's fragments; what is left must admit one full
+        // datagram, which covers the ACK and the path challenge after
+        // message 2.
+        const _: () = assert!(
+            $crate::constants::AMPLIFICATION_FACTOR as usize
+                * (<$name as $crate::packet::Channel>::MSG1_LEN
+                    + <$name as $crate::packet::kem_suite::KemChannel>::INIT_FRAG_COUNT
+                        * $crate::constants::kem::INIT_FRAG_OVERHEAD
+                    + $crate::constants::DATA_HEADER_LEN
+                    + $crate::constants::AEAD_TAG_LEN)
+                >= <$name as $crate::packet::Channel>::MSG2_LEN
+                    + <$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT
+                        * $crate::constants::kem::RESP_FRAG_OVERHEAD
+                    + $crate::constants::MAX_DATAGRAM,
+            "ruling 301: the KEM arming admits the ACK and the challenge after message 2"
+        );
         // Ruling 288 item 7: "TAG stays 16 on every suite of both families".
         const _: () = assert!(
             <$name as $crate::packet::Channel>::AEAD_TAG_LEN

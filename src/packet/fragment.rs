@@ -33,8 +33,8 @@
 
 use packtool::{Packed, Packet};
 
-use super::Mac1Key;
 use super::kem_suite::{KemChannel, init_frag_len, resp_frag_len};
+use super::{Channel, Mac1Key};
 use crate::constants::{self, MAX_DATAGRAM, kem};
 
 /// Ruling 289's `INIT_FRAG` header: `type(1) ‖ version(1) ‖
@@ -201,7 +201,13 @@ pub(crate) fn frame_init_frags<K: KemChannel>(
 /// `sender_index` is ours and `receiver_index` theirs, as in
 /// [`RespFragHeader::new`]. `None` iff `msg2.len() != K::MSG2_LEN`. Never
 /// panics.
-pub(crate) fn frame_resp_frags<K: KemChannel>(
+///
+/// Bound on [`Channel`] rather than `KemChannel` (slice S5, as slice S4 did
+/// for [`resp_frag_len`]) so the endpoint core, generic over its identity's
+/// suite, can call it; the count is computed from the same two inputs
+/// `KemChannel::RESP_FRAG_COUNT` is, so every `KemChannel` caller gets the
+/// same fragments.
+pub(crate) fn frame_resp_frags<K: Channel>(
     sender_index: u32,
     receiver_index: u32,
     msg2: &[u8],
@@ -210,7 +216,7 @@ pub(crate) fn frame_resp_frags<K: KemChannel>(
     frame_frags(
         msg2,
         K::MSG2_LEN,
-        K::RESP_FRAG_COUNT,
+        frag_count(K::MSG2_LEN, kem::RESP_FRAG_OVERHEAD),
         resp_frag_len::<K>,
         |frag_index| {
             Packet::pack(&RespFragHeader::new(

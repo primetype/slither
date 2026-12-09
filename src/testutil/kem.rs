@@ -41,6 +41,7 @@ struct Counts {
     decaps: Cell<u32>,
     faults_armed: Cell<u32>,
     faults_fired: Cell<u32>,
+    encaps_faults_armed: Cell<u32>,
 }
 
 impl Counts {
@@ -91,6 +92,15 @@ impl KemCounter {
     /// without calling the inner provider. Replaces any armed count.
     pub(crate) fn fail_next_decaps(&self, n: u32) {
         self.0.faults_armed.set(n);
+    }
+
+    /// Fail the next `n` `encapsulate` calls with [`KemFault::Injected`],
+    /// without calling the inner provider. Replaces any armed count.
+    // INTEGRATION (S5): its caller is kem_responder_tests.rs, which
+    // uncommenting `mod kem_responder_tests;` brings in; the allow goes then.
+    #[allow(dead_code)]
+    pub(crate) fn fail_next_encaps(&self, n: u32) {
+        self.0.encaps_faults_armed.set(n);
     }
 
     /// Wrap `inner` so its provider calls land on this counter.
@@ -160,12 +170,19 @@ impl<C: KemCurve, P: CryptoKeyProvider<C>> CryptoKeyProvider<C> for CountingKemP
 }
 
 impl<C: KemCurve, P: KemProvider<C>> KemProvider<C> for CountingKemProvider<P> {
+    /// Counted first; then an armed encapsulation fault fails the call
+    /// without reaching the inner provider.
     fn encapsulate(
         &mut self,
         peer: &C::PublicKey,
     ) -> Result<(C::Ciphertext, C::SharedSecret), Self::Error> {
         self.counts.bump_call();
         self.counts.encaps.set(self.counts.encaps.get() + 1);
+        let armed = self.counts.encaps_faults_armed.get();
+        if armed > 0 {
+            self.counts.encaps_faults_armed.set(armed - 1);
+            return Err(KemFault::Injected);
+        }
         self.inner.encapsulate(peer).map_err(KemFault::Provider)
     }
 
