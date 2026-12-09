@@ -264,9 +264,6 @@ impl FragTable {
 
     /// Partials stored now, expired ones not yet removed included.
     #[cfg(test)]
-    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
-    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
-    #[allow(dead_code)]
     pub(crate) fn len(&self) -> usize {
         self.partials.len()
     }
@@ -274,9 +271,6 @@ impl FragTable {
     /// Fragments held by the partial at (`src`, `sender_index`), expired
     /// ones not yet removed included; `None` when no partial has that key.
     #[cfg(test)]
-    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
-    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
-    #[allow(dead_code)]
     pub(crate) fn held(&self, src: SocketAddr, sender_index: u32) -> Option<u8> {
         self.partials.get(&(src, sender_index)).map(|p| p.held)
     }
@@ -284,9 +278,6 @@ impl FragTable {
     /// The message bytes reserved by every stored partial: the sum of their
     /// buffers' lengths.
     #[cfg(test)]
-    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
-    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
-    #[allow(dead_code)]
     pub(crate) fn heap_bytes(&self) -> usize {
         self.partials.values().map(|p| p.buf.len()).sum()
     }

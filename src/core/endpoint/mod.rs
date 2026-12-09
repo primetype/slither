@@ -91,12 +91,9 @@ mod tests_family_seam;
 #[cfg(test)]
 mod tests_bucket;
 
-// INTEGRATION (S4): ruling 289's responder-reassembly acceptance tests,
-// written separately from the table they test. Declared, uncommented, once
-// src/core/endpoint/tests_frag.rs exists (CLAUDE.md working rules 6 and 15,
-// ruling 211): a declaration naming a missing file does not compile.
-// #[cfg(test)]
-// mod tests_frag;
+// Ruling 289's responder-reassembly acceptance tests, written blind.
+#[cfg(test)]
+mod tests_frag;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -951,9 +948,6 @@ impl<I: Identity> Endpoint<I> {
 
     /// mac1 verifications run on `INIT_FRAG`s since construction.
     #[cfg(test)]
-    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
-    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
-    #[allow(dead_code)]
     pub(crate) fn kem_mac1_checks(&self) -> u64 {
         self.kem_mac1_checks
     }
@@ -961,9 +955,6 @@ impl<I: Identity> Endpoint<I> {
     /// Message-1 partials stored now, expired ones not yet removed
     /// included.
     #[cfg(test)]
-    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
-    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
-    #[allow(dead_code)]
     pub(crate) fn frag_partials_len(&self) -> usize {
         self.frags.len()
     }
@@ -971,9 +962,6 @@ impl<I: Identity> Endpoint<I> {
     /// Fragments held by the partial at (`src`, `sender_index`), expired or
     /// not; `None` when no partial has that key.
     #[cfg(test)]
-    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
-    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
-    #[allow(dead_code)]
     pub(crate) fn frag_partial_held(&self, src: SocketAddr, sender_index: u32) -> Option<u8> {
         self.frags.held(src, sender_index)
     }
@@ -981,9 +969,6 @@ impl<I: Identity> Endpoint<I> {
     /// Message bytes reserved by every stored partial: the sum of their
     /// buffers' lengths.
     #[cfg(test)]
-    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
-    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
-    #[allow(dead_code)]
     pub(crate) fn frag_table_heap_bytes(&self) -> usize {
         self.frags.heap_bytes()
     }
