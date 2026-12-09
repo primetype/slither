@@ -31,17 +31,38 @@
 //!   KEM-only module. A KEM-only module is one named `kem`, starting
 //!   `kem_`, or one of `fragment`, `frag_table`, `resp_frag_table` and
 //!   `unconfirmed`; the module list below names each, so a rename shows.
-//! * **`pub use`.** Written `pub` exactly (`pub(crate)` and the like are
-//!   not public). A statement is listed when one of its leaf paths has a
-//!   KEM identifier or a KEM-only module among its segments or as its
-//!   alias, ends in a glob, or ends in a module of this crate (or `self`,
-//!   `crate`, `super`), or when it is written inside a macro body: the
-//!   last three reach KEM items under a path no name list can foresee. An
-//!   alias is checked on both sides, and the listed statement keeps its
-//!   `as X`, so a new alias of a listed item is a new entry.
+//! * **Aliases.** Every `type X = …;` outside impls and trait bodies and
+//!   every `use … as X`, of any visibility, is an alias. An alias of a KEM
+//!   identifier is a KEM identifier too, so a `pub` signature naming a
+//!   private alias of a KEM type is listed; an impl on an alias of a
+//!   published type is that type's impl.
+//! * **`pub`.** Written `pub` exactly (`pub(crate)` and the like are not
+//!   public), or a macro variable directly before an item keyword
+//!   (`$vis use …`, `$vis fn …`), which the caller can make `pub`. A `pub`
+//!   item whose name is a macro variable is listed as `$name`. A `pub
+//!   trait` or `pub enum` is read through its body, whose items and
+//!   variant fields are public with it.
+//! * **`pub use`.** A statement is listed when one of its leaf paths has a
+//!   KEM identifier, a KEM-only module or a published type among its
+//!   segments or as its alias, starts at `hiss` (which holds `PqIK`,
+//!   `PqIKpsk1` and the ML-KEM parameter sets), ends in a glob, or ends in
+//!   a module of this crate (or `self`, `crate`, `super`), or when it is
+//!   written inside a macro body: the last three reach KEM items under a
+//!   path no name list can foresee. A `pub extern crate X as Y` is read as
+//!   a re-export of `X`. An alias is checked on both sides, and the listed
+//!   statement keeps its `as X`, so a new alias of a listed item is a new
+//!   entry.
 //! * **Items anywhere.** Impls, `pub` items and `#[macro_export]` are found
-//!   at any depth, so an `impl` inside a function or a `const _` block is
-//!   read like one at module level.
+//!   at any depth, so an `impl` inside a function, a `const _` block or a
+//!   macro invocation's arguments is read like one at module level. A
+//!   trait impl of any type whose trait path or associated types name a
+//!   published type is listed with the published type's.
+//! * **Nothing from outside the tree.** An `include!` or a `path`
+//!   attribute in a non-test file would compile source the walk does not
+//!   read; there are none, and a pin says so.
+//! * **KEM macro invocations.** Every invocation of a macro whose name is
+//!   a KEM identifier is listed: a stamp invoked in this crate would
+//!   declare a public KEM suite here, which the scan does not expand.
 //!
 //! # What this does not cover
 //!
@@ -58,8 +79,11 @@
 //! * Items a macro builds from its arguments, here or in a consumer. A
 //!   macro body is read as tokens like other code, so an item or a
 //!   `pub use` written literally in it is listed (`impl SoftwareKem for
-//!   $marker` is one), but a name or a path passed in as an argument is
-//!   not attributed to anything. The real `SoftwareKem` impls are built
+//!   $marker` is one), but a KEM path passed in as an argument is not
+//!   attributed to anything: a new macro whose body writes a `pub` item or
+//!   a `pub use` from its variables is listed as such (`type crate::$n`,
+//!   a macro-body re-export), not by the KEM item it ends up naming, and a
+//!   new invocation of a macro that is not a KEM macro is not listed. The real `SoftwareKem` impls are built
 //!   this way by the private `software_kem!`; what bounds them here is the
 //!   seal, whose two `Sealed` impls are plain source, and
 //!   `tests/kem_public.rs` drives both parameter sets.
@@ -428,6 +452,12 @@ fn is_hidden(attr: &str) -> bool {
     })
 }
 
+/// Whether an attribute sets a module's file: `path = …`, `cfg_attr`
+/// included (an attribute renders `=` without spaces around it).
+fn is_path_attr(attr: &str) -> bool {
+    attr.starts_with("path=") || attr.contains("(path=") || attr.contains(", path=")
+}
+
 fn is_test_cfg(attr: &str) -> bool {
     attr == "cfg(test)" || attr == "cfg(doctest)"
 }
@@ -496,6 +526,28 @@ fn visibility_before(toks: &[Tok], at: usize) -> (String, usize) {
         }
     }
     (String::new(), at)
+}
+
+/// The item keywords a macro's `$vis` fragment can stand before.
+const VIS_KEYWORDS: &[&str] = &[
+    "use", "fn", "const", "static", "type", "struct", "enum", "trait", "union", "mod", "extern",
+    "unsafe", "async",
+];
+
+/// Whether a visibility that may be `pub` starts at `at`, and the index
+/// after it: `pub` written exactly, or a macro variable directly before an
+/// item keyword (`$vis use …`, `$vis fn …`), which a `vis` fragment makes
+/// `pub` at the caller's choice.
+fn pub_at(toks: &[Tok], at: usize) -> Option<usize> {
+    if toks[at].is_ident("pub") {
+        return (!toks.get(at + 1).is_some_and(|t| t.is_punct("("))).then_some(at + 1);
+    }
+    let fragment = toks[at].is_punct("$")
+        && toks.get(at + 1).is_some_and(|t| t.ident().is_some())
+        && toks
+            .get(at + 2)
+            .is_some_and(|t| VIS_KEYWORDS.iter().any(|k| t.is_ident(k)));
+    fragment.then_some(at + 2)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -743,17 +795,22 @@ struct Impl {
     trait_name: Option<String>,
     self_base: String,
     self_text: String,
+    /// The identifiers of the trait path and of the associated types'
+    /// definitions (a trait impl naming a published type there is listed).
+    names: BTreeSet<String>,
     hidden: bool,
     open: usize,
     close: usize,
 }
 
-/// A `pub` item (written `pub` exactly).
+/// A `pub` item (written `pub`, or with a `$vis` that may be).
 struct PubItem {
     label: String,
     name: String,
     owner: Option<String>,
     header_idents: BTreeSet<String>,
+    /// Its header takes a macro variable: what it names is the caller's.
+    from_macro: bool,
     hidden: bool,
     in_kem: bool,
 }
@@ -782,9 +839,13 @@ fn impls(s: &Source, file: usize) -> Vec<Impl> {
         if !toks[i].is_ident("impl") {
             continue;
         }
+        // `(`, `[` and `,` too: an impl block passed to a macro as an
+        // argument, or written in a `$( … )*` repetition, is still one.
         let item_position = i == 0
             || matches!(&toks[i - 1], Tok::Attr { .. })
-            || ["{", "}", ";"].iter().any(|p| toks[i - 1].is_punct(p))
+            || ["{", "}", ";", "(", "[", ","]
+                .iter()
+                .any(|p| toks[i - 1].is_punct(p))
             || toks[i - 1].is_ident("unsafe")
             || toks[i - 1].is_ident("default");
         if !item_position {
@@ -847,15 +908,41 @@ fn impls(s: &Source, file: usize) -> Vec<Impl> {
         } else {
             i
         };
+        let close = close_of(toks, open);
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        if let Some(f) = for_at {
+            names.extend(
+                header[..f]
+                    .iter()
+                    .filter_map(|t| t.ident().map(str::to_string)),
+            );
+            // Associated types written directly in the body.
+            let mut k = open + 1;
+            while k < close {
+                if toks[k].is_ident("type") {
+                    let end = find_at_depth0(toks, k, &[";"]);
+                    names.extend(
+                        toks[k + 2..end]
+                            .iter()
+                            .filter_map(|t| t.ident().map(str::to_string)),
+                    );
+                    k = end;
+                } else if toks[k].is_punct("{") {
+                    k = close_of(toks, k);
+                }
+                k += 1;
+            }
+        }
         v.push(Impl {
             file,
             in_kem: s.in_kem(i),
             trait_name,
             self_base: base_ident(self_toks),
             self_text: render(self_toks),
+            names,
             hidden: attrs_before(toks, start).iter().any(|a| is_hidden(a)),
             open,
-            close: close_of(toks, open),
+            close,
         });
     }
     v
@@ -870,16 +957,12 @@ fn pub_items(s: &Source, impls: &[&Impl], structs: &[(usize, usize, String)]) ->
     let toks = &s.toks;
     let mut v = Vec::new();
     for i in 0..toks.len() {
-        if !toks[i].is_ident("pub") {
-            continue;
-        }
-        let Some(after) = toks.get(i + 1) else {
+        let Some(mut j) = pub_at(toks, i) else {
             continue;
         };
-        if after.is_punct("(") || after.is_ident("use") {
+        if toks.get(j).is_none_or(|t| t.is_ident("use")) {
             continue;
         }
-        let mut j = i + 1;
         loop {
             let t = &toks[j];
             let next_is_fn_like = toks.get(j + 1).is_some_and(|n| {
@@ -917,12 +1000,22 @@ fn pub_items(s: &Source, impls: &[&Impl], structs: &[(usize, usize, String)]) ->
             Some(_) if toks.get(j + 1).is_some_and(|t| t.is_punct(":")) => ("field".to_string(), j),
             _ => continue,
         };
-        let Some(name) = toks[name_at].ident().map(str::to_string) else {
-            continue;
+        // A name a macro takes as an argument is kept as `$n`.
+        let name = match (&toks[name_at], toks.get(name_at + 1).and_then(Tok::ident)) {
+            (Tok::Ident(x), _) => x.clone(),
+            (t, Some(x)) if t.is_punct("$") => format!("${x}"),
+            _ => continue,
         };
         let end = match kind.as_str() {
-            "fn" | "struct" | "enum" | "trait" | "union" => {
-                find_at_depth0(toks, name_at, &["{", ";"])
+            "fn" | "struct" | "union" => find_at_depth0(toks, name_at, &["{", ";"]),
+            // A trait's items and an enum's variants are public with it.
+            "trait" | "enum" => {
+                let at = find_at_depth0(toks, name_at, &["{", ";"]);
+                if at < toks.len() && toks[at].is_punct("{") {
+                    close_of(toks, at)
+                } else {
+                    at
+                }
             }
             "field" => find_at_depth0(toks, name_at, &[",", "}"]),
             _ => find_at_depth0(toks, name_at, &[";"]),
@@ -931,6 +1024,7 @@ fn pub_items(s: &Source, impls: &[&Impl], structs: &[(usize, usize, String)]) ->
             .iter()
             .filter_map(|t| t.ident().map(str::to_string))
             .collect();
+        let from_macro = toks[i..end.min(toks.len())].iter().any(|t| t.is_punct("$"));
         let owner_impl = impls
             .iter()
             .filter(|m| m.open < i && i < m.close)
@@ -956,6 +1050,7 @@ fn pub_items(s: &Source, impls: &[&Impl], structs: &[(usize, usize, String)]) ->
             name,
             owner,
             header_idents,
+            from_macro,
             hidden,
             in_kem: s.in_kem(i),
         });
@@ -1027,6 +1122,57 @@ fn use_leaves(toks: &[Tok], prefix: &[String], i: &mut usize, out: &mut Vec<Leaf
     }
 }
 
+fn idents_of(toks: &[Tok]) -> BTreeSet<String> {
+    toks.iter()
+        .filter_map(|t| t.ident().map(str::to_string))
+        .collect()
+}
+
+/// Every alias of one file, of any visibility: `type X = …;` outside impls
+/// and trait bodies (an associated type is not one), and every `use … as
+/// X`. Each is `(X, the identifiers it names, the last one it names)`.
+fn aliases(s: &Source, impls: &[Impl], file: usize) -> Vec<(String, BTreeSet<String>, String)> {
+    let toks = &s.toks;
+    let in_impl = |i: usize| {
+        impls
+            .iter()
+            .any(|m| m.file == file && m.open < i && i < m.close)
+    };
+    let traits: Vec<(usize, usize)> = (0..toks.len())
+        .filter(|&i| toks[i].is_ident("trait") && toks.get(i + 1).and_then(Tok::ident).is_some())
+        .filter_map(|i| {
+            let at = find_at_depth0(toks, i + 2, &["{", ";"]);
+            (at < toks.len() && toks[at].is_punct("{")).then(|| (at, close_of(toks, at)))
+        })
+        .collect();
+    let in_trait = |i: usize| traits.iter().any(|(o, c)| *o < i && i < *c);
+    let mut v = Vec::new();
+    for i in 0..toks.len() {
+        if toks[i].is_ident("type") && !in_impl(i) && !in_trait(i) {
+            let Some(name) = toks.get(i + 1).and_then(Tok::ident) else {
+                continue;
+            };
+            let end = find_at_depth0(toks, i, &[";"]);
+            let Some(eq) = (i + 2..end).find(|&k| toks[k].is_punct("=")) else {
+                continue;
+            };
+            let rhs = &toks[eq + 1..end];
+            v.push((name.to_string(), idents_of(rhs), base_ident(rhs)));
+        } else if toks[i].is_ident("use") {
+            let mut leaves = Vec::new();
+            let mut k = i + 1;
+            use_leaves(toks, &[], &mut k, &mut leaves);
+            for l in leaves {
+                if let Some(a) = l.alias.filter(|a| a != "_") {
+                    let last = l.path.last().cloned().unwrap_or_default();
+                    v.push((a, l.path.into_iter().collect(), last));
+                }
+            }
+        }
+    }
+    v
+}
+
 /// The definition of a published type or trait.
 struct Def {
     name: String,
@@ -1051,6 +1197,12 @@ struct Scan {
     mods: Vec<(String, String)>,
     /// Names declared at module level inside KEM-only modules.
     kem_declared: BTreeSet<String>,
+    /// Every alias, of any visibility: a `type X = …;` outside impls and
+    /// traits, or a `use … as X`. Its name, the identifiers of what it
+    /// names, and the type it names (the last path segment).
+    aliases: Vec<(String, BTreeSet<String>, String)>,
+    /// Every `include!` and `path` attribute: `file: text`.
+    imports: Vec<String>,
 }
 
 fn scan() -> &'static Scan {
@@ -1066,9 +1218,30 @@ fn scan() -> &'static Scan {
             trait_items: Vec::new(),
             mods: Vec::new(),
             kem_declared: BTreeSet::new(),
+            aliases: Vec::new(),
+            imports: Vec::new(),
         };
         for (f, s) in sources.iter().enumerate() {
             sc.impls.extend(impls(s, f));
+        }
+        for (f, s) in sources.iter().enumerate() {
+            sc.aliases.extend(aliases(s, &sc.impls, f));
+        }
+        // An impl on an alias of a published type is that type's impl.
+        for m in &mut sc.impls {
+            let mut base = m.self_base.clone();
+            for _ in 0..8 {
+                if PUBLISHED_TYPES.contains(&base.as_str()) {
+                    break;
+                }
+                match sc.aliases.iter().find(|(n, _, _)| *n == base) {
+                    Some((_, _, target)) if *target != base => base = target.clone(),
+                    _ => break,
+                }
+            }
+            if PUBLISHED_TYPES.contains(&base.as_str()) {
+                m.self_base = base;
+            }
         }
         for (f, s) in sources.iter().enumerate() {
             let toks = &s.toks;
@@ -1096,12 +1269,40 @@ fn scan() -> &'static Scan {
                             .push((name.clone(), attrs.iter().any(|a| is_hidden(a))));
                     }
                 }
-                // `pub use` statements.
-                if t.is_ident("pub") && toks[i + 1].is_ident("use") {
+                // `include!` and `#[path = …]`: source the walk does not read.
+                if t.is_ident("include") && toks.get(i + 1).is_some_and(|n| n.is_punct("!")) {
+                    let end = find_at_depth0(toks, i, &[";"]).min(toks.len() - 1);
+                    sc.imports
+                        .push(format!("{}: {}", s.file, render(&toks[i..=end])));
+                }
+                if let Some(a) = t.outer_attr().or(match t {
+                    Tok::Attr { inner: true, text } => Some(text.as_str()),
+                    _ => None,
+                }) && is_path_attr(a)
+                {
+                    sc.imports.push(format!("{}: #[{a}]", s.file));
+                }
+                // `pub use` statements, and `pub extern crate`, read as a
+                // re-export of the crate it names.
+                let re_export = pub_at(toks, i).filter(|&u| {
+                    toks[u].is_ident("use")
+                        || (toks[u].is_ident("extern") && toks[u + 1].is_ident("crate"))
+                });
+                if let Some(u) = re_export {
                     let end = find_at_depth0(toks, i, &[";"]);
                     let mut leaves = Vec::new();
-                    let mut k = i + 2;
-                    use_leaves(toks, &[], &mut k, &mut leaves);
+                    if toks[u].is_ident("use") {
+                        let mut k = u + 1;
+                        use_leaves(toks, &[], &mut k, &mut leaves);
+                    } else {
+                        let alias = (toks[u + 3].is_ident("as"))
+                            .then(|| toks[u + 4].ident().map(str::to_string))
+                            .flatten();
+                        leaves.push(Leaf {
+                            path: vec![toks[u + 2].text().to_string()],
+                            alias,
+                        });
+                    }
                     sc.uses.push((
                         s.module_at(i),
                         render(&toks[i..=end]),
@@ -1225,6 +1426,19 @@ fn kem_idents() -> BTreeSet<String> {
             set.insert(last.to_string());
         }
     }
+    // An alias of a KEM identifier, of any visibility, is one too: a `pub`
+    // signature naming it names the KEM item.
+    loop {
+        let before = set.len();
+        for (name, named, _) in &sc.aliases {
+            if named.iter().any(|n| names_kem(&set, n)) {
+                set.insert(name.clone());
+            }
+        }
+        if set.len() == before {
+            break;
+        }
+    }
     set
 }
 
@@ -1236,6 +1450,15 @@ fn names_kem(idents: &BTreeSet<String>, s: &str) -> bool {
 fn leaf_names_kem(idents: &BTreeSet<String>, l: &Leaf) -> bool {
     l.path.iter().any(|p| names_kem(idents, p))
         || l.alias.as_deref().is_some_and(|a| names_kem(idents, a))
+}
+
+/// A leaf that names a published type (`Claimed`, shared with the DH
+/// family, included).
+fn leaf_names_published(l: &Leaf) -> bool {
+    l.path
+        .iter()
+        .chain(&l.alias)
+        .any(|p| PUBLISHED_TYPES.contains(&p.as_str()))
 }
 
 /// A leaf that is a glob, or a module re-export.
@@ -1260,9 +1483,12 @@ fn listed_uses() -> Vec<String> {
         .iter()
         .filter(|(_, _, _, leaves, in_macro)| {
             *in_macro
-                || leaves
-                    .iter()
-                    .any(|l| leaf_names_kem(&idents, l) || leaf_reaches_module(l))
+                || leaves.iter().any(|l| {
+                    leaf_names_kem(&idents, l)
+                        || leaf_reaches_module(l)
+                        || leaf_names_published(l)
+                        || l.path.first().is_some_and(|p| p == "hiss")
+                })
         })
         .map(|(m, stmt, hidden, _, _)| {
             let h = if *hidden { "#[doc(hidden)] " } else { "" };
@@ -1308,6 +1534,14 @@ fn listed_trait_impls() -> Vec<String> {
         let Some(tr) = &m.trait_name else { continue };
         if PUBLISHED_TYPES.contains(&m.self_base.as_str()) {
             v.push(format!("{}: {tr}", m.self_base));
+        } else if let Some(p) = m
+            .names
+            .iter()
+            .find(|n| PUBLISHED_TYPES.contains(&n.as_str()))
+        {
+            // A published type in the trait's arguments or an associated
+            // type: a conversion to or from it, or a `Target` of it.
+            v.push(format!("{}: {tr} (names {p})", m.self_base));
         }
         // The published trait's seal is the `Sealed` written in its module.
         if tr == PUBLISHED_TRAIT || (tr == "Sealed" && m.in_kem) {
@@ -1342,6 +1576,7 @@ fn listed_kem_pub_items() -> Vec<String> {
         .filter(|it| {
             let lower = it.name.to_ascii_lowercase();
             it.in_kem
+                || it.from_macro
                 || lower.contains("kem")
                 || lower.contains("frag")
                 || it.header_idents.iter().any(|x| names_kem(&idents, x))
@@ -1455,12 +1690,17 @@ fn every_public_use_reaching_the_kem_family_is_pinned() {
         "pub use statements reaching the KEM family",
         listed_uses(),
         &[
+            "crate: pub use hiss::noise::SessionId;",
+            "crate: pub use hiss;",
             "crate::constants: #[doc(hidden)] pub use self::kem::{INIT_FRAG_OVERHEAD, RESP_FRAG_OVERHEAD};",
             "crate::constants: pub use self::kem::{INIT_FRAG_HEADER_LEN, PKT_INIT_FRAG, PKT_RESP_FRAG, RESP_FRAG_HEADER_LEN};",
             "crate::identity: pub use self::kem::{SoftwareKem, SoftwareKemIdentity, SoftwareKemProvider};",
             "crate::packet: #[doc(hidden)] pub use self::fragment::{chunk_len, frag_count};",
             "crate::packet: #[doc(hidden)] pub use self::kem_suite::KemChannel;",
             "crate::packet: #[doc(hidden)] pub use self::suite::KemOnlyOf;",
+            "crate::prelude: pub use crate::shell::{BiStream, Claimed, Connecting, Connection, Endpoint, EndpointBuilder, Intro, Notification, Proven, RecvStream, SendStream, };",
+            "crate::prelude: pub use hiss::noise::{AesGcm, Blake2b, Blake2s, ChaChaPoly, P256, P384, P521, Sha256, Sha384, Sha512, X448, X25519, };",
+            "crate::prelude: pub use hiss::psk::Psk;",
             "crate::shell: pub use self::kem_accept::{Answering, UnconfirmedError};",
             "crate::shell: pub use self::staged::{CheckedClaim, Claimed, Intro, Proven, ReadIdentityError};",
             "crate::shell::staged: pub use self::kem::CheckedClaim;",
@@ -1525,6 +1765,7 @@ fn the_published_kem_types_implement_exactly_these_traits() {
             "UnconfirmedError: Eq (derive)",
             "UnconfirmedError: Error (derive)",
             "UnconfirmedError: PartialEq (derive)",
+            "name: Handshake (names Claimed)",
         ],
     );
 }
@@ -1559,8 +1800,11 @@ fn every_kem_module_keeps_its_visibility() {
 }
 
 /// Every item written `pub` that sits in a KEM-only module, has `kem` or
-/// `frag` in its name, or names a KEM identifier in its signature: a type
-/// alias or a function handing out a KEM type is a path to it too. Inside a
+/// `frag` in its name, names a KEM identifier (or an alias of one) in its
+/// signature, or takes a macro variable there: a type alias or a function
+/// handing out a KEM type is a path to it too, and so is a trait or an enum
+/// whose items or variants do, or a macro-built item whose type the
+/// caller chooses (both suite stamps' `$name` structs are listed). Inside a
 /// KEM-only module an item is listed even where the module keeps it
 /// private: the crate writes `pub(crate)` there, so a bare `pub` is the
 /// first half of a leak.
@@ -1588,6 +1832,11 @@ fn every_public_item_naming_the_kem_family_is_pinned() {
             "fn crate::packet::fragment::frag_count",
             "struct crate::identity::kem::SoftwareKemIdentity",
             "struct crate::identity::kem::SoftwareKemProvider",
+            "enum crate::packet::handshake::ByFamily",
+            "struct crate::packet::kem_suite::$name",
+            "struct crate::packet::suite::$name",
+            "trait crate::packet::handshake::Handshake",
+            "trait crate::packet::handshake::HandshakeSteps",
             "struct crate::shell::kem_accept::Answering",
             "struct crate::shell::staged::kem::CheckedClaim",
             "trait crate::identity::kem::SoftwareKem",
@@ -1608,6 +1857,7 @@ fn exactly_these_kem_items_are_doc_hidden() {
         "#[doc(hidden)] KEM items",
         hidden,
         &[
+            "enum crate::packet::handshake::ByFamily",
             "fn SoftwareKem::decapsulate",
             "fn SoftwareKem::encapsulate",
             "fn SoftwareKem::generate_ephemeral",
@@ -1677,11 +1927,63 @@ fn exactly_these_kem_items_are_doc_hidden() {
             "re-export crate::shell::staged::CheckedClaim",
             "struct crate::identity::kem::SoftwareKemIdentity",
             "struct crate::identity::kem::SoftwareKemProvider",
+            "struct crate::packet::kem_suite::$name",
+            "struct crate::packet::suite::$name",
             "struct crate::shell::kem_accept::Answering",
             "struct crate::shell::staged::kem::CheckedClaim",
             "trait crate::identity::kem::SoftwareKem",
             "trait crate::identity::kem::sealed::Sealed",
+            "trait crate::packet::handshake::Handshake",
+            "trait crate::packet::handshake::HandshakeSteps",
             "variant UnconfirmedError::NeverConfirmed",
+        ],
+    );
+}
+
+/// No non-test source pulls in code the module walk does not read: an
+/// `include!` or a `#[path = …]` module would compile a file the lists
+/// above never see.
+#[test]
+fn no_source_is_read_from_outside_the_module_tree() {
+    let mut imports = scan().imports.clone();
+    imports.sort();
+    pin("include! and path attributes", imports, &[]);
+}
+
+/// Every invocation of a KEM macro in the crate's own source: a stamp
+/// invoked here declares a public KEM suite in this crate, which no list
+/// above names (the scan does not expand macros).
+#[test]
+fn every_kem_macro_invocation_is_pinned() {
+    let idents = kem_idents();
+    let mut v: Vec<String> = Vec::new();
+    for s in sources() {
+        let t = &s.toks;
+        for i in 0..t.len().saturating_sub(2) {
+            if let Some(n) = t[i].ident()
+                && t[i + 1].is_punct("!")
+                && ["(", "[", "{"].iter().any(|d| t[i + 2].is_punct(d))
+                && idents.contains(n)
+            {
+                v.push(format!("{}: {n}!", s.module_at(i)));
+            }
+        }
+    }
+    v.sort();
+    pin(
+        "KEM macro invocations",
+        v,
+        &[
+            // The two parameter sets.
+            "crate::identity::kem: software_kem!",
+            "crate::identity::kem: software_kem!",
+            // Inside the stamps' bodies, which expand in the caller's crate.
+            "crate::packet::kem_suite: __kem_channel_impl!",
+            "crate::packet::kem_suite: __kem_channel_impl!",
+            "crate::packet::kem_suite: __kem_complete!",
+            "crate::packet::kem_suite: __kem_handshake_impl!",
+            "crate::packet::kem_suite: __kem_handshake_impl!",
+            "crate::packet::kem_suite: __kem_write_msg1!",
         ],
     );
 }
@@ -1726,7 +2028,55 @@ fn the_scan_skips_comments_literals_and_test_code_only() {
     .collect();
     let hidden: Vec<bool> = attrs.iter().map(|a| is_hidden(a)).collect();
     assert_eq!(hidden, [true, true, false, false, false], "{attrs:?}");
+    let paths: Vec<bool> = lex(concat!(
+        "#[path = \"a.rs\"] #[cfg_attr(test, path = \"b.rs\")] ",
+        "#[doc = \"path = c.rs\"] #[doc(alias = \"path\")]",
+    ))
+    .iter()
+    .filter_map(|t| t.outer_attr().map(is_path_attr))
+    .collect();
+    assert_eq!(paths, [true, true, false, false]);
     assert!(words(&attrs[4]).any(|w| w == "macro_export"));
+
+    // Broken: a scan that takes only a written `pub`, finds an impl block
+    // only at item position, or reads no alias (each is a path to a KEM
+    // item that a list above would not show).
+    let sample = Source {
+        file: "sample".to_string(),
+        module: "crate".to_string(),
+        toks: lex(concat!(
+            "macro_rules! m { ($v:vis) => { $v use crate::shell::Answering as A; }; }\n",
+            "id!(impl<I> Answering<I> { pub fn p(&self) {} });\n",
+            "type H<I> = super::Answering<I>;\n",
+            "use super::UnconfirmedError as E;\n",
+        )),
+        inline: Vec::new(),
+        kem_file: false,
+    };
+    let t = &sample.toks;
+    let at = (0..t.len() - 2)
+        .find(|&i| t[i].is_punct("$") && t[i + 1].is_ident("v") && t[i + 2].is_ident("use"));
+    assert!(at.is_some_and(|i| pub_at(t, i) == Some(i + 2)));
+    let found = impls(&sample, 0);
+    assert_eq!(
+        found
+            .iter()
+            .map(|m| m.self_base.as_str())
+            .collect::<Vec<_>>(),
+        ["Answering"]
+    );
+    let named: Vec<(String, String)> = aliases(&sample, &found, 0)
+        .into_iter()
+        .map(|(n, _, target)| (n, target))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("A".to_string(), "Answering".to_string()),
+            ("H".to_string(), "Answering".to_string()),
+            ("E".to_string(), "UnconfirmedError".to_string()),
+        ]
+    );
 
     let read: BTreeSet<&str> = sources().iter().map(|s| s.file.as_str()).collect();
     for file in [
