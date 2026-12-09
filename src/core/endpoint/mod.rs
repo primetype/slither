@@ -207,7 +207,10 @@ pub(crate) struct Endpoint<I: Identity> {
     /// apart from [`intros`](Endpoint::intros) until they complete.
     ///
     /// Used on a KEM endpoint only. On a DH endpoint it stays empty: no
-    /// fragment is ever given to it.
+    /// fragment is ever given to it, so its only calls are
+    /// [`deadline`](Endpoint::deadline)'s scan, which finds nothing, and
+    /// [`handle_timeout`](Endpoint::handle_timeout)'s sweep, which removes
+    /// nothing.
     frags: FragTable,
     /// mac1 verifications run on `INIT_FRAG`s since construction, counted
     /// just before each verification, so a test can tell a fragment the
@@ -408,9 +411,9 @@ impl<I: Identity> Endpoint<I> {
     /// The connection core's twin, on the same argument: this is exactly the
     /// value [`poll_output`](Self::poll_output)'s terminal `Timeout` carries,
     /// and [`deadline`](Self::deadline) is already a `&self` scan over
-    /// §16.5's three timer families. Reading it here costs a caller nothing
-    /// and, unlike `poll_output`, cannot consume an output the caller was
-    /// not asked to handle.
+    /// §16.5's three timer families (four on a KEM endpoint). Reading it
+    /// here costs a caller nothing and, unlike `poll_output`, cannot consume
+    /// an output the caller was not asked to handle.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         self.deadline()
     }
@@ -419,10 +422,19 @@ impl<I: Identity> Endpoint<I> {
     /// pendings' retransmit/give-up deadlines, the parked intros'
     /// expiries, and the timestamp-guard orphan aging (§17.1)."*
     ///
-    /// That sentence is the complete list of endpoint-core timers, so this
-    /// is a scan over exactly three families. A timer wheel buys nothing at
-    /// these cardinalities; slice 3 may replace it when it builds §16.5's
-    /// timer table.
+    /// On a DH endpoint that sentence is the complete list of endpoint-core
+    /// timers, so this is a scan over exactly three families. A timer wheel
+    /// buys nothing at these cardinalities; slice 3 may replace it when it
+    /// builds §16.5's timer table.
+    ///
+    /// On a KEM endpoint a fourth family joins the scan: ruling 289's
+    /// message-1 partials, each removed [`FRAG_PARTIAL_TTL`] after its first
+    /// fragment (ruling 289 item 10; ruling 308 answer 10). §16.5's sentence
+    /// does not name it yet: the amendment that would is proposed, not
+    /// applied. A DH endpoint's table is always empty, so there the fourth
+    /// member is `None` and the sentence still describes the scan exactly.
+    ///
+    /// [`FRAG_PARTIAL_TTL`]: constants::kem::FRAG_PARTIAL_TTL
     ///
     /// The guard's own deadline needs no clock at all: ruling 73 stamps an
     /// orphan with the instant its last **key-holder** pin was released,
@@ -439,8 +451,14 @@ impl<I: Identity> Endpoint<I> {
             .min();
         let intros = self.intros.next_deadline();
         let orphans = self.guard.next_orphan_deadline();
+        // KEM endpoints only (`None` on a DH endpoint, whose table is
+        // empty): the earliest message-1 partial expiry.
+        let frags = self.frags.next_deadline();
 
-        [pendings, intros, orphans].into_iter().flatten().min()
+        [pendings, intros, orphans, frags]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn emit(&mut self, output: EndpointOutput<I::Suite>) {
@@ -1094,12 +1112,22 @@ impl<I: Identity> Endpoint<I> {
     ///
     /// # §16.5's equal-deadline order, exhaustive and normative (**ruling 76**)
     ///
-    /// The four endpoint deadline families run in this order and no other:
+    /// The four endpoint deadline families §16.5 names run in this order and
+    /// no other:
     ///
     /// 1. **handshake give-up** — [`expire_pendings`](Self::expire_pendings)
     /// 2. **intro expiry** — §6.3 rule 4
     /// 3. **guard-orphan aging** — §17.1 mitigation (ii)
     /// 4. **retransmit** — [`retransmit_pendings`](Self::retransmit_pendings)
+    ///
+    /// A KEM endpoint has a fifth family, ruling 289's message-1 partials,
+    /// and their age-out runs as step **(2a)**, between (2) and (3). Ruling
+    /// 76's list does not name it: the §16.5 amendment that would is
+    /// proposed, not ratified. Its rank changes no outcome: it removes
+    /// silently from a table no other step reads and touches no other
+    /// family's state, and as a removal it runs before the one step that
+    /// transmits. On a DH endpoint the table is empty and the step removes
+    /// nothing.
     ///
     /// The governing principle, from which all four follow: **a terminal
     /// outcome precedes a routine one, and state removal precedes
@@ -1125,6 +1153,11 @@ impl<I: Identity> Endpoint<I> {
         for expired in self.intros.expire(now) {
             self.release_removed_chain(now, expired);
         }
+
+        // (2a) KEM endpoints only: every message-1 partial whose first
+        // fragment arrived `FRAG_PARTIAL_TTL` ago is removed, emitting
+        // nothing (ruling 289 item 10). No other step reads the table.
+        self.frags.expire(now);
 
         // (3) §17.1 mitigation (ii).
         self.guard.age_orphans(now);

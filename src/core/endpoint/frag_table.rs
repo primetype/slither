@@ -71,13 +71,17 @@
 //!   entry's fixed bookkeeping and the map's own nodes. That bound holds
 //!   with traffic and without it.
 //! * Aged: a partial is removed [`FRAG_PARTIAL_TTL`] after its **first**
-//!   fragment arrived, whatever arrives later (ruling 308 answer 10).
+//!   fragment arrived, whatever arrives later (ruling 308 answer 10). The
+//!   endpoint announces the earliest expiry in its deadline and removes due
+//!   partials in `handle_timeout`, so on a quiet endpoint every buffer is
+//!   freed at its expiry, not at the next fragment.
 //!
 //! # Cost
 //!
 //! Per fragment, after mac1: one expiry sweep over at most
 //! [`FRAG_TABLE_CAP`] partials, at most one victim scan of the same size,
-//! and one `MSG1_LEN` allocation for a new key.
+//! and one `MSG1_LEN` allocation for a new key. Per deadline read: one scan
+//! for the earliest expiry.
 //!
 //! [`FRAG_TABLE_CAP`]: crate::constants::kem::FRAG_TABLE_CAP
 //! [`FRAG_PARTIALS_PER_SOURCE`]: crate::constants::kem::FRAG_PARTIALS_PER_SOURCE
@@ -246,6 +250,16 @@ impl FragTable {
     /// more ago. Silent: removal emits nothing.
     pub(crate) fn expire(&mut self, now: Instant) {
         self.partials.retain(|_, p| !p.expiry().is_due(now));
+    }
+
+    /// The earliest representable expiry among the stored partials, or
+    /// `None` when there is none to announce.
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        self.partials
+            .values()
+            .map(Partial::expiry)
+            .filter_map(Deadline::as_instant)
+            .min()
     }
 
     /// Partials stored now, expired ones not yet removed included.
