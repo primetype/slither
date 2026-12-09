@@ -168,10 +168,13 @@ pub enum IntroError {
     /// **The peer's bytes are not at fault and the chain is left parked**,
     /// so a retry can still succeed (within the bound below, where one
     /// applies): a locked enclave is transient, and S21 treats it as
-    /// expected. [`Intro::read_identity`] hands the
-    /// [`Intro`] back beside this variant whenever the entry is still
-    /// parked (ruling 293, every suite); retrying through it reads the
-    /// entry's newest bytes, and dropping it is §6.2's silent reject.
+    /// expected. Ruling 293 gives the application back a handle that still
+    /// reaches the parked entry, on every suite (scope decided 2026-12-07);
+    /// which outcomes carry it is the rule built here, on the ruling's open
+    /// point 1: [`Intro::read_identity`] hands the [`Intro`] back beside
+    /// this variant whenever the entry is still parked. Retrying through it
+    /// reads the entry's newest bytes, and dropping it is §6.2's silent
+    /// reject.
     ///
     /// **Retries are bounded where the read decapsulates**: two retries
     /// after the first attempt (ruling 293). The attempt past the bound
