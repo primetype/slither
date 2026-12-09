@@ -183,8 +183,12 @@ pub enum IntroError {
     /// reports this variant with no handle (ruling 293: "Exceeding the
     /// bound discards the entry and reports `IntroError::Local`, never
     /// `Malformed`"); as the core builds it, that attempt makes no
-    /// decapsulation. So `Local` without a handle no longer means a retry
-    /// can succeed. An [`Identity::open`] or responder-build fault is not
+    /// decapsulation. The same message 1 arriving again from an address we
+    /// are dialling meets the same bound before any decapsulation: past it,
+    /// the entry is discarded and a later read reports
+    /// [`Expired`](IntroError::Expired). So `Local` without a handle no
+    /// longer means a retry can succeed. An [`Identity::open`] or
+    /// responder-build fault is not
     /// counted, on any suite, and never discards the entry: on a suite
     /// whose read is a DH no bound applies at all, and on any suite a read
     /// that keeps failing before the decapsulation is retried without a

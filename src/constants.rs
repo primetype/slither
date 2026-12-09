@@ -863,9 +863,10 @@ pub(crate) mod kem {
     /// Decapsulations one parked message 1 may spend on its static key: the
     /// first attempt and ruling 293's "2 retries after the first attempt".
     /// The attempt that would exceed it makes none, discards the entry and
-    /// reports `Local`. The count resets when §6.3 replaces the entry's
-    /// bytes with a newer, distinct message 1, not when the same bytes
-    /// arrive again.
+    /// reports `Local` (on the eager hint-set read, which reports to no
+    /// verb, the arriving message 1 is dropped with the entry). The count
+    /// resets when §6.3 replaces the entry's bytes with a newer, distinct
+    /// message 1, not when the same bytes arrive again.
     pub(crate) const DECAP_ATTEMPTS: u8 = 3;
 
     /// Ruling 297 item 3's re-dial schedule on the KEM suites: the nominal

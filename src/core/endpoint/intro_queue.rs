@@ -479,6 +479,13 @@ impl<I: Identity> IntroQueue<I> {
         }
     }
 
+    /// The unconsumed entry parked from `src`, if any: the entry a
+    /// same-source arrival would refresh (§6.3's dedup, step 1 of
+    /// [`arrive`](Self::arrive)).
+    pub(crate) fn unconsumed_at(&self, src: SocketAddr) -> Option<IntroId> {
+        self.by_addr.get(&src).copied()
+    }
+
     /// A parked chain, if it exists.
     pub(crate) fn get(&self, id: IntroId) -> Option<&IntroEntry<I>> {
         self.entries.get(&id)

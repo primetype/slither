@@ -61,7 +61,8 @@ enum KemEagerRead<I: Identity> {
     /// build: ours, 0 decapsulations, parked uncounted (ruling 72).
     Local,
     /// Our provider failed the decapsulation (ruling 293): parked, and
-    /// counted as the entry's first attempt.
+    /// counted as one more attempt on the bytes the entry holds (its
+    /// first, on new bytes).
     DecapFault,
     /// hiss refused the peer's bytes: a silent drop.
     Malformed,
@@ -73,10 +74,13 @@ impl<I: Identity> Endpoint<I> {
     // ═══════════════════════════════════════════════════════════════════
 
     /// §6.5 steps 2 and 3 for a complete, mac1-valid, charged KEM message
-    /// 1: the hint check at 0 decapsulations, then the eager read for a
-    /// hinted source. A claim that names a pending dial goes to §6.6's
-    /// internal route; any other claim is demoted to the staged route, as
-    /// on the DH suites.
+    /// 1: the hint check at 0 decapsulations, then, for a hinted source,
+    /// ruling 293's bound ([`kem_eager_bound`](Self::kem_eager_bound): an
+    /// arrival whose entry has spent it on these bytes makes no
+    /// decapsulation, and the entry and the arrival go), then the eager
+    /// read. A claim that names a pending dial goes to §6.6's internal
+    /// route; any other claim is demoted to the staged route, as on the DH
+    /// suites.
     pub(super) fn kem_route_initiation(
         &mut self,
         now: Instant,
@@ -88,7 +92,10 @@ impl<I: Identity> Endpoint<I> {
             self.park_initiation(now, src, sender_index, msg1);
             return;
         }
-        match self.kem_eager_read(msg1) {
+        let Some(attempt) = self.kem_eager_bound(src, msg1) else {
+            return;
+        };
+        match self.kem_eager_read(msg1, attempt) {
             KemEagerRead::Local => self.park_initiation(now, src, sender_index, msg1),
             KemEagerRead::DecapFault => self.park_eager_decap_fault(now, src, sender_index, msg1),
             KemEagerRead::Malformed => {}
@@ -105,8 +112,9 @@ impl<I: Identity> Endpoint<I> {
 
     /// The eager read: one decapsulation through hiss. The operator labels
     /// are the KEM path's own (`no_trace_label_names_the_step_trait` pins
-    /// the classical responder label to its two sites).
-    fn kem_eager_read(&mut self, msg1: &[u8]) -> KemEagerRead<I> {
+    /// the classical responder label to its two sites). `attempt` is the
+    /// attempt a decapsulation fault here counts as, traced with it.
+    fn kem_eager_read(&mut self, msg1: &[u8], attempt: u8) -> KemEagerRead<I> {
         let (provider, our_key) = match self.identity.open() {
             Ok(opened) => opened,
             Err(error) => {
@@ -147,7 +155,7 @@ impl<I: Identity> Endpoint<I> {
                     target: "slither::io",
                     verb = "handle_datagram",
                     stage = "read_msg1_intro",
-                    attempt = 1u8,
+                    attempt,
                     %error,
                     "our provider failed message 1's static-key decapsulation"
                 );
@@ -181,7 +189,7 @@ impl<I: Identity> Endpoint<I> {
             Arrival::Refreshed(id) => id,
             Arrival::Dropped => return,
         };
-        self.count_eager_decap_fault(id, msg1);
+        self.count_decap_fault(id, msg1);
     }
 
     // ═══════════════════════════════════════════════════════════════════

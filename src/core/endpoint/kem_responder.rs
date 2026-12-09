@@ -239,23 +239,32 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
-    /// Ruling 293 on §6.5's eager hint-set read (slice S7): a decapsulation
-    /// fault there has parked the entry `id` with these bytes, and it
-    /// counts as that entry's first attempt under
-    /// [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS) ("parks the
-    /// entry, as the eager path's other local faults already do, and the
-    /// fault counts as the entry's first attempt"). The same bytes
-    /// arriving again on the eager path add one to the count rather than
-    /// reset it, as the staged read's rule does.
-    pub(super) fn count_eager_decap_fault(&mut self, id: IntroId, msg1: &[u8]) {
-        let digest = msg1_digest(msg1);
-        let seen = match self.kem.decap_faults.get(&id) {
-            Some(&(prior, n)) if prior == digest => n,
-            _ => 0,
-        };
+    /// Ruling 293's count, one more for a decapsulation fault on entry `id`
+    /// holding the bytes `msg1` now: a row that counts other bytes starts
+    /// again at 1. The two paths that count outside the staged read call
+    /// it.
+    ///
+    /// * §6.5's eager hint-set read (slice S7): a decapsulation fault there
+    ///   has parked the entry with these bytes, and it counts as that
+    ///   entry's first attempt under
+    ///   [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS) ("parks the
+    ///   entry, as the eager path's other local faults already do, and the
+    ///   fault counts as the entry's first attempt"). The same bytes
+    ///   arriving again add one rather than reset the count, as the staged
+    ///   read's rule does, and an arrival whose count has reached the bound
+    ///   makes no decapsulation
+    ///   ([`kem_eager_bound`](Self::kem_eager_bound)).
+    /// * The re-home walk (slice S9), as a PROVISIONAL working call: ruling
+    ///   293's State list names the staged read and the eager hint-set
+    ///   read, not the walk. The walk does not decapsulate a candidate
+    ///   whose count has reached the bound, and leaves the entry parked
+    ///   where ruling 293 discards an entry past its bound (PROVISIONAL
+    ///   too).
+    pub(super) fn count_decap_fault(&mut self, id: IntroId, msg1: &[u8]) {
+        let attempt = self.kem_decap_fault_count(id, msg1).saturating_add(1);
         self.kem
             .decap_faults
-            .insert(id, (digest, seen.saturating_add(1)));
+            .insert(id, (msg1_digest(msg1), attempt));
         let intros = &self.intros;
         self.kem
             .decap_faults
@@ -271,24 +280,40 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
-    /// Ruling 293's count, applied on the re-home walk (slice S9) as a
-    /// PROVISIONAL working call: ruling 293's State list names the staged
-    /// read and the eager hint-set read, not the walk. A decapsulation
-    /// fault on a candidate counts in that entry's row, one more on the
-    /// same bytes, a distinct message 1 starting again at 1. The walk does
-    /// not decapsulate a candidate whose count has reached
-    /// [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS), and leaves the
-    /// entry parked where ruling 293 discards an entry past its bound
-    /// (PROVISIONAL too).
-    pub(super) fn count_walk_decap_fault(&mut self, id: IntroId, msg1: &[u8]) {
-        let attempt = self.kem_decap_fault_count(id, msg1).saturating_add(1);
-        self.kem
-            .decap_faults
-            .insert(id, (msg1_digest(msg1), attempt));
-        let intros = &self.intros;
-        self.kem
-            .decap_faults
-            .retain(|id, _| intros.get(*id).is_some());
+    /// Ruling 293's bound on §6.5's eager hint-set read, checked before the
+    /// read opens our provider. The entry a hinted arrival from `src` would
+    /// refresh is the unconsumed one parked from `src`; its count is read
+    /// for the arriving bytes `msg1`, so a distinct message 1 reads 0.
+    ///
+    /// Below [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS), or with no
+    /// entry parked from `src`, answers `Some(attempt)`: the attempt a
+    /// decapsulation fault on this read counts as. At the bound the arrival
+    /// makes no decapsulation, as the staged read's attempt past the bound
+    /// makes none: the entry is discarded with its fault row (ruling 293:
+    /// "Exceeding the bound discards the entry"), the arrival is dropped,
+    /// nothing is sent or traced, and this answers `None`. Applying the
+    /// bound on this path, dropping the arrival with the entry and tracing
+    /// nothing are PROVISIONAL (a working call: no ruling states what
+    /// becomes of an arrival at the bound).
+    pub(super) fn kem_eager_bound(&mut self, src: SocketAddr, msg1: &[u8]) -> Option<u8> {
+        let Some(id) = self.intros.unconsumed_at(src) else {
+            return Some(1);
+        };
+        let faults = self.kem_decap_fault_count(id, msg1);
+        if faults < constants::kem::DECAP_ATTEMPTS {
+            return Some(faults.saturating_add(1));
+        }
+        self.kem.decap_faults.remove(&id);
+        let discarded = self.intros.remove(id);
+        // An unconsumed entry is `Parked`, and a parked entry holds no
+        // guard state (see the DH refusal arm in `read_identity_as`).
+        debug_assert!(
+            discarded
+                .as_ref()
+                .is_none_or(|e| e.guard_pin.is_none() && e.guard_settled()),
+            "a parked chain holds no guard state"
+        );
+        None
     }
 
     // ═══════════════════════════════════════════════════════════════════

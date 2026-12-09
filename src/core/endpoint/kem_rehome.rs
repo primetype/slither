@@ -227,7 +227,7 @@ impl<I: Identity> Endpoint<I> {
                 match self.kem_walk_read(&msg1) {
                     KemWalkRead::Local => return KemCandidate::Local,
                     KemWalkRead::DecapFault => {
-                        self.count_walk_decap_fault(x, &msg1);
+                        self.count_decap_fault(x, &msg1);
                         return KemCandidate::Local;
                     }
                     KemWalkRead::Malformed => {
