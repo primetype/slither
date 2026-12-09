@@ -169,7 +169,6 @@ impl<C: SessionKeys> Connection<C> {
     /// The endpoint's abandon signal for the attempt whose index is
     /// `our_index`: drops that attempt's session silently. A no-op if the
     /// dial resolved, or if another attempt (or none) is installed.
-    #[allow(dead_code)] // INTEGRATION (S6/S10): its callers are the S6 tests and S10's driver.
     pub(crate) fn abandon_kem_attempt(&mut self, our_index: u32) {
         let Some(dial) = self.kem_dial else {
             return;
@@ -196,7 +195,6 @@ impl<C: SessionKeys> Connection<C> {
     /// cores then disagree for good. For the same reason the driver
     /// delivers a queued `KemDialSignal::Abandon` before the connection's
     /// next datagram.
-    #[allow(dead_code)] // INTEGRATION (S6/S10): its callers are the S6 tests and S10's driver.
     pub(crate) fn take_kem_acknowledged(&mut self) -> Option<u32> {
         self.kem_dial
             .as_mut()

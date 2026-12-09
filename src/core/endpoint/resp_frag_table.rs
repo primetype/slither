@@ -76,7 +76,6 @@ impl RespFragTable {
 
     /// Test-only: set the bound and the lifetime.
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S6): its callers are the S6 tests.
     pub(crate) fn set_limits(&mut self, cap: usize, ttl: Duration) {
         self.cap = cap.max(1);
         self.ttl = ttl;
@@ -146,7 +145,6 @@ impl RespFragTable {
     }
 
     /// The partials held (tests and memory measurement).
-    #[allow(dead_code)] // INTEGRATION (S6): its callers are the S6 tests.
     pub(crate) fn len(&self) -> usize {
         self.partials.len()
     }

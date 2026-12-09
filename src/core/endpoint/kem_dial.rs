@@ -109,9 +109,6 @@ impl<I: Identity> Endpoint<I> {
     /// give-up shape. 0 DH, 0 KEM operations; `AlreadyConnected` from the
     /// same one map (ruling 297 RD2: "a dial is in flight until it ends
     /// under item 1").
-    // INTEGRATION (S6): its callers are the S6 tests, and `mint_pending`
-    // once its KEM refusal is replaced by this dispatch.
-    #[allow(dead_code)]
     pub(crate) fn mint_kem_pending(
         &mut self,
         now: Instant,
@@ -432,7 +429,6 @@ impl<I: Identity> Endpoint<I> {
     /// `false`, changing nothing, unless `our_index` is the current
     /// attempt's installed session (a late acknowledgement of an abandoned
     /// attempt resolves nothing: RD3).
-    #[allow(dead_code)] // INTEGRATION (S6/S10): its callers are the S6 tests and S10's driver.
     pub(crate) fn kem_acknowledged(
         &mut self,
         _now: Instant,
@@ -457,14 +453,12 @@ impl<I: Identity> Endpoint<I> {
 
     /// The next signal for a dial's connection, oldest first (slice S10's
     /// driver drains it; the tests drain it by hand).
-    #[allow(dead_code)] // INTEGRATION (S6/S10): its callers are the S6 tests and S10's driver.
     pub(crate) fn take_kem_dial_signal(&mut self) -> Option<KemDialSignal> {
         self.kem_dials.signals.pop_front()
     }
 
     /// Test-only: attempts built so far for a KEM dial.
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S6): its callers are the S6 tests.
     pub(crate) fn kem_dial_attempts(&self, conn: ConnectionId) -> Option<usize> {
         self.kem_dials.dials.get(&conn).map(|dial| dial.attempts)
     }
@@ -473,7 +467,6 @@ impl<I: Identity> Endpoint<I> {
     /// table (both provisional, see [`RespFragTable`]); they hold for every
     /// later attempt of the dial. `false` if `conn` is not a KEM dial.
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S6): its callers are the S6 tests.
     pub(crate) fn kem_dial_set_partial_limits(
         &mut self,
         conn: ConnectionId,
@@ -491,7 +484,6 @@ impl<I: Identity> Endpoint<I> {
 
     /// Test-only: message-2 partials held for a KEM dial's attempt.
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S6): its callers are the S6 tests.
     pub(crate) fn kem_dial_partials(&self, conn: ConnectionId) -> Option<usize> {
         self.kem_dials.dials.get(&conn).map(|dial| dial.table.len())
     }
