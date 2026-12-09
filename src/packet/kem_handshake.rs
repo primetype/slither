@@ -90,29 +90,34 @@
 //! [`SessionKeys`]: crate::packet::SessionKeys
 //! [`HandshakeSteps<P>`]: crate::packet::HandshakeSteps
 
-// Ruling 222's form: the seam's only callers are tests until the endpoint
-// core drives a KEM handshake, so the lint stays live in the test build.
-#![cfg_attr(not(test), allow(dead_code))]
-
+// Everything below serves only the crate's tests: the KEM stamps name the
+// suite traits directly, so the library itself uses none of it.
+#[cfg(test)]
 use hiss::curve::Curve;
+#[cfg(test)]
 use hiss::noise::Claimed;
 
+#[cfg(test)]
 use super::kem_suite::KemChannel;
+#[cfg(test)]
 use crate::constants;
 
 /// A KEM suite's static public key: the parameter set's encapsulation key,
 /// whose encoding mac1 keys on.
+#[cfg(test)]
 pub(crate) type KemPublicKeyFor<K> = <<K as KemChannel>::Kem as Curve>::PublicKey;
 
 /// The initiator's static as message 1 claims it, as hiss hands it over: a
 /// `Claimed` value, and a KEM suite's `Handshake::ClaimedStatic`. Read
 /// only through `unverified()`, and only to refuse, until the session is
 /// confirmed (ruling 291).
+#[cfg(test)]
 pub(crate) type ClaimedStatic<K> = Claimed<KemPublicKeyFor<K>>;
 
 /// Message 1's 12-byte payload (§5.2's timestamp) as a hiss `Claimed`, a
 /// KEM suite's `Handshake::ClaimedPayload`: it is the claimed
 /// initiator's word until the session is confirmed (ruling 291).
+#[cfg(test)]
 pub(crate) type ClaimedPayload = Claimed<[u8; constants::MSG1_PAYLOAD_LEN]>;
 
 /// A test-only **alias** with no items of its own: a KEM
