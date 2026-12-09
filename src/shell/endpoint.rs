@@ -310,6 +310,10 @@ where
     /// The default deliberately lets a never-used session quiesce. Keeping
     /// one open is an explicit per-connection decision rather than an
     /// endpoint-wide side effect of having dialled it once.
+    ///
+    /// On a [`kem_channel!`](crate::kem_channel) suite the dial resolves one
+    /// round trip later, and a crossed dial has a known gap: see
+    /// [`connect_with`](Endpoint::connect_with)'s "On the KEM suites".
     pub fn connect(
         &self,
         remote: SocketAddr,
