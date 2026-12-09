@@ -177,16 +177,19 @@ pub enum IntroError {
     /// reject.
     ///
     /// **Decapsulation faults are bounded where the read decapsulates**:
-    /// two retries after the first attempt (ruling 293). The attempt after
-    /// the third decapsulation fault makes no decapsulation, **discards the
-    /// entry** and reports this variant with no handle — so `Local` without
-    /// a handle no longer means a retry can succeed. An [`Identity::open`]
-    /// or responder-build fault is not counted, on any suite, and never
-    /// discards the entry. So on a suite whose read is a DH no bound
-    /// applies at all, and on any suite a read that keeps failing before
-    /// the decapsulation is retried without a bound: the entry stays
-    /// parked until it is consumed, dropped, evicted or expires
-    /// (`INTRO_TTL`).
+    /// two retries after the first attempt (ruling 293). After the third
+    /// decapsulation fault on the same bytes, the next read that reaches
+    /// the decapsulation is past the bound: it **discards the entry** and
+    /// reports this variant with no handle (ruling 293: "Exceeding the
+    /// bound discards the entry and reports `IntroError::Local`, never
+    /// `Malformed`"); as the core builds it, that attempt makes no
+    /// decapsulation. So `Local` without a handle no longer means a retry
+    /// can succeed. An [`Identity::open`] or responder-build fault is not
+    /// counted, on any suite, and never discards the entry: on a suite
+    /// whose read is a DH no bound applies at all, and on any suite a read
+    /// that keeps failing before the decapsulation is retried without a
+    /// bound. The entry then stays parked until it is consumed, dropped,
+    /// evicted or expires (`INTRO_TTL`).
     ///
     /// Reporting this as
     /// [`Malformed`](IntroError::Malformed) would tell the application the
