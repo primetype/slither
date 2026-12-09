@@ -530,11 +530,11 @@ impl<I: Identity> Endpoint<I> {
             }
             // KEM arm, built by slice SG2; unreached since slice S5.
             // A KEM suite's read dispatches to `read_kem_claim` above,
-            // before this `match`, so a KEM claim never arrives here. Kept as the fail-closed refusal: were it
-            // reached, the entry is destroyed and the verb answers
-            // `Malformed`. Never reached on a DH suite: its `KemOnlyOf`
-            // witness is `Never`, read off the sealed family tied to the
-            // curve.
+            // before this `match`, so a KEM claim never arrives here.
+            // Kept as the fail-closed refusal: were it reached, the entry
+            // is destroyed and the verb answers `Malformed`. Never reached
+            // on a DH suite: its `KemOnlyOf` witness is `Never`, read off
+            // the sealed family tied to the curve.
             Ok((ByFamily::Kem(..), _)) | Err(_) => {
                 // Ruling 72, the other half: the peer's bytes are at fault,
                 // 1 DH is spent and the verdict is definitive — so this arm
