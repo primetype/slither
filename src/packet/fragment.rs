@@ -33,7 +33,7 @@
 
 use packtool::{Packed, Packet};
 
-use super::kem_suite::{KemChannel, init_frag_len, resp_frag_len};
+use super::kem_suite::{init_frag_len, resp_frag_len};
 use super::{Channel, Mac1Key};
 use crate::constants::{self, MAX_DATAGRAM, kem};
 
@@ -174,12 +174,17 @@ const _: () = assert!(frag_count(2208, kem::RESP_FRAG_OVERHEAD) == kem::MLKEM768
 // The writers
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Split a Noise message 1 into `K::INIT_FRAG_COUNT` `INIT_FRAG` datagrams,
+/// Split a Noise message 1 into the suite's `INIT_FRAG` count of datagrams,
 /// in `frag_index` order, each sealed with mac1 under `responder_mac1` —
 /// the **responder's** static, the recipient's. Ruling 289.
 ///
 /// `None` iff `msg1.len() != K::MSG1_LEN`. Never panics.
-pub(crate) fn frame_init_frags<K: KemChannel>(
+///
+/// Bound on [`Channel`] rather than `KemChannel` (slice S6, as slice S5 did
+/// for [`frame_resp_frags`]) so the endpoint core, generic over its
+/// identity's suite, can call it; the count is computed from the same two
+/// inputs `KemChannel::INIT_FRAG_COUNT` is.
+pub(crate) fn frame_init_frags<K: Channel>(
     sender_index: u32,
     msg1: &[u8],
     responder_mac1: &Mac1Key,
@@ -187,7 +192,7 @@ pub(crate) fn frame_init_frags<K: KemChannel>(
     frame_frags(
         msg1,
         K::MSG1_LEN,
-        K::INIT_FRAG_COUNT,
+        frag_count(K::MSG1_LEN, kem::INIT_FRAG_OVERHEAD),
         init_frag_len::<K>,
         |frag_index| Packet::pack(&InitFragHeader::new(sender_index, frag_index)),
         responder_mac1,

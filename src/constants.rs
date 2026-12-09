@@ -868,6 +868,40 @@ pub(crate) mod kem {
     /// arrive again.
     pub(crate) const DECAP_ATTEMPTS: u8 = 3;
 
+    /// Ruling 297 item 3's re-dial schedule on the KEM suites: the nominal
+    /// interval after each of the seven attempts, in milliseconds. Attempts
+    /// start at 0, 1, 3, 7, 15, 31 and 63 s after `connect()`; the seventh
+    /// waits 64 s and the dial ends where an eighth would fire. Each
+    /// interval also takes §5.5's `U[0, RETRANSMIT_JITTER_MAX]` (ruling 297
+    /// item 3: "Keep 0 to 333 ms"). Fixed constants of the KEM suites, not
+    /// part of the `TimingProfile` (ruling 297), and the classical
+    /// `RETRANSMIT_BASE` / `HANDSHAKE_GIVEUP` are untouched by them.
+    ///
+    /// Slice S6. The SPEC text for it is a proposal beside §5.5 step 2.
+    pub(crate) const DIAL_INTERVALS_MS: [u64; DIAL_ATTEMPTS] =
+        [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000];
+
+    /// Ruling 297 item 3: seven attempts, never an eighth.
+    pub(crate) const DIAL_ATTEMPTS: usize = 7;
+
+    /// The sum of [`DIAL_INTERVALS_MS`]: a dial that is never answered ends
+    /// at 127 s plus the seven jitter draws (ruling 297: "between 127 s and
+    /// about 129.3 s").
+    pub(crate) const DIAL_NOMINAL_END_MS: u64 = 127_000;
+
+    // Ruling 297's numbers, tied at compile time: the intervals double from
+    // 1 s, and they sum to 127 s.
+    const _: () = {
+        let mut i = 0;
+        let mut sum = 0;
+        while i < DIAL_ATTEMPTS {
+            assert!(DIAL_INTERVALS_MS[i] == 1_000 << i);
+            sum += DIAL_INTERVALS_MS[i];
+            i += 1;
+        }
+        assert!(sum == DIAL_NOMINAL_END_MS);
+    };
+
     // ── Compile-time ties (rulings 288, 289) ──────────────────────────────
     //
     // Ruling 288 item 2: the KEM codes take none of the DH family's codes

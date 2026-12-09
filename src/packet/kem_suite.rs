@@ -400,6 +400,13 @@ macro_rules! __kem_channel_impl {
                 <= u8::BITS as usize,
             "the reassembly table's bitmap holds at most 8 INIT_FRAGs"
         );
+        // The initiator's message-2 table (slice S6) keeps one bit per
+        // `RESP_FRAG` in a `u8` bitmap likewise.
+        const _: () = assert!(
+            <$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT
+                <= u8::BITS as usize,
+            "the message-2 reassembly table's bitmap holds at most 8 RESP_FRAGs"
+        );
     };
 }
 
