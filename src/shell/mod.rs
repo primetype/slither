@@ -121,6 +121,7 @@ pub mod wire;
 mod connection;
 mod driver;
 mod endpoint;
+mod kem_accept;
 mod shared;
 mod staged;
 mod stream;

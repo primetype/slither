@@ -218,6 +218,16 @@ impl StaticMap {
         Some((key, entry))
     }
 
+    /// The canonical §2.4 octets of the static a connection's row is keyed
+    /// on, if it holds one. Reads only (slice S10: the KEM shell takes a
+    /// confirmed session's static from the row its confirmation wrote).
+    pub(crate) fn key_of_connection(&self, conn: ConnectionId) -> Option<&[u8]> {
+        self.entries
+            .iter()
+            .find(|(_, e)| e.conn == conn)
+            .map(|(k, _)| k.as_slice())
+    }
+
     /// §6.5's hint set: **the pending tables' dialled addresses alone**.
     ///
     /// A projection, not a stored set. §17.4 defines the hint set as being

@@ -76,6 +76,7 @@ pub(crate) mod intro_queue;
 pub(crate) mod kem_dial;
 mod kem_rehome;
 pub(crate) mod kem_responder;
+mod kem_shell_reads;
 mod kem_tiebreak;
 mod psk_trace;
 pub(crate) mod resp_frag_table;

@@ -122,6 +122,10 @@ use super::shared::{
 use super::staged::Intro;
 use super::wire::Wire;
 
+/// The KEM family's half of the driver (slice S10): the core's KEM pulls,
+/// drained every turn in their binding order, and the accept handles.
+mod kem;
+
 /// A guard against a core that re-emits for ever. §16.4's drain terminates
 /// in `Timeout`; a core that does not is a bug, and this turns it into a
 /// named panic rather than a CI hang.
@@ -189,6 +193,8 @@ pub(crate) struct Driver<I: Identity, W: Wire> {
     /// a genuine spin re-fires immediately forever. `Cell` because
     /// [`deadline`](Self::deadline) takes `&self`.
     overdue_streak: std::cell::Cell<u32>,
+    /// The KEM family's state (slice S10); empty on a DH endpoint.
+    kem: kem::KemDriverState<I>,
 }
 
 impl<I: Identity + 'static, W: Wire> Driver<I, W> {
@@ -207,6 +213,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
             conns: BTreeMap::new(),
             ready: VecDeque::new(),
             waiting: VecDeque::new(),
+            kem: kem::KemDriverState::default(),
         }
     }
 
@@ -363,6 +370,9 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
     /// `ConnectError::Local` rather than to a frozen endpoint. Loud beats
     /// silent in both directions.
     fn serve(&mut self) -> Vec<Outgoing> {
+        if kem::is_kem::<I>() {
+            return self.serve_kem();
+        }
         let mut out = Vec::new();
         let mut settled = false;
 
@@ -940,6 +950,9 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
     // ═══════════════════════════════════════════════════════════════════
 
     fn handle_datagram(&mut self, src: SocketAddr, datagram: &[u8]) {
+        if kem::is_kem::<I>() {
+            return self.handle_datagram_kem(src, datagram);
+        }
         let now = now();
         let disposition = self
             .shell
@@ -968,6 +981,9 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
     }
 
     fn handle_timeout(&mut self) {
+        if kem::is_kem::<I>() {
+            return self.handle_timeout_kem();
+        }
         let now = now();
         // **F1's detector.** Recorded so `deadline` can tell an *overdue*
         // timer — legitimate, and the ordinary case after the clock advances
@@ -1177,6 +1193,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
             // The loop's own liveness check reads the count; this variant
             // exists only to wake the `select!`.
             Command::HandlesGone => {}
+            Command::Kem(command) => self.handle_kem_command(command),
         }
     }
 

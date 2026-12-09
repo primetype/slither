@@ -1057,6 +1057,8 @@ pub(crate) enum Command<I: Identity> {
     Dirty(ConnectionId),
     /// The last handle went away (§16.3, §15.4's endpoint-dropped row).
     HandlesGone,
+    /// The KEM family's verbs (slice S10; crate-private, provisional names).
+    Kem(super::kem_accept::KemCommand<I>),
 }
 
 #[cfg(test)]

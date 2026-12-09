@@ -1,0 +1,227 @@
+//! The KEM responder's accept handle (slice S10; rulings 292 and 296).
+//!
+//! **Crate-private, every name a working name.** Ruling 292's first open
+//! point leaves the names of the KEM rungs, the final verb and the handle
+//! to the slice's API review; the publication slice decides what becomes
+//! public. Nothing here is re-exported.
+//!
+//! On the post-quantum suites the last staged verb writes message 2 and
+//! returns this handle at once (ruling 292 item 1). The handle **mirrors
+//! `Connecting`**: it is a future, it keeps the driver alive (ruling 62's
+//! test: a future that changes protocol state when dropped is a handle),
+//! and dropping it cancels silently — the unconfirmed session is
+//! discarded, its place in ruling 296's bound is freed, and nothing is
+//! transmitted (ruling 292, decided 2026-12-07). It resolves to
+//! `Ok(Connection)` at confirmation — the first record from the initiator
+//! that opens under the session's receive half and is fresh — and to
+//! [`UnconfirmedError::NeverConfirmed`] at any of ruling 296 item 5's
+//! never-confirmed endings, or when the driver stops. **A `Connection`
+//! always means a proven peer** (ruling 292 item 2): none exists before
+//! confirmation.
+//!
+//! The stall this handle can see is bounded by the unconfirmed lifetime
+//! (ruling 292 open point 8: a consequence, not a choice; provisional 4 s,
+//! `constants::kem::UNCONFIRMED_LIFETIME`). Applications keep calling
+//! `accept()` in a loop and `spawn_local` each handle, as diallers already
+//! await `Connecting` (ruling 292's accepted residual; the public text is
+//! the publication slice's).
+//!
+//! The face is written once, as [`Answering::poll_confirmed`] over a shared
+//! slot (ruling 53's split by cost: a cell plus a waker, like
+//! `PendingSlot`); `Future` is that function. There is no `Stream` or
+//! `AsyncRead` adapter over handles, so ruling 58 has no object here.
+
+// INTEGRATION (S10): reached only by crate-internal KEM suites until the
+// publication slice, and by this slice's tests once they are declared.
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+use tokio::sync::oneshot;
+
+use crate::core::{ConnectionId, IntroId};
+use crate::error::AcceptError;
+use crate::identity::Identity;
+
+use super::connection::Connection;
+use super::shared::{Command, Shell};
+
+/// What an accept handle resolves to when its session never confirms.
+///
+/// **One plain case**, as ruling 292 open point 3 recommends ("one plain
+/// variant, with no split by cause"); the open point is not yet decided,
+/// so this shape is provisional. The core's five causes (`core::endpoint::unconfirmed::NeverConfirmed`) stay
+/// crate-private; the driver's stop answers the same value (ruling 292:
+/// the handle's error "needs no `EndpointDropped`"). Not a variant of any
+/// public enum: ruling 61 keeps those closed, and the publication slice
+/// decides whether §18.1 gains a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum UnconfirmedError {
+    /// The initiator never confirmed the session; nothing was delivered.
+    #[error("the inbound session was never confirmed by its initiator")]
+    NeverConfirmed,
+}
+
+/// An accept handle's resolution slot.
+pub(crate) enum AnsweringOutcome<I: Identity> {
+    /// Message 2 is out; the session waits for confirmation.
+    Waiting,
+    /// Confirmed: the `Connection` the driver built, waiting to be handed over.
+    Ready(Connection<I::Suite>),
+    /// A never-confirmed ending, or the driver's stop.
+    Failed(UnconfirmedError),
+}
+
+/// The slot an accept handle and the driver share.
+pub(crate) struct AnsweringSlot<I: Identity> {
+    pub(crate) outcome: AnsweringOutcome<I>,
+    pub(crate) waker: Option<Waker>,
+}
+
+impl<I: Identity> AnsweringSlot<I> {
+    pub(crate) fn new() -> Self {
+        Self {
+            outcome: AnsweringOutcome::Waiting,
+            waker: None,
+        }
+    }
+}
+
+/// Resolve an accept handle's slot, then wake it, with the borrow released
+/// in between (the same order as `shared::resolve_slot`, for the same two
+/// reasons: the waker and the previous outcome's drop both run consumer
+/// code).
+pub(crate) fn resolve_answering<I: Identity>(
+    slot: &Rc<RefCell<AnsweringSlot<I>>>,
+    outcome: AnsweringOutcome<I>,
+) {
+    let (previous, waker) = {
+        let mut borrow = slot.borrow_mut();
+        let previous = std::mem::replace(&mut borrow.outcome, outcome);
+        (previous, borrow.waker.take())
+    };
+    drop(previous);
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+/// The KEM verbs on their way to the driver (one `Command` variant carries
+/// them all, so the classical command match gains one arm).
+pub(crate) enum KemCommand<I: Identity> {
+    /// The KEM final verb: write message 2 for a chain whose claim was
+    /// checked, and hand back the accept handle. Carries no static: the
+    /// `Connection`'s static is read at confirmation from the row the
+    /// confirmation wrote (rulings 290 and 291; see
+    /// `core::endpoint::kem_shell_reads`).
+    Answer {
+        id: IntroId,
+        reply: oneshot::Sender<Result<Answering<I>, AcceptError>>,
+    },
+    /// An accept handle was dropped while waiting: the core side was
+    /// already discarded, synchronously, by the drop; this releases the
+    /// driver's own entry.
+    Forget(ConnectionId),
+    /// Take one connection ruling 294's RD7 installed with no handle and no
+    /// dial waiting: the holding place while the form in which the
+    /// application receives such a connection is open (ruling 294 open
+    /// point 2). One item per call (ruling 58).
+    TakeUnclaimed(oneshot::Sender<Option<Connection<I::Suite>>>),
+}
+
+/// The accept handle (working name). See the module docs.
+#[must_use = "dropping the handle cancels the inbound session silently"]
+pub(crate) struct Answering<I: Identity> {
+    shell: Shell<I>,
+    slot: Rc<RefCell<AnsweringSlot<I>>>,
+    /// The connection id the core reserved at message 2. After the re-home
+    /// walk (slice S9) it may be a candidate's session rather than the
+    /// inspected chain's: the handle follows whatever id the final verb
+    /// returned.
+    conn: ConnectionId,
+    resolved: bool,
+}
+
+impl<I: Identity> Answering<I> {
+    pub(crate) fn new(
+        shell: Shell<I>,
+        slot: Rc<RefCell<AnsweringSlot<I>>>,
+        conn: ConnectionId,
+    ) -> Self {
+        shell.acquire();
+        Self {
+            shell,
+            slot,
+            conn,
+            resolved: false,
+        }
+    }
+
+    /// The connection id this handle waits on (crate-private; tests).
+    pub(crate) fn conn(&self) -> ConnectionId {
+        self.conn
+    }
+
+    /// The handle's one face (ruling 53: written once).
+    pub(crate) fn poll_confirmed(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Connection<I::Suite>, UnconfirmedError>> {
+        let mut slot = self.slot.borrow_mut();
+        match std::mem::replace(&mut slot.outcome, AnsweringOutcome::Waiting) {
+            AnsweringOutcome::Waiting => {
+                slot.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+            AnsweringOutcome::Ready(connection) => {
+                self.resolved = true;
+                Poll::Ready(Ok(connection))
+            }
+            AnsweringOutcome::Failed(error) => {
+                self.resolved = true;
+                Poll::Ready(Err(error))
+            }
+        }
+    }
+}
+
+impl<I: Identity> Future for Answering<I> {
+    type Output = Result<Connection<I::Suite>, UnconfirmedError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.get_mut().poll_confirmed(cx)
+    }
+}
+
+impl<I: Identity> std::fmt::Debug for Answering<I> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Answering").finish_non_exhaustive()
+    }
+}
+
+impl<I: Identity> Drop for Answering<I> {
+    fn drop(&mut self) {
+        let in_flight =
+            !self.resolved && matches!(self.slot.borrow().outcome, AnsweringOutcome::Waiting);
+        if in_flight {
+            // Ruling 296 item 5 (d): the session is discarded here, in the
+            // instant the handle dies, so its place in the bound is free
+            // before any verb issued after the drop. 0 KEM operations, and
+            // nothing is transmitted (the core's ending sends nothing).
+            {
+                let mut state = self.shell.state.borrow_mut();
+                let _discarded = state.endpoint.discard_unconfirmed(self.conn);
+                // §16.4's drain contract; this call emits nothing through
+                // `poll_output` (its outcome goes to the KEM queue, which
+                // the driver drains and ignores for a handle that is gone).
+                state.drain_endpoint();
+            }
+            self.shell.send(Command::Kem(KemCommand::Forget(self.conn)));
+        }
+        self.shell.release();
+    }
+}
