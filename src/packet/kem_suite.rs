@@ -28,7 +28,9 @@
 //! macros and [`KemChannel`] are `#[doc(hidden)] pub` because the expansion
 //! names them in the caller's crate (ruling 307 item 4). Nothing on the DH
 //! path calls any of them.
-//! Every name here is a working name (ruling 292 open point 1).
+//! Every name here is a working name: the macro spelling and the trait
+//! names are plan Q14, which ruling 307 records as open (*The public
+//! names*).
 //!
 //! # The fragment-index bound lives here, once
 //!
