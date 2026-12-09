@@ -895,9 +895,10 @@ pub(crate) mod kem {
     ///
     /// **PROVISIONAL, not a decision**: ruling 289 leaves the bound on the
     /// initiator's partials to be fixed by measurement, this lifetime is
-    /// chosen with it, and no measurement has fixed either yet. Its own constant, equal in value to and independent of the
-    /// responder's `FRAG_PARTIAL_TTL`: ruling 297, "No initiator timer is
-    /// related to any responder timer".
+    /// chosen with it, and no measurement has fixed either yet. Its own
+    /// constant, equal in value to and independent of the responder's
+    /// `FRAG_PARTIAL_TTL`: ruling 297, "No initiator timer is related to
+    /// any responder timer".
     pub(crate) const RESP_PARTIAL_TTL: Duration = Duration::from_millis(RESP_PARTIAL_TTL_MS);
     const RESP_PARTIAL_TTL_MS: u64 = 2_000;
 

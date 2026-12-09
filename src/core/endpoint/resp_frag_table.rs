@@ -20,12 +20,12 @@
 //! measurement before implementation", and no measurement has fixed it
 //! yet. At most [`RESP_PARTIALS_PER_ATTEMPT`] partials are held, the least
 //! complete evicted (on a tie, the one with the oldest last refresh, the
-//! tie-break ruling 289 item 5 takes for the responder's table), and a partial older than
-//! [`kem::RESP_PARTIAL_TTL`] is never completed and is removed at the next
-//! fragment. The ageing is
-//! **lazy**, checked when a fragment arrives, so the table adds no deadline
-//! and no step to ruling 76's ordered list; the memory it can hold is
-//! bounded by the cap and freed at the latest at the next retry.
+//! tie-break ruling 289 item 5 takes for the responder's table), and a
+//! partial older than [`kem::RESP_PARTIAL_TTL`] is never completed and is
+//! removed at the next fragment. The ageing is **lazy**, checked when a
+//! fragment arrives, so the table adds no deadline and no step to ruling
+//! 76's ordered list; the memory it can hold is bounded by the cap and
+//! freed at the latest at the next retry.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
