@@ -176,13 +176,17 @@ pub enum IntroError {
     /// reads the entry's newest bytes, and dropping it is §6.2's silent
     /// reject.
     ///
-    /// **Retries are bounded where the read decapsulates**: two retries
-    /// after the first attempt (ruling 293). The attempt past the bound
-    /// makes no decapsulation, **discards the entry** and reports this
-    /// variant with no handle — so `Local` without a handle no longer means
-    /// a retry can succeed. On a suite whose read is a DH no bound applies:
-    /// the entry stays parked until it is consumed, dropped, evicted or
-    /// expires (`INTRO_TTL`).
+    /// **Decapsulation faults are bounded where the read decapsulates**:
+    /// two retries after the first attempt (ruling 293). The attempt after
+    /// the third decapsulation fault makes no decapsulation, **discards the
+    /// entry** and reports this variant with no handle — so `Local` without
+    /// a handle no longer means a retry can succeed. An [`Identity::open`]
+    /// or responder-build fault is not counted, on any suite, and never
+    /// discards the entry. So on a suite whose read is a DH no bound
+    /// applies at all, and on any suite a read that keeps failing before
+    /// the decapsulation is retried without a bound: the entry stays
+    /// parked until it is consumed, dropped, evicted or expires
+    /// (`INTRO_TTL`).
     ///
     /// Reporting this as
     /// [`Malformed`](IntroError::Malformed) would tell the application the
