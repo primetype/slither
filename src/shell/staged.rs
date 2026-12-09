@@ -184,11 +184,11 @@ impl<I: Identity> Intro<I> {
     /// It does not tell whether the next read will decapsulate. After the
     /// last decapsulation fault the bound allows, the entry is still parked
     /// and the handle comes back; its next read decapsulates again only if
-    /// a newer message 1 has replaced the entry's bytes (which resets the
-    /// count), and otherwise is the attempt past the bound. This departs
-    /// from the letter of the recommendation ruling 293 records on that
-    /// open point, "the error carries the handle only when a retry is
-    /// possible".
+    /// a distinct newer message 1 has replaced the entry's bytes (which
+    /// resets the count; an identical re-arrival does not), and otherwise
+    /// is the attempt past the bound. This departs from the letter of the
+    /// recommendation ruling 293 records on that open point, "the error
+    /// carries the handle only when a retry is possible".
     ///
     /// The presence is read through `intro_source`, which reads the core's
     /// live state (ruling 71), as the driver's `prune_ready` and
@@ -251,10 +251,11 @@ impl<I: Identity> Intro<I> {
 ///
 /// Where the suite bounds its retries (its read is a decapsulation), the
 /// handle that comes back after the last fault the bound allows reads the
-/// entry once more: that read decapsulates only if a newer message 1 has
-/// replaced the entry's bytes meanwhile (which resets the count); otherwise
-/// it is the attempt past the bound, which discards the entry and reports
-/// `Local` with no handle.
+/// entry once more: that read decapsulates only if a distinct newer
+/// message 1 has replaced the entry's bytes meanwhile (which resets the
+/// count; an identical re-arrival does not); otherwise it is the attempt
+/// past the bound, which discards the entry and reports `Local` with no
+/// handle.
 ///
 /// Dropping this value drops the handle it carries, which is §6.2's silent
 /// reject, exactly as dropping the [`Intro`] would be.
