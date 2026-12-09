@@ -1942,3 +1942,54 @@ fn another_claim_under_another_psk_is_left_parked() {
     assert_eq!(r.ep.intro_source(y), Some(at(5002)), "Y left as found");
     assert_eq!(r.ep.intro_sender_index(y), Some(12), "Y's index");
 }
+
+/// The KEM final verb on a DH endpoint's checked (`Proven`) chain: `Stale`,
+/// the chain left as it is, and the classical `accept` then answers it.
+#[test]
+fn answer_kem_on_a_dh_chain_answers_stale_and_leaves_it() {
+    use crate::identity::SoftwareIdentity;
+    use crate::packet::ReferenceSuite;
+    use rand_chacha::ChaCha20Rng;
+    use rand_core::SeedableRng;
+
+    let dh = |seed: u8| -> SoftwareIdentity<ReferenceSuite> {
+        SoftwareIdentity::generate(ChaCha20Rng::from_seed([seed; 32])).expect("generate")
+    };
+    let t0 = Instant::now();
+    let res_addr = v4(10, 6, 0, 1, 6001);
+    let ini_addr = v4(10, 6, 0, 2, 6002);
+    let res_id = dh(1);
+    let res_pk = *res_id.public_static();
+    let mut ep = Endpoint::new(t0, Config::default(), res_id, [2; 32]);
+    let _ = drained(&mut ep);
+    let mut dialler = Endpoint::new(t0, Config::default(), dh(41), [42; 32]);
+    let (dconn, _dc) = dialler
+        .mint_pending(t0, res_addr, res_pk, ())
+        .expect("a DH dial is admitted");
+    dialler.start_attempt(t0, dconn);
+    let init = drained(&mut dialler).tx;
+    assert_eq!(init.len(), 1, "one Init");
+    assert_eq!(
+        ep.handle_datagram(t0, ini_addr, &init[0].data),
+        Disposition::Done
+    );
+    let ids: Vec<IntroId> = drained(&mut ep)
+        .other
+        .iter()
+        .filter_map(|o| match o {
+            Other::Intro(id, _) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 1, "one IntroReady");
+    let id = ids[0];
+    ep.read_identity(t0, id).expect("a classical read");
+    ep.authenticate(t0, id, ())
+        .expect("a classical authenticate");
+    let _ = drained(&mut ep);
+    assert_eq!(ep.answer_kem(t0, id), Err(AcceptError::Stale));
+    let d = drained(&mut ep);
+    assert!(d.tx.is_empty(), "nothing sent");
+    assert_eq!(ep.intro_source(id), Some(ini_addr), "the chain left");
+    assert!(ep.accept(t0, id).is_ok(), "the classical verb answers it");
+}
