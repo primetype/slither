@@ -164,6 +164,12 @@ impl<I: Identity> CheckedClaim<I> {
     /// at the per-decapsulation medians ruling 295 records from one
     /// device). After a walk the handle waits on the candidate's session,
     /// whose id the core returns.
+    ///
+    /// Dropping this future before the driver runs the verb rejects the
+    /// chain: message 2 is neither written nor sent, and nothing is spent.
+    /// Dropped after the driver ran it, the future drops the handle it was
+    /// about to return, with the effect of dropping that handle (see
+    /// `Answering`); message 2 is already out by then.
     pub(crate) async fn answer(mut self) -> Result<Answering<I>, AcceptError> {
         let shell = self.shell.clone();
         let id = self.id;

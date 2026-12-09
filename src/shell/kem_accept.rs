@@ -54,7 +54,8 @@ use super::shared::{Command, Shell};
 ///
 /// **One plain case**, as ruling 292 open point 3 recommends ("one plain
 /// variant, with no split by cause"); the open point is not yet decided,
-/// so this shape is provisional. The core's five causes (`core::endpoint::unconfirmed::NeverConfirmed`) stay
+/// so this shape is provisional. The core's five causes
+/// (`core::endpoint::unconfirmed::NeverConfirmed`) stay
 /// crate-private; the driver's stop answers the same value (ruling 292:
 /// the handle's error "needs no `EndpointDropped`"). Not a variant of any
 /// public enum: ruling 61 keeps those closed, and the publication slice

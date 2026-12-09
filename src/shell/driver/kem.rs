@@ -17,9 +17,10 @@
 //!   that connection**, `handle_timeout` included: a timer served first
 //!   would seal a probe on the abandoned session, which the responder
 //!   could still confirm (ruling 297 RD3). So it is drained right after
-//!   every endpoint call: between the endpoint's and the connections'
-//!   `handle_timeout`, and between the endpoint's and the connection's
-//!   `handle_datagram`.
+//!   the endpoint calls of `handle_datagram` and `handle_timeout` (between
+//!   the endpoint's and the connections' `handle_timeout`, and between the
+//!   endpoint's and the connection's `handle_datagram`), and at the start
+//!   of every pass of `serve`, before any connection is served.
 //! * `Connection::take_kem_acknowledged` — forwarded to
 //!   `Endpoint::kem_acknowledged` **before the next mutating call on the
 //!   endpoint**, i.e. right after the connection call that latched it.
@@ -27,12 +28,17 @@
 //!   one, which this order guarantees, so a refusal is a driver ordering
 //!   bug and is asserted.
 //! * `Endpoint::take_kem_outcome` — confirmations and never-confirmed
-//!   endings, FIFO. Drained to empty after every endpoint call and at every
-//!   pass of `serve`, so the queue holds at most one call's worth.
+//!   endings, FIFO. Drained to empty at the same points, and again after
+//!   the endpoint step and after each connection step of every `serve`
+//!   pass. An endpoint call made in a command arm, or on a handle's side
+//!   (a dropped accept handle's discard, a dropped `Connecting`'s
+//!   `Retired`), is drained at the start of the next `serve` pass, which
+//!   the driver runs before its next call on a connection; several
+//!   handle-side calls may queue more than one call's worth before then.
 //!
-//! No await sits between an endpoint call and its drain, so no application
-//! code runs in between: a handle can never observe a session the driver
-//! has been told about but has not dispatched.
+//! No await sits between an endpoint call the driver makes and its drain,
+//! so no application code runs in between: a handle can never observe a
+//! session the driver has been told about but has not dispatched.
 //!
 //! # Two parities, documented rather than changed
 //!
