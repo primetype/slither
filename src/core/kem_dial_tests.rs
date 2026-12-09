@@ -2022,3 +2022,50 @@ fn an_acknowledged_kem_session_dies_loudly() {
     acknowledged_session_dies_loudly::<k768::Suite>();
     acknowledged_session_dies_loudly::<k1024p::Suite>();
 }
+
+/// Ruling 299 item 2 with ruling 293: a forged complete message 2 spends
+/// the attempt and installs nothing, so the endpoint routes nothing to the
+/// connection on its index, and the retry has no session to abandon.
+fn forged_msg2_installs_nothing<S: Fx>() {
+    let mut p = pair::<S>(A_RNG);
+    let t0 = p.t0;
+    let (_conn, mut aconn, d) = dial(&mut p, t0);
+    let burst = d.frames();
+    let ai = init_index::<S>(&burst[0]);
+    let a_pk = p.a_pk.clone();
+    for f in &forged::<S>(0x5a5a_0001, ai, &a_pk) {
+        assert_eq!(
+            feed_a(&mut p.a, &mut aconn, t0 + ms(50), f),
+            (Disposition::Done, 0)
+        );
+    }
+    let (at, _burst2) = retry(&mut p);
+    assert_eq!(
+        p.a.take_kem_dial_signal(),
+        None,
+        "nothing was installed, nothing to abandon"
+    );
+    // A DATA datagram for attempt 1's index: the shape of B's last DATA
+    // in a completed exchange, readdressed (receiver_index at bytes 2..6).
+    let e = e2e(pair::<S>(A_RNG), false);
+    let mut data = e
+        .log
+        .iter()
+        .rev()
+        .find(|(_, s, d)| *s == Side::B && d[0] == 0x03)
+        .expect("a DATA")
+        .2
+        .clone();
+    data[2..6].copy_from_slice(&ai.to_le_bytes());
+    assert_eq!(
+        p.a.handle_datagram(at, addr(1), &data),
+        Disposition::Done,
+        "the spent attempt's index routes nothing"
+    );
+}
+
+#[test]
+fn a_forged_msg2_leaves_no_route_and_nothing_to_abandon() {
+    forged_msg2_installs_nothing::<k768::Suite>();
+    forged_msg2_installs_nothing::<k1024p::Suite>();
+}
