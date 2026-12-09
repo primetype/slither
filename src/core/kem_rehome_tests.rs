@@ -1870,3 +1870,35 @@ fn passed_stays_unread<S: Fx>() {
 fn a_candidate_passed_for_another_claim_stays_unread() {
     both!(passed_stays_unread);
 }
+
+fn fault_count_restarts<S: Fx>() {
+    let mut r = Rig::<S>::new(8);
+    let t0 = r.t0;
+    let xi = x::<S>();
+    let (c0, _) = chain(&mut r, t0, &xi, at(5001), 1, ts(100));
+    let (c1, _) = chain(&mut r, t0, &xi, at(5002), 2, ts(101));
+    let (xp, _) = candidate(&mut r, t0 + ms(1), &xi, at(5010), 10, ts(110));
+    r.counter.fail_next_decaps(1);
+    let call = r.answer(t0 + ms(2), c1);
+    assert_eq!(call.decaps, 1, "the first walk's faulted read");
+    assert_eq!(r.ep.kem_decap_faults(xp), 1, "counted once");
+    let (m2, _) = write1::<S>(&xi, &r.pk, ts(111), &S::k());
+    let d = r.feed(t0 + ms(3), at(5010), &frames::<S>(11, &m2, &r.pk));
+    assert!(d.other.is_empty(), "refreshed in place");
+    assert_eq!(r.ep.intro_sender_index(xp), Some(11), "the new bytes");
+    r.counter.fail_next_decaps(1);
+    let call = r.answer(t0 + ms(4), c0);
+    assert_eq!(call.decaps, 1, "the new bytes are decapsulated");
+    assert_eq!(
+        r.ep.kem_decap_faults(xp),
+        1,
+        "a distinct message 1 starts again at 1"
+    );
+}
+
+/// Ruling 293's count on the walk's reader follows the bytes: a candidate
+/// refreshed in place with a distinct message 1 starts again at 1.
+#[test]
+fn a_walk_fault_count_starts_again_at_one_on_new_bytes() {
+    both!(fault_count_restarts);
+}
