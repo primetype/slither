@@ -2260,3 +2260,26 @@ fn pins_at_an_in_place_completion<S: Fx>() {
 fn an_in_place_completion_neither_leaks_nor_double_releases_a_pin() {
     both!(pins_at_an_in_place_completion);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// An internal-route session that ends unconfirmed leaves no route
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The loser's internal-route session is reaped unconfirmed; the PING that
+/// would have confirmed it then arrives and routes nowhere: the session's
+/// index route went with it.
+fn no_route_after_an_internal_ending<S: Fx>() {
+    let mut x = crossing::<S>();
+    x.step1();
+    let msg2 = x.step2();
+    let ping = x.step3(&msg2);
+    let _ = x.l.timeout(x.t0 + ms(10) + secs(4));
+    assert_eq!(x.l.ep.unconfirmed().len(), 0, "reaped");
+    let (disp, _) = x.l.feed1(x.t0 + ms(10) + secs(4) + ms(1), x.w.at, &ping);
+    assert_eq!(disp, Disposition::Done, "no route to an ended session");
+}
+
+#[test]
+fn an_internal_session_ending_unconfirmed_leaves_no_route() {
+    both!(no_route_after_an_internal_ending);
+}
