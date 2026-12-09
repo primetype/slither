@@ -310,3 +310,76 @@
 //!     f(slither::shell::UnconfirmedError::NeverConfirmed);
 //! }
 //! ```
+//!
+//! # N14: the KEM identity and its ladder carry no `Send` bound
+//!
+//! Added after the slice's review. The software KEM identity over a
+//! generator that is not `Send` is an `Identity`, builds an endpoint, dials,
+//! and climbs the KEM ladder to its handle. The `const` item compiles only
+//! because the generator really is not `Send`: for a `Send` type both impls
+//! of `AmbiguousIfSend` apply and the item is ambiguous.
+//!
+//! Broken: a `Send` bound on the identity's `Identity` impl, its generator,
+//! the endpoint's builder or verbs, or a rung of the KEM ladder.
+//!
+//! ```
+//! use std::rc::Rc;
+//! use rand_chacha::ChaCha20Rng;
+//! use rand_chacha::rand_core::{SeedableRng, TryCryptoRng, TryRng};
+//! use slither::hiss::noise::{AesGcm, MlKem768, Sha512};
+//! use slither::prelude::*;
+//! mod pq {
+//!     use super::*;
+//!     slither::kem_channel! { pub S<MlKem768, AesGcm, Sha512>; }
+//! }
+//! /// ChaCha20 behind an `Rc`: the same stream, not `Send`.
+//! struct NotSendRng(ChaCha20Rng, Rc<()>);
+//! impl TryRng for NotSendRng {
+//!     type Error = std::convert::Infallible;
+//!     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+//!         self.0.try_next_u32()
+//!     }
+//!     fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+//!         self.0.try_next_u64()
+//!     }
+//!     fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+//!         self.0.try_fill_bytes(dst)
+//!     }
+//! }
+//! impl TryCryptoRng for NotSendRng {}
+//! trait AmbiguousIfSend<A> {
+//!     fn some_item() {}
+//! }
+//! impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+//! struct IsSend;
+//! impl<T: ?Sized + Send> AmbiguousIfSend<IsSend> for T {}
+//! const _: fn() = || {
+//!     let _ = <Id as AmbiguousIfSend<_>>::some_item;
+//! };
+//! type Id = slither::identity::SoftwareKemIdentity<pq::S, NotSendRng>;
+//! fn is_identity<I: slither::identity::Identity>() {}
+//! fn build(id: Id, wire: tokio::net::UdpSocket) -> Endpoint<Id> {
+//!     Endpoint::builder().identity(id).wire(wire).config(Config::new()).build()
+//! }
+//! async fn both_ends(
+//!     ep: Endpoint<Id>,
+//!     to: std::net::SocketAddr,
+//!     key: slither::identity::PublicKeyOf<Id>,
+//! ) {
+//!     if let Ok(dial) = ep.connect(to, key) {
+//!         let _ = dial.await;
+//!     }
+//!     let Some(intro) = ep.accept().await else { return };
+//!     let Ok(claimed) = intro.read_identity().await else { return };
+//!     let Ok(checked) = claimed.check_claim().await else { return };
+//!     let Ok(handle) = checked.answer().await else { return };
+//!     let _ = handle.await;
+//! }
+//! fn main() {
+//!     is_identity::<Id>();
+//!     let id = Id::generate(NotSendRng(ChaCha20Rng::from_seed([5; 32]), Rc::new(())))
+//!         .expect("an ML-KEM-768 identity");
+//!     assert_eq!(id.public_static().as_ref().len(), 1184);
+//!     let _ = (build, both_ends);
+//! }
+//! ```
