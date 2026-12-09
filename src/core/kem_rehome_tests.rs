@@ -1755,3 +1755,50 @@ fn t20<S: Fx>() {
 fn rehomed_confirmation_replaces_and_cancels_as_on_the_staged_route() {
     both!(t20);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Added after the mutation pass: properties no test above separates
+// ═══════════════════════════════════════════════════════════════════════
+
+/// An eager-demoted candidate (a `Claimed` entry holding a Claimed pin)
+/// that claims X and fails `complete()` under the chain's PSK is
+/// discarded through the path that releases its pin: none is left.
+#[test]
+fn a_demoted_candidate_failing_complete_releases_its_claimed_pin() {
+    type S = k1024p::Suite;
+    let xi = x::<S>();
+    let xk = key(&xi);
+    let (mut r, _core, c) = t7_setup::<S>();
+    let t0 = r.t0;
+    let (m, _) = write1::<S>(&xi, &r.pk, ts(101), &Psk::from_bytes([8; 32]));
+    let xp = r.park(t0 + ms(1), at(5003), 7, &m);
+    assert_eq!(r.ep.guard_pins(&xk), 2, "C's pin and the demoted X''s");
+    let call = r.answer(t0 + ms(2), c);
+    assert_eq!(call.decaps, 0, "the cached claim costs nothing");
+    assert_eq!(call.resp_to::<S>(at(5003)), 0, "X' not answered");
+    assert!(!r.present(xp), "X' discarded");
+    assert!(!r.present(c), "C gone");
+    assert_eq!(r.ep.guard_pins(&xk), 0, "both Claimed pins released");
+}
+
+fn demoted_guard_refused<S: Fx>() {
+    let xi = x::<S>();
+    let xk = key(&xi);
+    let (mut r, _core, c) = t7_setup::<S>();
+    let t0 = r.t0;
+    let (xp, _) = candidate(&mut r, t0 + ms(1), &xi, at(5003), 7, ts(101));
+    assert_eq!(r.ep.guard_pins(&xk), 2, "C's pin and the demoted X''s");
+    r.fill(&xk, 200);
+    let call = r.answer(t0 + ms(2), c);
+    assert_eq!(call.decaps, 0, "the cached claim costs nothing");
+    assert_eq!(call.resp_to::<S>(at(5003)), 0, "X' refused by the guard");
+    assert!(!r.present(xp), "X' discarded");
+    assert!(!r.present(c), "C gone");
+    assert_eq!(r.ep.guard_pins(&xk), 0, "both Claimed pins released");
+}
+
+/// The same for a demoted candidate the guard's check refuses.
+#[test]
+fn a_demoted_candidate_refused_by_the_guard_releases_its_claimed_pin() {
+    both!(demoted_guard_refused);
+}
