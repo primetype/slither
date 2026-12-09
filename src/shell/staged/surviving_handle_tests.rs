@@ -14,8 +14,9 @@
 //! Every read goes through the crate-private `read_identity_with_handle`,
 //! which exists on both layers of the slice, except
 //! `the_public_read_identity_rejects_the_entry_after_local`, which calls
-//! the public verb and uses its result only through `is_err()` and
-//! `drop`, so it compiles whichever error type the public verb returns.
+//! the public verb and uses its result only through `is_err()`, its
+//! error's `Display` and `drop`, so it compiles whichever error type the
+//! public verb returns.
 //!
 //! Real shell drivers over `testutil::Network` on tokio's paused clock:
 //! nothing sleeps, every instant is virtual and is `t0` plus a literal.
@@ -946,7 +947,8 @@ async fn the_error_displays_as_its_intro_error() {
 ///
 /// Broken: a public wrapper that forgets the handle instead of dropping
 /// it (the entry stays parked and the retransmit is replaced into it,
-/// never surfacing); the returned `Intro` still marked consumed.
+/// never surfacing); the returned `Intro` still marked consumed; a public
+/// wrapper that reports another error (`Malformed`) for the `Local`.
 #[tokio::test(start_paused = true)]
 async fn the_public_read_identity_rejects_the_entry_after_local() {
     local(async {
@@ -955,6 +957,11 @@ async fn the_public_read_identity_rejects_the_entry_after_local() {
         rig.fail.set(1);
         let r = intro.read_identity().await;
         assert!(r.is_err(), "T12: the public read fails on Local");
+        assert_eq!(
+            r.as_ref().err().map(ToString::to_string),
+            Some(IntroError::Local.to_string()),
+            "T12: the public read reports Local"
+        );
         drop(r);
         settle().await;
         assert!(!present(&shell, id), "T12: the entry is rejected");
