@@ -1626,3 +1626,132 @@ async fn a_retried_initiation_carries_a_newer_claimed_timestamp() {
     on_local(retried_timestamp::<Ik768cc>()).await;
     on_local(retried_timestamp::<Psk1024cc>()).await;
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// G6 What the rendered docs show
+// ═══════════════════════════════════════════════════════════════════════
+//
+// Added after the slice's review. `#[doc(hidden)]` changes nothing a
+// compiler or a running test can observe; it shows only in the rendered
+// docs and in the source text, so this test reads the source text. It
+// names no crate item.
+
+/// The source text of a file under `src/`, read at compile time.
+macro_rules! src_text {
+    ($path:literal) => {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/", $path))
+    };
+}
+
+/// The index of the one line of `text` whose trimmed form starts with
+/// `start`, with the file's lines.
+fn the_line<'a>(file: &str, text: &'a str, start: &str) -> (Vec<&'a str>, usize) {
+    let lines: Vec<&str> = text.lines().collect();
+    let at: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.trim().starts_with(start))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 1, "{file}: exactly one line starts `{start}`");
+    (lines, at[0])
+}
+
+/// The attributes directly above line `at`, doc comment lines skipped.
+fn attributes_above<'a>(lines: &[&'a str], at: usize) -> Vec<&'a str> {
+    lines[..at]
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .take_while(|l| l.starts_with("#[") || l.starts_with("///"))
+        .filter(|l| l.starts_with("#["))
+        .collect()
+}
+
+/// The plumbing the two exported macros reach is public only so that
+/// their expansion can name it, and stays out of the rendered docs: the
+/// `KemChannel`, `chunk_len`/`frag_count` and fragment-overhead
+/// re-exports, the four `__kem_*` helper macros, and `SoftwareKem`'s key
+/// type and five functions are each `#[doc(hidden)]`; the two macros a
+/// consumer writes are exported and not hidden.
+///
+/// Broken: any one of those `#[doc(hidden)]` removed (the item renders as
+/// public API), or one added to `kem_channel!` or `kem_channel_psk!` (the
+/// published macro disappears from the docs).
+#[test]
+fn the_kem_plumbing_stays_hidden_and_the_two_macros_render() {
+    const HIDDEN: &str = "#[doc(hidden)]";
+    const EXPORT: &str = "#[macro_export]";
+
+    let reexports = [
+        (
+            "src/packet/mod.rs",
+            src_text!("packet/mod.rs"),
+            "pub use self::fragment::{chunk_len, frag_count};",
+        ),
+        (
+            "src/packet/mod.rs",
+            src_text!("packet/mod.rs"),
+            "pub use self::kem_suite::KemChannel;",
+        ),
+        (
+            "src/constants.rs",
+            src_text!("constants.rs"),
+            "pub use self::kem::{INIT_FRAG_OVERHEAD, RESP_FRAG_OVERHEAD};",
+        ),
+    ];
+    for (file, text, statement) in reexports {
+        let (lines, at) = the_line(file, text, statement);
+        assert!(
+            attributes_above(&lines, at).contains(&HIDDEN),
+            "{file}: `{statement}` is not {HIDDEN}"
+        );
+    }
+
+    let stamps = src_text!("packet/kem_suite.rs");
+    for helper in [
+        "__kem_channel_impl",
+        "__kem_handshake_impl",
+        "__kem_write_msg1",
+        "__kem_complete",
+    ] {
+        let start = format!("macro_rules! {helper} {{");
+        let (lines, at) = the_line("src/packet/kem_suite.rs", stamps, &start);
+        let attributes = attributes_above(&lines, at);
+        assert!(
+            attributes.contains(&HIDDEN) && attributes.contains(&EXPORT),
+            "{helper}!: {attributes:?}, expected {HIDDEN} and {EXPORT}"
+        );
+    }
+    for published in ["kem_channel", "kem_channel_psk"] {
+        let start = format!("macro_rules! {published} {{");
+        let (lines, at) = the_line("src/packet/kem_suite.rs", stamps, &start);
+        let attributes = attributes_above(&lines, at);
+        assert!(
+            attributes.contains(&EXPORT) && !attributes.contains(&HIDDEN),
+            "{published}!: {attributes:?}, expected {EXPORT} and not {HIDDEN}"
+        );
+    }
+
+    let identity = src_text!("identity/kem.rs");
+    let (lines, at) = the_line("src/identity/kem.rs", identity, "pub trait SoftwareKem:");
+    let close = at
+        + lines[at..]
+            .iter()
+            .position(|l| *l == "}")
+            .expect("src/identity/kem.rs: the end of `pub trait SoftwareKem`");
+    let items: Vec<usize> = (at + 1..close)
+        .filter(|&i| {
+            let l = lines[i].trim();
+            l.starts_with("type ") || l.starts_with("fn ")
+        })
+        .collect();
+    assert_eq!(items.len(), 6, "SoftwareKem: a key type and five functions");
+    for i in items {
+        assert!(
+            attributes_above(&lines, i).contains(&HIDDEN),
+            "SoftwareKem: `{}` is not {HIDDEN}",
+            lines[i].trim()
+        );
+    }
+}
