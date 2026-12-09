@@ -843,6 +843,30 @@ pub(crate) mod kem {
     /// partial's.
     pub(crate) const FRAG_PARTIAL_TTL: Duration = Duration::from_millis(FRAG_PARTIAL_TTL_MS);
 
+    const UNCONFIRMED_LIFETIME_MS: u64 = 4_000;
+
+    /// How long an unconfirmed responder session lives, counted from its
+    /// message 2. Ruling 296 item 2 ("a few probe timeouts"); its op2
+    /// recommends "a fixed local default stated as a number of no-sample
+    /// probe timeouts".
+    ///
+    /// **PROVISIONAL, not a decision**: ruling 296 lists the lifetime under
+    /// "To be fixed by measurement", and no measurement has fixed it yet.
+    /// 4 s covers a round trip and a few no-sample probe timeouts (about
+    /// 1 s each under the v1 profile). The endpoint's bound on
+    /// unconfirmed sessions is derived from it and from ruling 302's bucket
+    /// (`unconfirmed::default_cap`). Tests set their own.
+    pub(crate) const UNCONFIRMED_LIFETIME: Duration =
+        Duration::from_millis(UNCONFIRMED_LIFETIME_MS);
+
+    /// Decapsulations one parked message 1 may spend on its static key: the
+    /// first attempt and ruling 293's "2 retries after the first attempt".
+    /// The attempt that would exceed it makes none, discards the entry and
+    /// reports `Local`. The count resets when §6.3 replaces the entry's
+    /// bytes with a newer, distinct message 1, not when the same bytes
+    /// arrive again.
+    pub(crate) const DECAP_ATTEMPTS: u8 = 3;
+
     // ── Compile-time ties (rulings 288, 289) ──────────────────────────────
     //
     // Ruling 288 item 2: the KEM codes take none of the DH family's codes

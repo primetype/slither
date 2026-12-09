@@ -70,11 +70,13 @@ pub(crate) mod guard;
 // the other's file.
 pub(crate) mod handshake;
 pub(crate) mod intro_queue;
+pub(crate) mod kem_responder;
 pub(crate) mod routing;
 pub(crate) mod staged;
 pub(crate) mod tables;
 #[cfg(test)]
 mod tests;
+pub(crate) mod unconfirmed;
 
 // Ruling 284's clock-horizon acceptance tests. This declaration first
 // claimed the file was "authored separately from the deadline
@@ -222,6 +224,10 @@ pub(crate) struct Endpoint<I: Identity> {
     /// gate dropped from one that failed mac1.
     #[cfg(test)]
     kem_mac1_checks: u64,
+    /// The KEM responder's state: ruling 296's unconfirmed set, ruling
+    /// 293's fault counts, and the outcomes slice S10's shell drains (KEM
+    /// endpoints only; empty on a DH endpoint). Slice S5.
+    kem: self::kem_responder::KemResponder<I>,
     guard: TimestampGuard,
     indices: IndexTables,
     statics: StaticMap,
@@ -252,6 +258,7 @@ impl<I: Identity> Endpoint<I> {
         let our_mac1 = Mac1Key::derive(&our_static_bytes);
         let intros = IntroQueue::new(config.intro_queue_cap(), config.intro_max_per_source());
         let bucket = IntroBucket::new(now, config.intro_rate(), config.intro_burst());
+        let kem = self::kem_responder::KemResponder::new(config.intro_rate(), config.intro_burst());
         // Sized from the suite's message 1. On a DH suite the table is
         // built the same way, allocates nothing, and is never given a
         // fragment.
@@ -273,6 +280,7 @@ impl<I: Identity> Endpoint<I> {
             frags,
             #[cfg(test)]
             kem_mac1_checks: 0,
+            kem,
             guard: TimestampGuard::default(),
             indices: IndexTables::default(),
             statics: StaticMap::default(),
@@ -459,8 +467,12 @@ impl<I: Identity> Endpoint<I> {
         // KEM endpoints only (`None` on a DH endpoint, whose table is
         // empty): the earliest message-1 partial expiry.
         let frags = self.frags.next_deadline();
+        // KEM endpoints only (empty on a DH endpoint): ruling 296's reap of
+        // unconfirmed responder sessions, a member §16.5's sentence above
+        // does not list either (slice S5; SPEC.md is not amended for it).
+        let unconfirmed = self.kem.next_deadline();
 
-        [pendings, intros, orphans, frags]
+        [pendings, intros, orphans, frags, unconfirmed]
             .into_iter()
             .flatten()
             .min()
@@ -943,10 +955,30 @@ impl<I: Identity> Endpoint<I> {
                 Disposition::Done
             }
             KemInbound::RespFrag { .. } => Disposition::Done,
-            KemInbound::Data { header, .. } => match self.indices.session(header.receiver_index) {
-                Some(conn) => Disposition::ForConnection(conn),
-                None => Disposition::Done,
-            },
+            KemInbound::Data {
+                header,
+                ad,
+                ciphertext,
+            } => {
+                // Slice S5: an unconfirmed session's route is reserved in
+                // the index table from message 2, so the set is asked first;
+                // no connection exists behind that route yet.
+                if let Some(done) = self.kem_unconfirmed_data(
+                    now,
+                    src,
+                    header.receiver_index,
+                    header.counter,
+                    ad,
+                    ciphertext,
+                    datagram,
+                ) {
+                    return done;
+                }
+                match self.indices.session(header.receiver_index) {
+                    Some(conn) => Disposition::ForConnection(conn),
+                    None => Disposition::Done,
+                }
+            }
         }
     }
 
@@ -1155,6 +1187,12 @@ impl<I: Identity> Endpoint<I> {
         // fragment arrived `FRAG_PARTIAL_TTL` ago is removed, emitting
         // nothing (ruling 289 item 10). No other step reads the table.
         self.frags.expire(now);
+
+        // (2b) KEM endpoints only: ruling 296's reap of unconfirmed
+        // responder sessions (slice S5; SPEC.md does not rank this step
+        // yet). Silent: it removes state, drops each session's route, sends
+        // nothing.
+        self.reap_unconfirmed(now);
 
         // (3) §17.1 mitigation (ii).
         self.guard.age_orphans(now);

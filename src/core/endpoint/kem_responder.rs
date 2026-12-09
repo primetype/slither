@@ -1,0 +1,622 @@
+//! The KEM responder's staged ladder, from a parked message 1 to a
+//! confirmed, installed connection (slice S5; rulings 290, 291, 292, 293,
+//! 294, 296, 298, 301).
+//!
+//! Every arm here is a **new function** beside the classical ladder in
+//! `staged.rs`, reached by a dispatch on the family at the classical verb's
+//! entry (or, for the message-1 read, just after the responder machine is
+//! built, so the provider-open code and its operator labels stay single).
+//! Nothing in this file runs on a DH suite.
+//!
+//! | rung | verb | DH | KEM (here) |
+//! |---|---|---|---|
+//! | 1 | `read_identity` | `es`, Claimed pin | one decapsulation, Claimed pin; a provider fault is `Local`, retried within ruling 293's bound |
+//! | 2 | `authenticate` | `ss`, guard admits, provisional record, KeyHolder pin | `complete`, the guard **checked** on the claim (ruling 298 item 1), **nothing written** |
+//! | 3 | final verb | message 2, static row, record committed, connection | message 2 once as `RESP_FRAG`s, the session held unconfirmed, the Claimed pin released |
+//! | 4 | — | — | at the first opened, window-fresh record: the confirmation value, record+commit, KeyHolder pin, LIVE row, the connection born at the confirming source |
+
+use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::time::Instant;
+
+use hiss::noise::HandshakeError;
+
+use crate::constants;
+use crate::core::connection::session::Session;
+use crate::core::{
+    Connection, ConnectionId, Disposition, EndpointOutput, EstablishedSession, Role, Timestamp,
+    Transmit,
+};
+use crate::error::{AcceptError, AuthError, IntroError};
+use crate::identity::{Identity, PskOf, PublicKeyOf};
+use crate::packet::fragment::{frag_count, frame_resp_frags};
+use crate::packet::{ByFamily, Channel, Handshake, HandshakeSteps, Mac1Key};
+
+use super::Endpoint;
+use super::guard::{ChainPin, PinKind};
+use super::staged::{ChainState, IntroId, ResponderRead};
+use super::tables::{StaticEntry, StaticState};
+use super::unconfirmed::{NeverConfirmed, UnconfirmedSession, UnconfirmedSet, default_cap};
+
+/// hiss's responder machine for this identity's suite and provider.
+pub(crate) type ResponderOf<I> =
+    <<I as Identity>::Suite as Handshake>::Responder<<I as Identity>::Provider>;
+
+/// The KEM chain's rung after `complete()`: the claim checked against the
+/// guard, nothing written (ruling 292 item 3: this is **not** `Proven`).
+pub(crate) struct KemChecked<I: Identity> {
+    /// hiss's read-through responder state; `write_message_2` consumes it.
+    pub(crate) read: ResponderRead<I>,
+    /// The claimed static, read through hiss's `unverified` view.
+    pub(crate) claimed: PublicKeyOf<I>,
+    /// The claimed timestamp, read through hiss's `unverified` view.
+    pub(crate) timestamp: Timestamp,
+}
+
+/// What a KEM endpoint hands the shell outside the `poll_output` drain.
+///
+/// A pull queue rather than a new `EndpointOutput` variant: `routing.rs`'s
+/// inline test fixture matches `EndpointOutput` exhaustively, so a new
+/// variant would mean editing an existing test. Slice S10 wires the shell
+/// to it.
+#[allow(dead_code)] // INTEGRATION (S5/S10): read by the S5 tests and S10's driver.
+pub(crate) enum KemOutcome<C: crate::packet::SessionKeys> {
+    /// The session confirmed: here is its connection, born at the
+    /// confirmation instant at the confirming source, which has already
+    /// processed the confirming record.
+    Confirmed(ConnectionId, Box<Connection<C>>),
+    /// The session ended without confirmation; nothing was sent.
+    NeverConfirmed(ConnectionId, NeverConfirmed),
+}
+
+/// The KEM responder's endpoint state (empty on a DH endpoint).
+pub(crate) struct KemResponder<I: Identity> {
+    /// Ruling 296's set.
+    pub(crate) unconfirmed: UnconfirmedSet<I::Suite, PublicKeyOf<I>>,
+    /// Ruling 293's per-entry fault count, keyed on the entry and a digest
+    /// of the message 1 bytes it counts: a §6.3 replacement by a newer,
+    /// distinct message 1 resets it, the same bytes arriving again do not
+    /// (ruling 293: "each replacement is a distinct message 1"). A side
+    /// table so `IntroEntry` keeps its shape. A row may outlive its entry
+    /// (an expiry, a reject or an eviction does not prune it; the next
+    /// fault does): it is never applied to another entry, because an
+    /// `IntroId` is never reused, and the table holds at most the intro
+    /// queue's cap plus one rows.
+    decap_faults: HashMap<IntroId, (u64, u8)>,
+    outcomes: VecDeque<KemOutcome<I::Suite>>,
+    scratch: Vec<u8>,
+}
+
+impl<I: Identity> KemResponder<I> {
+    /// The provisional lifetime and bound (see
+    /// [`UNCONFIRMED_LIFETIME`](constants::kem::UNCONFIRMED_LIFETIME) and
+    /// [`default_cap`]), the bound derived from the endpoint's bucket
+    /// settings.
+    pub(crate) fn new(intro_rate: u32, intro_burst: u32) -> Self {
+        let lifetime = constants::kem::UNCONFIRMED_LIFETIME;
+        Self {
+            unconfirmed: UnconfirmedSet::new(
+                default_cap(intro_rate, intro_burst, lifetime),
+                lifetime,
+            ),
+            decap_faults: HashMap::new(),
+            outcomes: VecDeque::new(),
+            scratch: Vec::new(),
+        }
+    }
+
+    /// The reaper's deadline: a member of the endpoint's `Timeout`.
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        self.unconfirmed.next_deadline()
+    }
+}
+
+/// The wire bytes of message 1's canonical first copies: one copy of each
+/// fragment index (ruling 301 item 2). Every genuine fragment has the exact
+/// length its index prescribes (ruling 289's gate), so the total is the
+/// suite's.
+fn msg1_canonical_wire<C: Channel>() -> u64 {
+    let count = frag_count(C::MSG1_LEN, constants::kem::INIT_FRAG_OVERHEAD);
+    let total = count
+        .saturating_mul(constants::kem::INIT_FRAG_OVERHEAD)
+        .saturating_add(C::MSG1_LEN);
+    u64::try_from(total).unwrap_or(u64::MAX)
+}
+
+/// A digest of a parked message 1's bytes, for ruling 293's reset rule. Not
+/// a security function: a collision can only keep a count that should
+/// have reset (fewer decapsulations, never more).
+fn msg1_digest(msg1: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    msg1.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl<I: Identity> Endpoint<I> {
+    // ═══════════════════════════════════════════════════════════════════
+    // Rung 1: the claim (ruling 293)
+    // ═══════════════════════════════════════════════════════════════════
+
+    /// The KEM arm of `read_identity_as`, entered once the responder
+    /// machine is built: one decapsulation through hiss.
+    ///
+    /// `Err(HandshakeError::Crypto(_))` is our provider's fault (ruling
+    /// 293): `Local`, the entry kept parked and unconsumed, retried within
+    /// [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS) decapsulations
+    /// per message 1. The attempt that would exceed the bound makes no
+    /// decapsulation, discards the entry and answers `Local` (ruling 293:
+    /// "Exceeding the bound discards the entry and reports
+    /// `IntroError::Local`").
+    /// Every other error is the peer's: `Malformed`, discarded. No retry
+    /// touches the bucket.
+    pub(super) fn read_kem_claim(
+        &mut self,
+        id: IntroId,
+        verb: &'static str,
+        responder: ResponderOf<I>,
+        msg1: &[u8],
+    ) -> Result<PublicKeyOf<I>, IntroError> {
+        let digest = msg1_digest(msg1);
+        let faults = match self.kem.decap_faults.get(&id) {
+            Some(&(seen, n)) if seen == digest => n,
+            _ => 0,
+        };
+        if faults >= constants::kem::DECAP_ATTEMPTS {
+            // The attempt past the bound: no decapsulation. A parked entry
+            // holds no guard state (see the DH refusal arm in
+            // `read_identity_as`).
+            self.kem.decap_faults.remove(&id);
+            let _discarded = self.intros.remove(id);
+            return Err(IntroError::Local);
+        }
+        match <I::Suite as HandshakeSteps<I::Provider>>::read_msg1_intro(responder, msg1) {
+            Ok((claimed, mid)) => {
+                self.kem.decap_faults.remove(&id);
+                // Ruling 290: read for refusal (the guard pin) and to be
+                // shown to the application as a claim, never stored as the
+                // peer's.
+                let claimed = <I::Suite as Handshake>::static_view(&claimed).clone();
+                let key = claimed.as_ref().to_vec();
+                self.intros.consume(id);
+                let Some(entry) = self.intros.get_mut(id) else {
+                    debug_assert!(false, "the chain was present at the top of this verb");
+                    return Err(IntroError::Expired);
+                };
+                // §17.1 / ruling 77: a Claimed pin, which never creates an
+                // entry and moves no orphan clock; released at message 2.
+                let pinned = self.guard.pin(&key, PinKind::Claimed);
+                entry.state = ChainState::Claimed {
+                    mid: Box::new(mid),
+                    claimed: claimed.clone(),
+                };
+                if pinned {
+                    entry.guard_pin = Some(ChainPin {
+                        key,
+                        kind: PinKind::Claimed,
+                    });
+                }
+                Ok(claimed)
+            }
+            Err(HandshakeError::Crypto(error)) => {
+                let attempt = faults.saturating_add(1);
+                tracing::warn!(
+                    target: "slither::io",
+                    verb,
+                    stage = "read_msg1_intro",
+                    attempt,
+                    %error,
+                    "our provider failed message 1's static-key decapsulation"
+                );
+                self.kem.decap_faults.insert(id, (digest, attempt));
+                let intros = &self.intros;
+                self.kem
+                    .decap_faults
+                    .retain(|id, _| intros.get(*id).is_some());
+                Err(IntroError::Local)
+            }
+            Err(_) => {
+                self.kem.decap_faults.remove(&id);
+                let _discarded = self.intros.remove(id);
+                Err(IntroError::Malformed)
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Rung 2: complete, and the guard checked on the claim (ruling 298)
+    // ═══════════════════════════════════════════════════════════════════
+
+    /// `authenticate` on a KEM suite: `complete()` with the PSK, then
+    /// ruling 298 item 1's check on the claimed timestamp. Writes nothing:
+    /// no guard record, no pin promotion (rulings 290, 298).
+    ///
+    /// Answers the claimed static and the claimed timestamp; the shell's
+    /// mapping of these is slice S10's.
+    pub(super) fn authenticate_kem(
+        &mut self,
+        now: Instant,
+        id: IntroId,
+        psk: PskOf<I>,
+    ) -> Result<(PublicKeyOf<I>, Timestamp), AuthError> {
+        if matches!(
+            self.intros.get(id).map(|entry| &entry.state),
+            Some(ChainState::Parked)
+        ) {
+            // Ruling 75's shape: drive the skipped read here.
+            self.read_identity_as(id, "authenticate")
+                .map_err(|e| match e {
+                    IntroError::Local => AuthError::Local,
+                    IntroError::Malformed => AuthError::HandshakeFailed,
+                    IntroError::Expired
+                    | IntroError::Evicted
+                    | IntroError::Internal
+                    | IntroError::EndpointDropped => AuthError::Expired,
+                })?;
+        }
+
+        let (mid, claimed) = {
+            let entry = self.intros.get_mut(id).ok_or(AuthError::Expired)?;
+            match &entry.state {
+                ChainState::KemChecked { state } => {
+                    return Ok((state.claimed.clone(), state.timestamp));
+                }
+                ChainState::Claimed { .. } => {}
+                _ => return Err(AuthError::Expired),
+            }
+            match ::core::mem::replace(&mut entry.state, ChainState::Poisoned) {
+                ChainState::Claimed { mid, claimed } => (mid, claimed),
+                other => {
+                    entry.state = other;
+                    return Err(AuthError::Expired);
+                }
+            }
+        };
+
+        let Ok((payload, read)) = <I::Suite as HandshakeSteps<I::Provider>>::complete(*mid, &psk)
+        else {
+            // A tampered tail, or a wrong PSK on pqIKpsk1: the peer's
+            // bytes, so the chain ends.
+            self.discard_chain(now, id);
+            return Err(AuthError::HandshakeFailed);
+        };
+        let timestamp = match <I::Suite as Handshake>::payload_by_family(payload) {
+            // Ruling 298 item 1: read through the claim, for refusal only.
+            ByFamily::Kem(claimed_payload, _) => Timestamp::decode(claimed_payload.unverified()),
+            ByFamily::Dh(..) => {
+                debug_assert!(false, "a DH suite never reaches the KEM ladder");
+                self.discard_chain(now, id);
+                return Err(AuthError::HandshakeFailed);
+            }
+        };
+        let key = claimed.as_ref().to_vec();
+        if !self.guard.admits(&key, timestamp) {
+            tracing::debug!(
+                target: "slither::policy",
+                event = "guard_replay",
+                ?id,
+                "a claimed initiation failed §17.1's timestamp guard"
+            );
+            // Nothing was written, so nothing is reverted; the Claimed pin
+            // is released with the chain.
+            self.discard_chain(now, id);
+            return Err(AuthError::Replay);
+        }
+
+        let Some(entry) = self.intros.get_mut(id) else {
+            return Err(AuthError::Expired);
+        };
+        entry.state = ChainState::KemChecked {
+            state: Box::new(KemChecked {
+                read,
+                claimed: claimed.clone(),
+                timestamp,
+            }),
+        };
+        self.intros.mark_read(id);
+        Ok((claimed, timestamp))
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Rung 3: message 2, and the session held unconfirmed (rulings 290,
+    // 292, 296, 301)
+    // ═══════════════════════════════════════════════════════════════════
+
+    /// The KEM final verb (its public name is slice S10's: ruling 292's first open point):
+    /// write message 2 once, as `RESP_FRAG`s to message 1's source, and
+    /// hold the session unconfirmed. Answers the connection id reserved for
+    /// it; **no `Connection` exists** until confirmation (ruling 292 item
+    /// 2).
+    ///
+    /// Keyed on the family before anything else and never reaching §5.4's
+    /// three-valued rule: no `Replaced`, no `Contested`, no tie-break
+    /// action on a claim (rulings 290, 294). Writes no static row and no
+    /// guard record. Every refusal after the chain was taken ends it
+    /// through `discard_chain`: stage-0 slot freed, Claimed pin released,
+    /// nothing sent.
+    #[allow(dead_code)] // INTEGRATION (S5/S10): its callers are the S5 tests and S10's handle.
+    pub(crate) fn answer_kem(
+        &mut self,
+        now: Instant,
+        id: IntroId,
+    ) -> Result<ConnectionId, AcceptError> {
+        let (state, src, peer_index) = {
+            let Some(entry) = self.intros.get_mut(id) else {
+                return Err(AcceptError::Stale);
+            };
+            if !matches!(entry.state, ChainState::KemChecked { .. }) {
+                // Left exactly as it is, as `accept` leaves a chain that
+                // is not `Proven`.
+                return Err(AcceptError::Stale);
+            }
+            let ChainState::KemChecked { state } =
+                ::core::mem::replace(&mut entry.state, ChainState::Poisoned)
+            else {
+                return Err(AcceptError::Stale);
+            };
+            (state, entry.src, entry.sender_index)
+        };
+        let KemChecked {
+            read,
+            claimed,
+            timestamp,
+        } = *state;
+
+        // §16.6: sub-seed before index, as on every birth path.
+        let sub_seed = self.mint_conn_seed();
+        let our_index = self.indices.mint(&mut self.rng);
+
+        let Ok((msg2, end)) = <I::Suite as HandshakeSteps<I::Provider>>::write_msg2(read) else {
+            self.discard_chain(now, id);
+            return Err(AcceptError::Stale);
+        };
+        let pending = match <I::Suite as Handshake>::end_by_family(end) {
+            ByFamily::Kem(pending, _) => pending,
+            ByFamily::Dh(..) => {
+                debug_assert!(false, "a DH suite never reaches the KEM ladder");
+                self.discard_chain(now, id);
+                return Err(AcceptError::Stale);
+            }
+        };
+        let (seal, open) =
+            <I::Suite as Handshake>::into_unverified_halves(pending, self.epoch_size());
+
+        // Ruling 289: each RESP_FRAG's mac1 is keyed on the recipient's
+        // static, which here is the **claimed** one: a use of the claim
+        // the protocol itself requires, not a decision on it.
+        let claimed_mac1 = Mac1Key::derive(claimed.as_ref());
+        let Some(frags) = frame_resp_frags::<I::Suite>(our_index, peer_index, &msg2, &claimed_mac1)
+        else {
+            self.discard_chain(now, id);
+            return Err(AcceptError::Stale);
+        };
+
+        let conn = self.next_connection_id();
+        // The index is the session's only route, and taking it here keeps
+        // it out of `mint`'s reach.
+        self.indices.insert_session(our_index, conn);
+        let answer_seq = self.kem.unconfirmed.take_answer_seq();
+
+        // The chain is done: its stage-0 slot is freed and its Claimed pin
+        // released "when message 2 is written" (ruling 290); it holds no
+        // record to revert.
+        self.discard_chain(now, id);
+
+        let msg2_sent = frags
+            .iter()
+            .map(|f| u64::try_from(f.len()).unwrap_or(u64::MAX))
+            .fold(0u64, u64::saturating_add);
+        let session = Session::install(
+            now,
+            EstablishedSession {
+                seal,
+                open,
+                our_index,
+                peer_index,
+                anchor: src,
+            },
+        );
+        let record = UnconfirmedSession::new(
+            conn,
+            sub_seed,
+            session,
+            src,
+            claimed,
+            timestamp,
+            now,
+            answer_seq,
+            msg1_canonical_wire::<I::Suite>(),
+            msg2_sent,
+        );
+        if let Some(evicted) = self.kem.unconfirmed.insert(record) {
+            self.end_unconfirmed(evicted, NeverConfirmed::Evicted);
+        }
+
+        // Message 2, once, to message 1's source: the only bytes this
+        // session emits before confirmation (ruling 301 item 1).
+        for data in frags {
+            self.emit(EndpointOutput::Transmit(Transmit { to: src, data }));
+        }
+        Ok(conn)
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Rung 4: confirmation (rulings 290, 291, 294, 296, 298, 300, 301)
+    // ═══════════════════════════════════════════════════════════════════
+
+    /// A Data packet addressed to an unconfirmed session. `None` iff
+    /// `our_index` names none (the caller then routes as before).
+    ///
+    /// A record that does not open, or that the window refuses, is dropped
+    /// and changes nothing (ruling 290). The first that opens mints the
+    /// confirmation value, and with it, in this order: the guard record
+    /// written and committed in one step (ruling 298 item 3: the maximum),
+    /// a key-holder pin, the LIVE row with this timestamp as its basis, and
+    /// the connection born **now** at the confirming source with no roam,
+    /// to which the confirming datagram is then delivered as an ordinary
+    /// receive (ruling 300: install pin first, then the record).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn kem_unconfirmed_data(
+        &mut self,
+        now: Instant,
+        src: SocketAddr,
+        our_index: u32,
+        counter: u64,
+        ad: &[u8],
+        ciphertext: &[u8],
+        datagram: &[u8],
+    ) -> Option<Disposition> {
+        if !self.kem.unconfirmed.contains(our_index) {
+            return None;
+        }
+        let mut scratch = ::core::mem::take(&mut self.kem.scratch);
+        let confirmation = self.kem.unconfirmed.open_confirming(
+            now,
+            our_index,
+            counter,
+            ad,
+            ciphertext,
+            &mut scratch,
+        );
+        self.kem.scratch = scratch;
+        let Some(confirmation) = confirmation else {
+            return Some(Disposition::Done);
+        };
+        let Some(confirmed) = self.kem.unconfirmed.release(confirmation) else {
+            debug_assert!(false, "the session the value was minted on is held");
+            return Some(Disposition::Done);
+        };
+
+        let key = confirmed.peer_static.as_ref().to_vec();
+        if self.statics.get(&key).is_some() {
+            // Ruling 294's RD5 (replacement at confirmation) is slice S7's.
+            self.indices.remove_session(our_index);
+            self.kem.outcomes.push_back(KemOutcome::NeverConfirmed(
+                confirmed.conn,
+                NeverConfirmed::AwaitsReplacement,
+            ));
+            return Some(Disposition::Done);
+        }
+
+        // Rulings 290 and 298 item 3: record and commit in one step; the
+        // entry is created if it was evicted or aged out meanwhile.
+        let record = self.guard.record(&key, confirmed.timestamp, now);
+        self.guard.commit(record);
+        // Ruling 290: the key-holder pin is taken after the record exists.
+        // `Retired` releases it, as for every LIVE row.
+        let _pinned = self.guard.pin(&key, PinKind::KeyHolder);
+        self.statics.insert(
+            key,
+            StaticEntry {
+                conn: confirmed.conn,
+                state: StaticState::Live,
+                dialled: None,
+                replacement_basis: Some(confirmed.timestamp),
+                guard_exempt: false,
+            },
+        );
+
+        let session = EstablishedSession {
+            anchor: src,
+            ..confirmed.established
+        };
+        // Ruling 301's KEM credit (message 1's canonical bytes credited and
+        // message 2 charged when `src` is message 1's source) needs a KEM
+        // constructor of `AnchorCredit`, which awaits the maintainer's
+        // word. Until then the classical entry point arms the connection
+        // with `AnchorCredit::dh`'s zero credit on a KEM suite, and the
+        // delivery below credits the confirming datagram alone.
+        let _ = (
+            confirmed.msg1_src,
+            confirmed.msg1_credit,
+            confirmed.msg2_sent,
+        );
+        let mut born = Connection::established(now, confirmed.sub_seed, session, Role::Responder);
+        born.handle_datagram(now, src, datagram);
+        self.kem
+            .outcomes
+            .push_back(KemOutcome::Confirmed(confirmed.conn, Box::new(born)));
+        Some(Disposition::Done)
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Endings without confirmation (ruling 296 item 5)
+    // ═══════════════════════════════════════════════════════════════════
+
+    /// Ruling 296's reaper: a silent step of `handle_timeout`.
+    pub(super) fn reap_unconfirmed(&mut self, now: Instant) {
+        for session in self.kem.unconfirmed.reap(now) {
+            self.end_unconfirmed(session, NeverConfirmed::Reaped);
+        }
+    }
+
+    /// Ending (d), the application's accept handle dropped (S10 wires it).
+    #[allow(dead_code)] // INTEGRATION (S10): the shell's handle drop calls it.
+    pub(crate) fn discard_unconfirmed(&mut self, conn: ConnectionId) -> bool {
+        match self.kem.unconfirmed.remove_by_conn(conn) {
+            Some(session) => {
+                self.end_unconfirmed(session, NeverConfirmed::Discarded);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Every ending sends nothing (ruling 296 item 4): the route is
+    /// dropped and the cause queued for the shell.
+    fn end_unconfirmed(
+        &mut self,
+        session: UnconfirmedSession<I::Suite, PublicKeyOf<I>>,
+        cause: NeverConfirmed,
+    ) {
+        self.indices.remove_session(session.our_index());
+        self.kem
+            .outcomes
+            .push_back(KemOutcome::NeverConfirmed(session.conn(), cause));
+    }
+
+    /// The next KEM outcome, oldest first (S10 drains it).
+    #[allow(dead_code)] // INTEGRATION (S5/S10): its callers are the S5 tests and S10's driver.
+    pub(crate) fn take_kem_outcome(&mut self) -> Option<KemOutcome<I::Suite>> {
+        self.kem.outcomes.pop_front()
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Test readers
+    // ═══════════════════════════════════════════════════════════════════
+
+    /// Test-only: the unconfirmed set.
+    #[cfg(test)]
+    #[allow(dead_code)] // INTEGRATION (S5): its callers are the S5 tests.
+    pub(crate) fn unconfirmed(&self) -> &UnconfirmedSet<I::Suite, PublicKeyOf<I>> {
+        &self.kem.unconfirmed
+    }
+
+    /// Test-only: set ruling 296's bound and lifetime.
+    #[cfg(test)]
+    #[allow(dead_code)] // INTEGRATION (S5): its callers are the S5 tests.
+    pub(crate) fn set_unconfirmed_limits(&mut self, cap: usize, lifetime: std::time::Duration) {
+        self.kem.unconfirmed.set_limits(cap, lifetime);
+    }
+
+    /// Test-only: ruling 293's fault count on the entry's current bytes.
+    #[cfg(test)]
+    #[allow(dead_code)] // INTEGRATION (S5): its callers are the S5 tests.
+    pub(crate) fn kem_decap_faults(&self, id: IntroId) -> u8 {
+        let digest = self.intros.get(id).map(|e| msg1_digest(&e.msg1));
+        match (self.kem.decap_faults.get(&id), digest) {
+            (Some(&(seen, n)), Some(digest)) if seen == digest => n,
+            _ => 0,
+        }
+    }
+
+    /// Test-only: record and commit a guard entry for `key` at `now`, as
+    /// a confirmation does, without a handshake (fills the guard's
+    /// unpinned tier for the recency test, ruling 298's mitigation (iii)).
+    #[cfg(test)]
+    #[allow(dead_code)] // INTEGRATION (S5): its callers are the S5 tests.
+    pub(crate) fn guard_fill_for_test(&mut self, key: &[u8], ts: Timestamp, now: Instant) {
+        let record = self.guard.record(key, ts, now);
+        self.guard.commit(record);
+    }
+}

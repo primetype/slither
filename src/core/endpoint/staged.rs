@@ -125,6 +125,16 @@ pub(crate) enum ChainState<I: Identity> {
         /// §5.2's initiation timestamp, as decrypted by the `ss`.
         timestamp: Timestamp,
     },
+    /// **2 KEM** (`complete()` run; slice S5). The claim is checked against
+    /// §17.1's guard and **nothing is written**: unlike `Proven`, possession
+    /// is not proven here, and no read of a `Proven` chain may count it
+    /// (ruling 292 item 3). Reached only on the KEM suites, through
+    /// `kem_responder.rs`.
+    KemChecked {
+        /// hiss's read-through state, the claimed static and the claimed
+        /// timestamp, behind one box.
+        state: Box<super::kem_responder::KemChecked<I>>,
+    },
     /// Never observable. It exists for the instant between the
     /// `mem::replace` that takes an owned, non-`Clone` hiss value out from
     /// behind `&mut self` and the write of its successor. A verb that finds
@@ -391,7 +401,7 @@ impl<I: Identity> Endpoint<I> {
     /// naming the application's verb is more use to an operator than two
     /// events naming an internal call chain, so the name is passed down
     /// rather than emitted twice.
-    fn read_identity_as(
+    pub(super) fn read_identity_as(
         &mut self,
         id: IntroId,
         verb: &'static str,
@@ -416,6 +426,9 @@ impl<I: Identity> Endpoint<I> {
                 // incremental DH and with no provider opened.
                 ChainState::Claimed { claimed, .. } => return Ok(claimed.clone()),
                 ChainState::Proven { peer, .. } => return Ok(peer.clone()),
+                // The KEM rung after `complete()` (slice S5): the same
+                // repeat, answering the claim it was read with.
+                ChainState::KemChecked { state } => return Ok(state.claimed.clone()),
                 ChainState::Poisoned => {
                     debug_assert!(false, "Poisoned is never observable");
                     return Err(IntroError::Expired);
@@ -476,6 +489,13 @@ impl<I: Identity> Endpoint<I> {
             }
         };
 
+        // The KEM family's read (slice S5): one decapsulation, whose
+        // provider fault is ruling 293's `Local`. Dispatched here rather than
+        // at this verb's entry so the provider open and the responder build
+        // above, and their operator labels, stay single.
+        if <<I::Suite as crate::packet::Channel>::Family as crate::packet::FamilyKind>::IS_KEM {
+            return self.read_kem_claim(id, verb, responder, &msg1);
+        }
         match <I::Suite as HandshakeSteps<I::Provider>>::read_msg1_intro(responder, &msg1)
             .map(|(claimed, mid)| (<I::Suite as Handshake>::static_by_family(claimed), mid))
         {
@@ -508,16 +528,13 @@ impl<I: Identity> Endpoint<I> {
                 }
                 Ok(claimed)
             }
-            // KEM arm, built by slice S5 (the KEM claim read).
-            // KEM `Intro`s are parked (slice S4: ruling 289's reassembly
-            // parks each complete, charged message 1), so a KEM entry does
-            // reach this verb. A KEM suite's claim is a hiss `Claimed` that
-            // may be used only to refuse (ruling 290); storing or surfacing
-            // it is slice S5's design. Until then a KEM entry takes the
-            // refusal arm below: the entry is destroyed and the verb
-            // answers `Malformed`. Never reached on a DH suite: its
-            // `KemOnlyOf` witness is `Never`, read off the sealed family
-            // tied to the curve.
+            // KEM arm, built by slice SG2; unreached since slice S5.
+            // A KEM suite's read dispatches to `read_kem_claim` above,
+            // before this `match`, so a KEM claim never arrives here. Kept as the fail-closed refusal: were it
+            // reached, the entry is destroyed and the verb answers
+            // `Malformed`. Never reached on a DH suite: its `KemOnlyOf`
+            // witness is `Never`, read off the sealed family tied to the
+            // curve.
             Ok((ByFamily::Kem(..), _)) | Err(_) => {
                 // Ruling 72, the other half: the peer's bytes are at fault,
                 // 1 DH is spent and the verdict is definitive — so this arm
@@ -582,6 +599,11 @@ impl<I: Identity> Endpoint<I> {
         id: IntroId,
         psk: crate::identity::PskOf<I>,
     ) -> Result<(PublicKeyOf<I>, Timestamp), AuthError> {
+        // The KEM family's rung 2 (slice S5): `complete()` and the guard
+        // checked on the claim, nothing written (rulings 290, 298).
+        if <<I::Suite as crate::packet::Channel>::Family as crate::packet::FamilyKind>::IS_KEM {
+            return self.authenticate_kem(now, id, psk);
+        }
         if matches!(
             self.intros.get(id).map(|entry| &entry.state),
             Some(ChainState::Parked)
@@ -1057,6 +1079,9 @@ impl<I: Identity> Endpoint<I> {
                     debug_assert!(false, "W5a0: a Proven entry is READ");
                     return Candidate::Passed;
                 }
+                // KEM only (slice S5), and the walk is DH only: never a
+                // candidate, left exactly as found.
+                ChainState::KemChecked { .. } => return Candidate::Passed,
                 ChainState::Poisoned => {
                     debug_assert!(false, "Poisoned is never observable");
                     return Candidate::Passed;
@@ -1169,11 +1194,13 @@ impl<I: Identity> Endpoint<I> {
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
-            // KEM arm, built by slice S5 (to confirmation).
-            // A KEM payload is still the claimed initiator's word
-            // (ruling 291): it is refused here as a failed proof. Never
-            // reached on a DH suite (the sealed family, tied to the curve,
-            // makes `KemOnlyOf` uninhabited there).
+            // KEM arm, built by slice SG2; unreached since slice S5.
+            // A KEM suite's `authenticate` dispatches to `authenticate_kem`
+            // at its entry, so `prove` never runs on one. Kept as the
+            // fail-closed refusal: a KEM payload is still the claimed
+            // initiator's word (ruling 291), refused as a failed proof.
+            // Never reached on a DH suite (the sealed family, tied to the
+            // curve, makes `KemOnlyOf` uninhabited there).
             ByFamily::Kem(..) => return Proof::TailFailed,
         };
         let timestamp = Timestamp::decode(&payload);
@@ -1360,12 +1387,14 @@ impl<I: Identity> Endpoint<I> {
         };
         let transport = match <I::Suite as Handshake>::end_by_family(transport) {
             ByFamily::Dh(transport, _) => transport,
-            // KEM arm, built by slice S5 (to confirmation).
-            // A KEM responder ends unconfirmed (ruling 292: no
-            // Connection before the initiator's first authenticated
-            // packet). Refused as W8's write failure is; no connection is
-            // built. Never reached on a DH suite (the sealed family, tied
-            // to the curve, makes `KemOnlyOf` uninhabited there).
+            // KEM arm, built by slice SG2; unreached since slice S5.
+            // A KEM chain is never `Proven` (its final verb is
+            // `answer_kem`, and `accept` answers `Stale` on it), so this
+            // arm is not reached; no test reaches it. Kept as the
+            // fail-closed refusal: a KEM responder ends unconfirmed
+            // (ruling 292), refused as W8's write failure is. Never reached
+            // on a DH suite (the sealed family, tied to the curve, makes
+            // `KemOnlyOf` uninhabited there).
             ByFamily::Kem(..) => {
                 self.discard_chain(now, chain);
                 self.dispose_superseded(now, superseded);
@@ -1481,7 +1510,7 @@ impl<I: Identity> Endpoint<I> {
     }
 
     /// Remove a chain and undo everything it provisionally held.
-    fn discard_chain(&mut self, now: Instant, id: IntroId) {
+    pub(super) fn discard_chain(&mut self, now: Instant, id: IntroId) {
         if let Some(entry) = self.intros.remove(id) {
             self.release_removed_chain(now, entry);
         }

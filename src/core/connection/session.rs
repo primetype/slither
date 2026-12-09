@@ -422,6 +422,18 @@ impl<C: SessionKeys> Session<C> {
         &self.established
     }
 
+    /// The completed session back by value, dropping this session's window
+    /// and clocks.
+    ///
+    /// For ruling 291's confirmation only (slice S5): an unconfirmed KEM
+    /// responder session is opened through a `Session` of its own, and at
+    /// its first opened, window-fresh record its halves move into the
+    /// connection born at confirmation, which installs them afresh at the
+    /// confirmation instant (ruling 296 item 7).
+    pub(crate) fn into_established(self) -> EstablishedSession<C> {
+        self.established
+    }
+
     /// §7.3's roam: move §5.6's anchor, returning the address it left.
     ///
     /// Deliberately **narrow** rather than a blanket `established_mut()`.
