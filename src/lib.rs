@@ -391,12 +391,8 @@ pub mod testutil;
 #[cfg(doctest)]
 mod doc_family_seam;
 
-// INTEGRATION (S11): the compile-time name pins of the published KEM
-// surface, written apart from the code they test. The integrator
-// uncomments these when src/doc_kem_names.rs exists (CLAUDE.md working
-// rules 6 and 15, ruling 211).
-// #[cfg(doctest)]
-// mod doc_kem_names;
+#[cfg(doctest)]
+mod doc_kem_names;
 
 /// A completed session's channel binding — **hiss's type, re-exported**.
 ///
