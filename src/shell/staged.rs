@@ -262,9 +262,10 @@ impl<I: Identity> Intro<I> {
 ///
 /// Not `Clone` and not `Send`: it may own an [`Intro`], which is neither
 /// (story S8's "not `Clone`, so a parked chain cannot be forked"). That is
-/// why it is not one of [`crate::error`]'s types, which are `Clone +
-/// PartialEq + Eq + Send + Sync` (ruling 79), and why [`IntroError`] is
-/// unchanged (ruling 61).
+/// why it is not one of [`crate::error`]'s types, which all derive `Clone`,
+/// `PartialEq` and `Eq` and are asserted `Send + Sync` (ruling 79 states
+/// it of [`IntroError`] and its two neighbours, `ConnectError` and
+/// `AuthError`), and why [`IntroError`] is unchanged (ruling 61).
 pub struct ReadIdentityError<I: Identity> {
     error: IntroError,
     retry: Option<Intro<I>>,
