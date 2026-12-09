@@ -154,7 +154,53 @@ impl<I: Identity> Intro<I> {
     /// at once. Marking it consumed up front would instead orphan the
     /// chain until `INTRO_TTL`, holding one of §6.3's four per-source slots
     /// against a peer for 15 s.
-    pub async fn read_identity(mut self) -> Result<Claimed<I>, IntroError> {
+    pub async fn read_identity(self) -> Result<Claimed<I>, IntroError> {
+        // INTEGRATION (slice S8, main layer): the public result is
+        // unchanged here. On a `Local` whose entry the core kept, the
+        // handle `read_identity_with_handle` hands back is dropped inside
+        // `into_error`, and `Intro`'s `Drop` sends the same
+        // `Command::Reject(id)` this arm sent before, at the same point of
+        // the same poll. The held layer returns `ReadIdentityError` instead.
+        self.read_identity_with_handle()
+            .await
+            .map_err(ReadIdentityError::into_error)
+    }
+
+    /// Ruling 293's surviving handle (decided 2026-12-07, "Every suite
+    /// (Recommended)"): the read, with the handle given back on a `Local`
+    /// whose parked entry the core kept.
+    ///
+    /// **The presence rule.** Ruling 293 leaves open how the handle comes
+    /// back (its open point 1); this is the rule built here. The error
+    /// carries the handle exactly when the outcome is [`IntroError::Local`]
+    /// *and* the entry is still parked when the reply is in hand. The core
+    /// keeps the entry on every `Local` except the attempt that exceeds the
+    /// KEM retry bound, which discards it with no decapsulation (ruling
+    /// 293: "Exceeding the bound discards the entry and reports
+    /// `IntroError::Local`, never `Malformed`"); so the type tells "entry
+    /// parked" from "entry gone", which both report `Local`.
+    ///
+    /// It does not tell whether the next read will decapsulate. After the
+    /// last decapsulation fault the bound allows, the entry is still parked
+    /// and the handle comes back; its next read decapsulates again only if
+    /// a newer message 1 has replaced the entry's bytes (which resets the
+    /// count), and otherwise is the attempt past the bound. This departs
+    /// from the letter of the recommendation ruling 293 records on that
+    /// open point, "the error carries the handle only when a retry is
+    /// possible".
+    ///
+    /// The presence is read through `intro_source`, which reads the core's
+    /// live state (ruling 71), as the driver's `prune_ready` and
+    /// [`Intro::source`] already do. It is read in the arm's guard, in one
+    /// borrow, with no await between the reply and it.
+    ///
+    /// Every other outcome consumes the handle as before: the `Reject`
+    /// below is a no-op on each of them, because the core has already
+    /// removed the entry (Expired, Evicted, Internal, Malformed, a `Local`
+    /// past the bound), and `EndpointDropped` has no driver to send it to.
+    pub(crate) async fn read_identity_with_handle(
+        mut self,
+    ) -> Result<Claimed<I>, ReadIdentityError<I>> {
         let shell = self.shell.clone();
         let id = self.id;
         let result = round_trip(&shell, |reply| Command::ReadIdentity(id, reply)).await;
@@ -167,14 +213,111 @@ impl<I: Identity> Intro<I> {
                 claimed_static: claimed,
                 consumed: false,
             }),
+            Some(Err(IntroError::Local))
+                if shell.state.borrow().endpoint.intro_source(id).is_some() =>
+            {
+                // The entry is parked and unconsumed: the handle goes back
+                // live, and dropping it is §6.2's silent reject (`Drop`).
+                self.consumed = false;
+                Err(ReadIdentityError {
+                    error: IntroError::Local,
+                    retry: Some(self),
+                })
+            }
             Some(Err(error)) => {
                 shell.send(Command::Reject(id));
-                Err(error)
+                Err(ReadIdentityError { error, retry: None })
             }
-            None => Err(IntroError::EndpointDropped),
+            None => Err(ReadIdentityError {
+                error: IntroError::EndpointDropped,
+                retry: None,
+            }),
         }
     }
 }
+
+/// [`Intro::read_identity`]'s error: an [`IntroError`], and on an
+/// [`IntroError::Local`] whose entry is still parked the [`Intro`] itself,
+/// handed back.
+///
+/// Ruling 293: after our own provider fails at the read, "the parked entry
+/// survives, and the application gets back a handle that still reaches
+/// it", on every suite (decided 2026-12-07, "Every suite (Recommended)").
+/// Which outcomes carry the handle is the rule built here: it is present
+/// **exactly when the entry is still parked**, so the type tells "entry
+/// parked" from "entry gone", which both report `Local`. Every other
+/// variant carries no handle.
+///
+/// Where the suite bounds its retries (its read is a decapsulation), the
+/// handle that comes back after the last fault the bound allows reads the
+/// entry once more: that read decapsulates only if a newer message 1 has
+/// replaced the entry's bytes meanwhile (which resets the count); otherwise
+/// it is the attempt past the bound, which discards the entry and reports
+/// `Local` with no handle.
+///
+/// Dropping this value drops the handle it carries, which is §6.2's silent
+/// reject, exactly as dropping the [`Intro`] would be.
+///
+/// Not `Clone` and not `Send`: it may own an [`Intro`], which is neither
+/// (story S8's "not `Clone`, so a parked chain cannot be forked"). That is
+/// why it is not one of [`crate::error`]'s types, which are `Clone +
+/// PartialEq + Eq + Send + Sync` (ruling 79), and why [`IntroError`] is
+/// unchanged (ruling 61).
+pub struct ReadIdentityError<I: Identity> {
+    error: IntroError,
+    retry: Option<Intro<I>>,
+}
+
+// INTEGRATION (slice S8, main layer): nothing outside the crate can reach
+// this type until the held layer makes `read_identity` return it and
+// `shell` re-exports it; until then three of these methods have no caller
+// in a non-test build. The held layer removes this allow.
+#[allow(dead_code)]
+impl<I: Identity> ReadIdentityError<I> {
+    /// Why the read failed.
+    pub fn error(&self) -> &IntroError {
+        &self.error
+    }
+
+    /// Whether a handle came back: `true` exactly when [`error`](Self::error)
+    /// is [`IntroError::Local`] and the entry is still parked. A retry can
+    /// then be made; where the suite bounds its retries it may be the
+    /// attempt past the bound (see the type's docs).
+    pub fn can_retry(&self) -> bool {
+        self.retry.is_some()
+    }
+
+    /// The error alone. A handle it carried is dropped — §6.2's silent
+    /// reject, the same outcome as dropping the [`Intro`].
+    pub fn into_error(self) -> IntroError {
+        self.error
+    }
+
+    /// The handle, when the entry is still parked. Calling
+    /// [`read_identity`](Intro::read_identity) on it reads the entry's
+    /// newest bytes (§6.3 may have replaced them since); dropping it is
+    /// §6.2's silent reject.
+    pub fn into_retry(self) -> Option<Intro<I>> {
+        self.retry
+    }
+}
+
+impl<I: Identity> std::fmt::Debug for ReadIdentityError<I> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadIdentityError")
+            .field("error", &self.error)
+            .field("retry", &self.retry)
+            .finish()
+    }
+}
+
+impl<I: Identity> std::fmt::Display for ReadIdentityError<I> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl<I: Identity> std::error::Error for ReadIdentityError<I> {}
 
 impl<I: Identity> Drop for Intro<I> {
     fn drop(&mut self) {
