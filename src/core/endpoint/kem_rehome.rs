@@ -259,6 +259,11 @@ impl<I: Identity> Endpoint<I> {
         let Ok((payload, read)) = <I::Suite as HandshakeSteps<I::Provider>>::complete(*mid, psk)
         else {
             // A tampered tail, or a PSK other than the chain's on pqIKpsk1.
+            // Logs nothing, where `authenticate`'s tail failure logs on
+            // pqIKpsk1 (`psk_trace`), and that silence is PROVISIONAL, a
+            // working call no ruling makes: the PSK here is the inspected
+            // chain's, supplied for that chain rather than for this
+            // candidate, which is passed over rather than refused by name.
             self.discard_chain(now, x);
             return KemCandidate::Passed;
         };

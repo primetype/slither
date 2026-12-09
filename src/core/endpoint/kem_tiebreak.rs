@@ -219,6 +219,15 @@ impl<I: Identity> Endpoint<I> {
             };
             <I::Suite as HandshakeSteps<I::Provider>>::complete(mid, &pending.psk)
         };
+        // On pqIKpsk1 a tag failure under the dial's PSK is also logged for
+        // the responder (ruling 314's instruction; `psk_trace` states what
+        // is provisional). The debug event below is unchanged.
+        super::psk_trace::trace_psk_tag_failure::<I>(
+            matches!(completed, Err(HandshakeError::DecryptionFailed)),
+            "internal",
+            src,
+            claimed.as_ref(),
+        );
         let Ok((payload, read)) = completed else {
             tracing::debug!(
                 target: "slither::policy",

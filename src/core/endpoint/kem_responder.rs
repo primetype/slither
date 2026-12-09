@@ -341,8 +341,20 @@ impl<I: Identity> Endpoint<I> {
             }
         };
 
-        let Ok((payload, read)) = <I::Suite as HandshakeSteps<I::Provider>>::complete(*mid, &psk)
-        else {
+        let completed = <I::Suite as HandshakeSteps<I::Provider>>::complete(*mid, &psk);
+        // On pqIKpsk1 a tag failure under the PSK the application supplied
+        // is logged for the responder (ruling 314's instruction;
+        // `psk_trace` states what is provisional), before `discard_chain`
+        // removes the chain the source address is read from.
+        if let (Err(error), Some(src)) = (&completed, self.intro_source(id)) {
+            super::psk_trace::trace_psk_tag_failure::<I>(
+                matches!(error, HandshakeError::DecryptionFailed),
+                "staged",
+                src,
+                claimed.as_ref(),
+            );
+        }
+        let Ok((payload, read)) = completed else {
             // A tampered tail, or a wrong PSK on pqIKpsk1: the peer's
             // bytes, so the chain ends.
             self.discard_chain(now, id);

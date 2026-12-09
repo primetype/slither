@@ -178,7 +178,9 @@ fn trace_guard_replay(id: IntroId) {
 /// ([`Endpoint::prove`]).
 enum Proof<I: Identity> {
     /// The tail tag did not verify: a wrong key, a wrong PSK, or rubbish.
-    TailFailed,
+    /// `tag` is set only when hiss reported a tag mismatch, not our
+    /// provider failing the `ss`.
+    TailFailed { tag: bool },
     /// The tail verified and §17.1's guard refused the timestamp.
     Replay,
     /// The guard admitted it, but it is not strictly above the floor
@@ -696,7 +698,7 @@ impl<I: Identity> Endpoint<I> {
         let key = claimed.as_ref().to_vec();
         let (timestamp, read) = match self.prove(*mid, &psk, &key, None) {
             Proof::Admitted { timestamp, read } => (timestamp, read),
-            Proof::TailFailed => {
+            Proof::TailFailed { tag } => {
                 // §6.1: a tail-tag failure is `HandshakeFailed`. It is a
                 // security signal and carries no detail, deliberately.
                 //
@@ -708,6 +710,15 @@ impl<I: Identity> Endpoint<I> {
                 // costs more than §6.1's 2 DH, and a stranger who supplies
                 // no PSK at all never reaches this line — it drops at 1 DH
                 // (ruling 280).
+                //
+                // The verdict returned stays undetailed; on a psk suite the
+                // responder's own log records the tag failure (ruling 314's
+                // instruction; `psk_trace` states what is provisional). It
+                // goes first: the source address is read from the chain,
+                // which `discard_chain` removes.
+                if let Some(src) = self.intro_source(id) {
+                    super::psk_trace::trace_psk_tag_failure::<I>(tag, "staged", src, &key);
+                }
                 self.discard_chain(now, id);
                 return Err(AuthError::HandshakeFailed);
             }
@@ -1038,7 +1049,7 @@ impl<I: Identity> Endpoint<I> {
                 }
                 match self.prove(*mid, psk, peer, Some(t_c)) {
                     Proof::Admitted { .. } => Verification::FromPeer,
-                    Proof::TailFailed | Proof::Replay | Proof::BelowFloor => {
+                    Proof::TailFailed { .. } | Proof::Replay | Proof::BelowFloor => {
                         Verification::NotFromPeer
                     }
                 }
@@ -1145,9 +1156,14 @@ impl<I: Identity> Endpoint<I> {
                 }
             }
             // W5e, PROVISIONAL Q4(b): removed, releasing whatever it held.
-            // Emits nothing, as `authenticate()`'s tail failure emits
-            // nothing.
-            Proof::TailFailed => {
+            // Emits nothing, where `authenticate()`'s tail failure logs on a
+            // psk suite (`psk_trace`), and that silence is PROVISIONAL, a
+            // working call no ruling makes: the PSK here is the inspected
+            // chain's, supplied for that chain rather than for this
+            // candidate, and a candidate that fails it is passed over, not
+            // refused: the walk goes on, and with none admitted the chain's
+            // own initiation is answered.
+            Proof::TailFailed { .. } => {
                 self.discard_chain(now, x);
                 Candidate::Passed
             }
@@ -1188,9 +1204,13 @@ impl<I: Identity> Endpoint<I> {
         key: &[u8],
         floor: Option<Timestamp>,
     ) -> Proof<I> {
-        let Ok((payload, read)) = <I::Suite as HandshakeSteps<I::Provider>>::complete(mid, psk)
-        else {
-            return Proof::TailFailed;
+        let (payload, read) = match <I::Suite as HandshakeSteps<I::Provider>>::complete(mid, psk) {
+            Ok(completed) => completed,
+            Err(error) => {
+                return Proof::TailFailed {
+                    tag: matches!(error, hiss::noise::HandshakeError::DecryptionFailed),
+                };
+            }
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
@@ -1201,7 +1221,7 @@ impl<I: Identity> Endpoint<I> {
             // initiator's word (ruling 291), refused as a failed proof.
             // Never reached on a DH suite (the sealed family, tied to the
             // curve, makes `KemOnlyOf` uninhabited there).
-            ByFamily::Kem(..) => return Proof::TailFailed,
+            ByFamily::Kem(..) => return Proof::TailFailed { tag: false },
         };
         let timestamp = Timestamp::decode(&payload);
         if !self.guard.admits(key, timestamp) {
