@@ -305,14 +305,15 @@ struct PathPacked {
 /// before the connection existed. On a DH suite they are exactly
 /// `C::INIT_PACKET_LEN` / `C::RESP_PACKET_LEN` (see [`Self::dh`]).
 ///
-/// **No KEM constructor exists yet, deliberately.** Ruling 301 decides
-/// the KEM amounts: on confirmation from message 1's source, message 1's
-/// canonical bytes plus the confirming datagram are credited and message 2
-/// is charged (its item 2); on confirmation from another source, the
-/// confirming datagram alone is credited and nothing is charged (its item
-/// 4). How the confirming bytes reach the budget is the port plan's
-/// question Q6, which slice S5 answers when it builds that constructor and
-/// its caller. Every classical suite keeps today's arming through
+/// **One KEM constructor, [`Self::kem`], with one caller** (slice S5,
+/// [`Connection::established_kem`]). Ruling 301 decides the KEM amounts:
+/// on confirmation from message 1's source, message 1's canonical bytes
+/// plus the confirming datagram are credited and message 2 is charged (its
+/// item 2); on confirmation from another source, the confirming datagram
+/// alone is credited and nothing is charged (its item 4). The constructor
+/// carries message 1 and message 2 only: the confirming datagram is
+/// credited by the born connection's ordinary receive of it, so it is
+/// never counted twice. Every classical suite keeps today's arming through
 /// [`Self::dh`].
 ///
 /// Since the session split, the core's type admits a KEM suite,
@@ -365,6 +366,15 @@ impl AnchorCredit {
             // nothing rather than a guess.
             _ => Self { init: 0, resp: 0 },
         }
+    }
+
+    /// Ruling 301's KEM credit, computed by the endpoint at confirmation:
+    /// `init` is message 1's canonical first copies' wire bytes when the
+    /// confirming datagram came from message 1's source, else 0; `resp` is
+    /// message 2's wire bytes in the same case, else 0 (no retroactive
+    /// credit and no debit, its item 4).
+    pub(crate) fn kem(init: u64, resp: u64) -> Self {
+        Self { init, resp }
     }
 }
 
@@ -465,6 +475,27 @@ impl<C: SessionKeys> Connection<C> {
         let mut challenge = [0u8; 8];
         self.rng.fill_bytes(&mut challenge);
         challenge
+    }
+
+    /// The KEM responder's connection, born at confirmation (rulings 291,
+    /// 296 item 7, 301; slice S5): installed at `now`, the confirmation
+    /// instant, at the confirming source, armed with ruling 301's credit.
+    /// The endpoint delivers the confirming datagram to it next, as an
+    /// ordinary receive (ruling 300).
+    pub(crate) fn established_kem(
+        now: Instant,
+        seed: impl Into<ConnSeed>,
+        session: EstablishedSession<C>,
+        msg1_credit: u64,
+        msg2_sent: u64,
+    ) -> Self {
+        Self::established_with_credit(
+            now,
+            seed,
+            session,
+            Role::Responder,
+            AnchorCredit::kem(msg1_credit, msg2_sent),
+        )
     }
 
     /// A connection `accept()` returned: established on arrival, and

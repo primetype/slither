@@ -647,8 +647,8 @@ fn credit_entry_points_have_only_the_dh_callers() {
             let code = code_of(&production);
             assert_eq!(
                 code.matches("_with_credit(").count(),
-                4,
-                "{rel}: `_with_credit(` is the two definitions and the two DH delegations"
+                5,
+                "{rel}: `_with_credit(` is the two definitions, the two DH delegations and the one KEM delegation (slice S5)"
             );
             assert_eq!(
                 code.matches("AnchorCredit {").count(),
@@ -668,8 +668,8 @@ fn credit_entry_points_have_only_the_dh_callers() {
             // eighth.
             assert_eq!(
                 count_words(&code, "AnchorCredit"),
-                7,
-                "{rel}: `AnchorCredit` is named exactly where the DH route needs it"
+                8,
+                "{rel}: `AnchorCredit` is named exactly where the DH route and the one KEM delegation need it"
             );
             // A constructor written `Self { .. }` inside `impl AnchorCredit`,
             // the form `dh()` itself uses, names the type nowhere: the impl
@@ -680,8 +680,12 @@ fn credit_entry_points_have_only_the_dh_callers() {
             let credit_impl = item_at(&code, at);
             assert_eq!(
                 count_words(credit_impl, "fn"),
-                1,
-                "{rel}: `impl AnchorCredit` holds one constructor, and no KEM one"
+                2,
+                "{rel}: `impl AnchorCredit` holds `dh` and ruling 301's one KEM constructor (slice S5)"
+            );
+            assert!(
+                credit_impl.contains("fn kem(init: u64, resp: u64) -> Self"),
+                "{rel}: the second constructor is `kem`, built from amounts the endpoint passes in"
             );
             assert!(
                 credit_impl.contains("fn dh<C: crate::packet::Channel>() -> Self"),

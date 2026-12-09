@@ -24,8 +24,7 @@ use hiss::noise::HandshakeError;
 use crate::constants;
 use crate::core::connection::session::Session;
 use crate::core::{
-    Connection, ConnectionId, Disposition, EndpointOutput, EstablishedSession, Role, Timestamp,
-    Transmit,
+    Connection, ConnectionId, Disposition, EndpointOutput, EstablishedSession, Timestamp, Transmit,
 };
 use crate::error::{AcceptError, AuthError, IntroError};
 use crate::identity::{Identity, PskOf, PublicKeyOf};
@@ -526,18 +525,16 @@ impl<I: Identity> Endpoint<I> {
             anchor: src,
             ..confirmed.established
         };
-        // Ruling 301's KEM credit (message 1's canonical bytes credited and
-        // message 2 charged when `src` is message 1's source) needs a KEM
-        // constructor of `AnchorCredit`, which awaits the maintainer's
-        // word. Until then the classical entry point arms the connection
-        // with `AnchorCredit::dh`'s zero credit on a KEM suite, and the
-        // delivery below credits the confirming datagram alone.
-        let _ = (
-            confirmed.msg1_src,
-            confirmed.msg1_credit,
-            confirmed.msg2_sent,
-        );
-        let mut born = Connection::established(now, confirmed.sub_seed, session, Role::Responder);
+        // Ruling 301: message 1 is credited, and message 2 charged, only
+        // when the confirming datagram comes from message 1's source; the
+        // confirming datagram itself is credited by the delivery below.
+        let (msg1_credit, msg2_sent) = if src == confirmed.msg1_src {
+            (confirmed.msg1_credit, confirmed.msg2_sent)
+        } else {
+            (0, 0)
+        };
+        let mut born =
+            Connection::established_kem(now, confirmed.sub_seed, session, msg1_credit, msg2_sent);
         born.handle_datagram(now, src, datagram);
         self.kem
             .outcomes
