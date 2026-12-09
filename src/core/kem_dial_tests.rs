@@ -1871,3 +1871,45 @@ fn a_latch_forwarded_at_once_beats_the_retry() {
     t26::<k768::Suite>();
     t26::<k1024p::Suite>();
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Further pins: each names the rule it holds the code to.
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Ruling 297 item 1: only a record that opens under the attempt's session
+/// keys acknowledges it. B's genuine reply with its last byte flipped
+/// reaches the connection and acknowledges nothing; the genuine reply then
+/// does.
+fn forged_record_acknowledges_nothing<S: Fx>() {
+    let mut p = pair::<S>(A_RNG);
+    let t0 = p.t0;
+    let (conn, mut aconn, d) = dial(&mut p, t0);
+    let (_install, idx, ping, _) = answer_install(&mut p, &mut aconn, t0, &d.frames());
+    let (_bid, mut born) = ping_to_b(&mut p.b, t0 + ms(120), &ping);
+    let reply = drain_conn(&mut born).tx;
+    let mut bad = reply[0].clone();
+    *bad.last_mut().expect("bytes") ^= 1;
+    let now = t0 + ms(160);
+    assert_eq!(
+        to_a(&mut p.a, &mut aconn, conn, now, &bad),
+        Disposition::ForConnection(conn)
+    );
+    assert_eq!(
+        aconn.take_kem_acknowledged(),
+        None,
+        "a record that does not open acknowledges nothing"
+    );
+    assert!(
+        !drain_conn(&mut aconn)
+            .events
+            .contains(&ConnEvent::Established)
+    );
+    to_a(&mut p.a, &mut aconn, conn, now, &reply[0]);
+    assert_eq!(aconn.take_kem_acknowledged(), Some(idx));
+}
+
+#[test]
+fn a_record_that_does_not_open_acknowledges_nothing() {
+    forged_record_acknowledges_nothing::<k768::Suite>();
+    forged_record_acknowledges_nothing::<k1024p::Suite>();
+}
