@@ -2123,3 +2123,52 @@ fn recency_refreshed_at_every_confirmation_write() {
         "X's confirmation write refreshed S's recency"
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// Added after the mutation pass
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Broken build: eviction by last activity (a failed open counts as
+/// activity and moves a session behind the others). A record that fails
+/// to open changes nothing (ruling 290), so the oldest by creation is
+/// still the one evicted.
+fn evict_after_failed_open<S: Fx>() {
+    let t0 = Instant::now();
+    let (mut ep, _c, rpk) = responder::<S>(t0, Config::default());
+    ep.set_unconfirmed_limits(2, Duration::from_secs(60));
+    let (ia, _ipa) = initiator::<S>(3);
+    let (ib, _ipb) = initiator::<S>(4);
+    let (ic, _ipc) = initiator::<S>(5);
+    let (sa, sb, sc) = (
+        v4(10, 5, 0, 1, 5001),
+        v4(10, 5, 0, 2, 5002),
+        v4(10, 5, 0, 3, 5003),
+    );
+    let mut a = session::<S>(&mut ep, t0, &ia, &rpk, sa, 1, ts(1));
+    let mut b = session::<S>(&mut ep, t0 + ms(1), &ib, &rpk, sb, 2, ts(1));
+    no_outcome(&mut ep, "two sessions fit the bound of 2");
+    // A forged record to A's index: it fails to open.
+    assert_eq!(
+        ep.handle_datagram(t0 + ms(2), sa, &forged(a.idx, 0)),
+        Disposition::Done,
+        "a forged record is Done"
+    );
+    assert!(drain(&mut ep).is_empty(), "a forged record outputs nothing");
+    no_outcome(&mut ep, "a forged record");
+    assert_eq!(ep.unconfirmed().len(), 2);
+    let _c_sess = session::<S>(&mut ep, t0 + ms(3), &ic, &rpk, sc, 3, ts(1));
+    assert_eq!(
+        never(ep.take_kem_outcome(), "eviction"),
+        (a.conn, NeverConfirmed::Evicted),
+        "the oldest by creation goes, whatever arrived for it since"
+    );
+    no_outcome(&mut ep, "one eviction");
+    assert_eq!(ep.unconfirmed().len(), 2);
+    finds_nothing(&mut ep, t0 + ms(10), sa, &mut a, "A was evicted");
+    let _bb = confirm_ka(&mut ep, t0 + ms(11), sb, &mut b);
+}
+
+#[test]
+fn a_failed_open_does_not_make_an_unconfirmed_session_younger() {
+    both!(evict_after_failed_open);
+}
