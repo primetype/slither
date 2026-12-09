@@ -197,8 +197,13 @@ impl<I: Identity> Intro<I> {
     ///
     /// Every other outcome consumes the handle as before: the `Reject`
     /// below is a no-op on each of them, because the core has already
-    /// removed the entry (Expired, Evicted, Internal, Malformed, a `Local`
-    /// past the bound), and `EndpointDropped` has no driver to send it to.
+    /// removed the entry (Expired, Evicted, Internal, Malformed, and a
+    /// `Local` whose entry is gone by the time the reply is read), and
+    /// `EndpointDropped` has no driver to send it to. A `Local` finds its
+    /// entry gone after the attempt past the KEM bound, and, on every
+    /// suite, when the driver expires the entry in the same turn as the
+    /// read: at the expiry instant itself the driver answers the read
+    /// before it runs its timers.
     pub(crate) async fn read_identity_with_handle(
         mut self,
     ) -> Result<Claimed<I>, ReadIdentityError<I>> {
