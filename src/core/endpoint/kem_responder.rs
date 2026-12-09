@@ -93,12 +93,13 @@ pub(crate) struct KemResponder<I: Identity> {
     decap_faults: HashMap<IntroId, (u64, u8)>,
     /// One item per confirmation and per unconfirmed ending, oldest first.
     /// **Unbounded**, and outside `poll_output`'s drain to `Timeout`: its
-    /// only drain is [`take_kem_outcome`](Endpoint::take_kem_outcome),
-    /// which has no production caller until slice S10 wires it to the
-    /// shell. Until then a KEM endpoint grows it by one item per answered
-    /// message 1. Nothing outside the crate can fill it before then: every
-    /// item follows a message 2, and the verb that writes one is
-    /// crate-private.
+    /// only drain is [`take_kem_outcome`](Endpoint::take_kem_outcome). The
+    /// shell's driver drains it to empty (`kem_pump`, slice S10) at every
+    /// pass of its serve loop, which runs at the top of every driver turn,
+    /// and again right after each datagram and timeout it hands the
+    /// endpoint core; so behind the shell an item waits at most until the
+    /// next turn. A core driven without the shell (the crate's core tests)
+    /// grows it by one item per confirmation or unconfirmed ending.
     outcomes: VecDeque<KemOutcome<I::Suite>>,
     scratch: Vec<u8>,
 }
