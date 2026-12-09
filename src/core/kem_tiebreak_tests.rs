@@ -2283,3 +2283,36 @@ fn no_route_after_an_internal_ending<S: Fx>() {
 fn an_internal_session_ending_unconfirmed_leaves_no_route() {
     both!(no_route_after_an_internal_ending);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// RD6's answer-order discard reaches one static only
+// ═══════════════════════════════════════════════════════════════════════
+
+/// T's session is answered first, W's second, both on the staged route; W's
+/// confirmation discards W's earlier sessions only, so T's survives.
+fn rd6_keeps_another_statics_session<S: Fx>() {
+    let t0 = Instant::now();
+    let (mut w, mut l) = wl::<S>(t0);
+    let mut t = Node::<S>::new(t0, [5; 32], [6; 32], addr(5), Config::default());
+    let (_, tb) = t.dial(t0, &l);
+    let (_, out) = l.feed(t0 + ms(1), t.at, &tb);
+    let (r, _) = l.stage(t0 + ms(2), out.one_intro());
+    r.expect("T answered");
+    let (wc, wb) = w.dial(t0 + ms(3), &l);
+    let (_, out) = l.feed(t0 + ms(4), w.at, &wb);
+    let (r, out) = l.stage(t0 + ms(5), out.one_intro());
+    let cw = r.expect("W answered");
+    assert_eq!(l.ep.unconfirmed().len(), 2);
+    let (_, out) = w.feed(t0 + ms(6), l.at, &out.data());
+    let ping = w.install_ping(t0 + ms(6), wc, out.installs);
+    let _ = l.feed1(t0 + ms(7), w.at, &ping);
+    let (conn, _) = l.confirmed();
+    assert_eq!(conn, cw);
+    l.no_outcome("T's earlier session is not W's to discard");
+    assert_eq!(l.ep.unconfirmed().len(), 1, "T's session survives");
+}
+
+#[test]
+fn the_answer_order_discard_spares_other_statics() {
+    both!(rd6_keeps_another_statics_session);
+}
