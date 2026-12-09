@@ -11,11 +11,17 @@
 //!
 //! | step | here | classical (`staged.rs`'s `accept`) |
 //! |---|---|---|
-//! | candidates | the UNREAD entries of the chain's source key, newer by park order, newest first, at most [`REHOME_WALK_LIMIT`] | the same set and order |
+//! | candidates | the UNREAD entries of the chain's source key, newer by park order, newest first, at most [`REHOME_WALK_LIMIT`] (PROVISIONAL) | the same set and order |
 //! | read | one decapsulation per `Parked` candidate; an eager-demoted candidate's claim is cached | `es` per `Parked` candidate |
-//! | admission | the same **claimed** static, `complete()` under the chain's PSK, the guard's **check** | `ss` under the chain's PSK, the guard, and the floor over the chain's timestamp |
+//! | admission | the same **claimed** static, `complete()` under the chain's PSK, the guard's **check**; no floor over the chain's timestamp (PROVISIONAL) | `ss` under the chain's PSK, the guard, and the floor over the chain's timestamp |
 //! | at admission | **nothing written** (ruling 290) | a provisional guard record and a key-holder pin |
 //! | exhaustion | `AcceptError::Stale`, marks nothing (ruling 295 item 4, as recorded) | the fall-back to the chain's own initiation |
+//!
+//! The cells marked PROVISIONAL, and the fates of a candidate below that
+//! ruling 295 does not decide (one claiming another static left parked,
+//! one at ruling 293's bound skipped, our own provider's fault ending the
+//! call), are this slice's working calls, not rulings: each awaits the
+//! maintainer's word.
 //!
 //! Everything ruling 295 item 3 defers to confirmation (the guard write,
 //! the guard pin, RD6) is the confirmation path's, unchanged: it reads the
@@ -56,11 +62,18 @@ pub(super) enum KemWalk<I: Identity> {
         timestamp: Timestamp,
     },
     /// At least one candidate was examined and none was admitted: ruling
-    /// 295 item 4, `AcceptError::Stale`, marking nothing.
+    /// 295 item 4, `AcceptError::Stale`, marking nothing. A candidate
+    /// skipped at ruling 293's bound, with no decapsulation, counts as
+    /// examined (PROVISIONAL: ruling 295 does not say whether it was
+    /// tried).
     Exhausted,
-    /// Our provider failed on a candidate: the walk stops and the candidate
-    /// is left parked, a failed decapsulation counted against it (ruling
-    /// 293). The final verb answers `Stale`.
+    /// Our provider failed on a candidate (it would not open, the
+    /// responder machine would not build, or the decapsulation faulted):
+    /// the walk stops and the candidate is left parked. A decapsulation
+    /// fault is counted in the entry's ruling-293 row; an open or build
+    /// failure counts nothing. The final verb answers `Stale` and ends the
+    /// chain (PROVISIONAL, a working call: no ruling decides our own fault
+    /// during the walk).
     Local,
 }
 
@@ -102,10 +115,15 @@ impl<I: Identity> Endpoint<I> {
     ///
     /// At most [`REHOME_WALK_LIMIT`] candidates are examined, so at most
     /// that many decapsulations are made per call. Ruling 295 item 5 states
-    /// the bound as four per call; the walk holds it with the classical
-    /// walk's fixed limit (PROVISIONAL there) rather than the per-source
-    /// cap, so a raised cap does not raise it.
-    /// Writes nothing on any outcome.
+    /// the bound as four per call, held by the per-source cap; the walk
+    /// holds it with the classical walk's fixed limit instead (PROVISIONAL
+    /// there and here), so a raised cap does not raise it. The candidate
+    /// set (UNREAD, newer by park order, of the chain's source key) is the
+    /// classical walk's, reused (PROVISIONAL).
+    ///
+    /// On no outcome does it write on a claim: no guard record, no pin, no
+    /// static row (ruling 290). It may count a decapsulation fault, and
+    /// remove or discard candidates, as `try_kem_candidate` says.
     pub(super) fn kem_rehome(
         &mut self,
         now: Instant,
@@ -145,14 +163,18 @@ impl<I: Identity> Endpoint<I> {
     /// static the inspected chain claimed ...; `complete()` succeeds, on
     /// pqIKpsk1 with the PSK the application selected for that claimed
     /// static ...; the timestamp guard's check admits its claimed
-    /// timestamp". Nothing else: no floor over the chain's timestamp, and
-    /// nothing written on admission.
+    /// timestamp". Nothing is written on admission: item 3 defers every
+    /// write to confirmation. There is no floor over the chain's
+    /// timestamp: that reads item 2's list as complete, and is PROVISIONAL
+    /// (the classical walk holds the strict floor `t > t_c` beside §6.4's
+    /// "strictly-greater timestamp").
     ///
     /// A candidate claiming another static is left exactly as found (one
-    /// decapsulation spent). One whose bytes hiss refuses is removed, as
-    /// `read_identity` removes it (ruling 72). One that claims the static
-    /// and fails `complete()` or the guard is discarded, as
-    /// `authenticate` discards it.
+    /// decapsulation spent): PROVISIONAL, against §6.4's "A failing
+    /// candidate is discarded", as the classical walk departs from it too.
+    /// One whose bytes hiss refuses is removed, as `read_identity` removes
+    /// it (ruling 72). One that claims the static and fails `complete()`
+    /// or the guard is discarded, as `authenticate` discards it.
     fn try_kem_candidate(
         &mut self,
         now: Instant,
@@ -192,11 +214,13 @@ impl<I: Identity> Endpoint<I> {
 
         let mid = match parked_msg1 {
             Some(msg1) => {
-                // Ruling 293's bound holds on this path too: an entry whose
-                // current bytes have already cost DECAP_ATTEMPTS faulting
-                // decapsulations is not decapsulated again. It is left as
-                // found: the walk does not destroy an entry the
-                // application has not read.
+                // Ruling 293's bound, applied on this path (PROVISIONAL:
+                // ruling 293's State list does not name the walk): an entry
+                // whose current bytes have already cost DECAP_ATTEMPTS
+                // faulting decapsulations is not decapsulated again. It is
+                // left as found, where ruling 293 discards an entry past
+                // its bound (also PROVISIONAL): the walk does not destroy
+                // an entry the application has not read.
                 if self.kem_decap_fault_count(x, &msg1) >= constants::kem::DECAP_ATTEMPTS {
                     return KemCandidate::Passed;
                 }
