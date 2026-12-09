@@ -1,5 +1,5 @@
-//! The initiator's message-2 reassembly table (ruling 289 item 15, ruling
-//! 299 item 1). Slice S6.
+//! The initiator's message-2 reassembly table (ruling 289, *Reassembly at
+//! the initiator*; ruling 299 item 1). Slice S6.
 //!
 //! One table per KEM dial **attempt**: it is created empty when the
 //! attempt is built and cleared at that attempt's completion, at the next

@@ -20,7 +20,9 @@
 //!   attempt (ruling 297: "the give-up therefore wins and no eighth
 //!   attempt is sent").
 //! - **Message 1** goes out as `INIT_FRAG`s (ruling 289), every byte past
-//!   the header fresh at every attempt (ruling 289 item 16, ruling 297 RD3).
+//!   the header fresh at every attempt (ruling 289, *Retransmission*: "a
+//!   brand-new message 1 ... as a whole new set of fragments"; ruling 297
+//!   RD3).
 //! - **Message 2** is reassembled from `RESP_FRAG`s in a per-attempt table
 //!   ([`RespFragTable`]); the first complete one spends the attempt
 //!   (ruling 299 item 2).
@@ -322,12 +324,12 @@ impl<I: Identity> Endpoint<I> {
         Some(pending)
     }
 
-    /// `handle_kem_datagram`'s `RESP_FRAG` arm (ruling 289 item 15, ruling
-    /// 299 items 1 and 2). Considered only when its `receiver_index` names
-    /// the current, unspent attempt of a live pending dial; mac1 is
-    /// verified under **our** static before any buffer is touched; a
-    /// partial spends nothing; the first complete message 2 spends the
-    /// attempt before the cryptography runs.
+    /// `handle_kem_datagram`'s `RESP_FRAG` arm (ruling 289, *Reassembly at
+    /// the initiator*; ruling 299 items 1 and 2). Considered only when its
+    /// `receiver_index` names the current, unspent attempt of a live
+    /// pending dial; mac1 is verified under **our** static before any
+    /// buffer is touched; a partial spends nothing; the first complete
+    /// message 2 spends the attempt before the cryptography runs.
     pub(super) fn kem_resp_frag(
         &mut self,
         now: Instant,
