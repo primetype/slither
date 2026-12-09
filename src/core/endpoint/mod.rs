@@ -71,6 +71,7 @@ pub(crate) mod guard;
 pub(crate) mod handshake;
 pub(crate) mod intro_queue;
 pub(crate) mod kem_dial;
+mod kem_rehome;
 pub(crate) mod kem_responder;
 mod kem_tiebreak;
 pub(crate) mod resp_frag_table;

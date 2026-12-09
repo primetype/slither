@@ -33,6 +33,7 @@ use crate::packet::{ByFamily, Channel, Handshake, HandshakeSteps, Mac1Key};
 
 use super::Endpoint;
 use super::guard::{ChainPin, PinKind};
+use super::kem_rehome::KemWalk;
 use super::staged::{ChainState, IntroId, ResponderRead};
 use super::tables::{StaticEntry, StaticState};
 use super::unconfirmed::{
@@ -52,6 +53,13 @@ pub(crate) struct KemChecked<I: Identity> {
     pub(crate) claimed: PublicKeyOf<I>,
     /// The claimed timestamp, read through hiss's `unverified` view.
     pub(crate) timestamp: Timestamp,
+    /// The PSK the application passed to `authenticate` for this claim
+    /// (ruling 280's per-claim selection), kept for the re-home walk
+    /// (slice S9): ruling 295 item 2 runs each candidate's `complete()`
+    /// "with the PSK the application selected for that claimed static".
+    /// It lives exactly as long as the chain, as the classical chain's
+    /// does in `ProvenState`.
+    pub(crate) psk: PskOf<I>,
 }
 
 /// What a KEM endpoint hands the shell outside the `poll_output` drain.
@@ -254,6 +262,32 @@ impl<I: Identity> Endpoint<I> {
             .retain(|id, _| intros.get(*id).is_some());
     }
 
+    /// Ruling 293's fault count on entry `id` for the bytes `msg1` it holds
+    /// now: 0 when the row counts other bytes, or none exists.
+    pub(super) fn kem_decap_fault_count(&self, id: IntroId, msg1: &[u8]) -> u8 {
+        match self.kem.decap_faults.get(&id) {
+            Some(&(seen, n)) if seen == msg1_digest(msg1) => n,
+            _ => 0,
+        }
+    }
+
+    /// Ruling 293 on the re-home walk (slice S9): a decapsulation fault on
+    /// a candidate counts in that entry's row, one more on the same bytes,
+    /// a distinct message 1 starting again at 1. The walk does not
+    /// decapsulate a candidate whose count has reached
+    /// [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS). The entry stays
+    /// parked.
+    pub(super) fn count_walk_decap_fault(&mut self, id: IntroId, msg1: &[u8]) {
+        let attempt = self.kem_decap_fault_count(id, msg1).saturating_add(1);
+        self.kem
+            .decap_faults
+            .insert(id, (msg1_digest(msg1), attempt));
+        let intros = &self.intros;
+        self.kem
+            .decap_faults
+            .retain(|id, _| intros.get(*id).is_some());
+    }
+
     // ═══════════════════════════════════════════════════════════════════
     // Rung 2: complete, and the guard checked on the claim (ruling 298)
     // ═══════════════════════════════════════════════════════════════════
@@ -342,6 +376,7 @@ impl<I: Identity> Endpoint<I> {
                 read,
                 claimed: claimed.clone(),
                 timestamp,
+                psk,
             }),
         };
         self.intros.mark_read(id);
@@ -367,6 +402,15 @@ impl<I: Identity> Endpoint<I> {
     /// guard record. Every refusal after the chain was taken ends it
     /// through `discard_chain`: stage-0 slot freed, Claimed pin released,
     /// nothing sent.
+    ///
+    /// §6.4's re-home walk runs here on these suites (slice S9, ruling 295,
+    /// [`kem_rehome`](Endpoint::kem_rehome)): when a newer UNREAD message 1
+    /// from the chain's source key claims the same static and is admitted,
+    /// message 2 answers **it**, at its current source and sender index,
+    /// in the chain's place, and the id returned is its session's. When
+    /// candidates exist and none is admitted, the verb returns
+    /// `AcceptError::Stale` and marks nothing (ruling 295 item 4, as
+    /// recorded). With no candidate it answers the chain's own initiation.
     pub(crate) fn answer_kem(
         &mut self,
         now: Instant,
@@ -392,6 +436,7 @@ impl<I: Identity> Endpoint<I> {
             read,
             claimed,
             timestamp,
+            psk,
         } = *state;
 
         // Ruling 294's RD4 on the staged route (slice S7), evaluated where
@@ -407,6 +452,37 @@ impl<I: Identity> Endpoint<I> {
             return Err(AcceptError::Stale);
         }
 
+        // §6.4's re-home walk on these suites (slice S9, ruling 295), before
+        // anything is drawn for message 2. The PSK lives exactly as long as
+        // the chain.
+        let walk = self.kem_rehome(now, id, claimed.as_ref(), &psk);
+        drop(psk);
+        let (src, peer_index, read, timestamp, rehomed) = match walk {
+            KemWalk::NoCandidate => (src, peer_index, read, timestamp, None),
+            KemWalk::Admitted {
+                x,
+                read: read_x,
+                timestamp: t_x,
+            } => {
+                // Ruling 71: the candidate's CURRENT source and sender
+                // index, read live. The chain's own read-through state is
+                // dropped unanswered.
+                let Some(entry) = self.intros.get(x) else {
+                    debug_assert!(false, "the walk leaves its admitted candidate parked");
+                    self.discard_chain(now, id);
+                    return Err(AcceptError::Stale);
+                };
+                (entry.src, entry.sender_index, read_x, t_x, Some(x))
+            }
+            // Ruling 295 item 4, as recorded: "Exhaustion returns
+            // `AcceptError::Stale` and marks nothing". The chain ends as
+            // every refusal here ends it; nothing is sent or written.
+            KemWalk::Exhausted | KemWalk::Local => {
+                self.discard_chain(now, id);
+                return Err(AcceptError::Stale);
+            }
+        };
+
         let held = self.hold_unconfirmed(
             now,
             src,
@@ -416,6 +492,11 @@ impl<I: Identity> Endpoint<I> {
             timestamp,
             AnswerRoute::Staged,
         );
+        // The answered candidate is done too: its slot is freed and an
+        // eager-demoted candidate's Claimed pin released at message 2.
+        if let Some(x) = rehomed {
+            self.discard_chain(now, x);
+        }
         // The chain is done: its stage-0 slot is freed and its Claimed pin
         // released "when message 2 is written" (ruling 290); it holds no
         // record to revert. A message 2 that would not write ends it the
