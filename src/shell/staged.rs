@@ -137,9 +137,10 @@ impl<I: Identity> Intro<I> {
     ///   outcomes carry it is the rule built here on ruling 293's open
     ///   point 1. Where the suite bounds its retries, the handle
     ///   that comes back after the last fault the bound allows reads the
-    ///   entry once more, and that read decapsulates only if a newer
-    ///   message 1 has replaced the entry's bytes; otherwise it is the
-    ///   attempt past the bound.
+    ///   entry once more, and that read decapsulates only if a distinct
+    ///   newer message 1 has replaced the entry's bytes (an identical
+    ///   re-arrival does not reset the count); otherwise it is the attempt
+    ///   past the bound.
     /// * **Every other error** — the chain is discarded and no handle comes
     ///   back. This includes a `Local` whose entry is gone: where the
     ///   suite bounds its retries, the attempt past the bound discards the
@@ -211,10 +212,10 @@ impl<I: Identity> Intro<I> {
             // every `Local` except the attempt past the KEM retry bound,
             // which discards it with no decapsulation. After the last fault
             // the bound allows, the handle still comes back, and its next
-            // read decapsulates only if newer bytes replaced the entry's
-            // (see `ReadIdentityError`). `intro_source` reads the core's
-            // live state (ruling 71), here in one borrow inside the guard,
-            // with no await since the reply.
+            // read decapsulates only if distinct newer bytes replaced the
+            // entry's (see `ReadIdentityError`). `intro_source` reads the
+            // core's live state (ruling 71), here in one borrow inside the
+            // guard, with no await since the reply.
             Some(Err(IntroError::Local))
                 if shell.state.borrow().endpoint.intro_source(id).is_some() =>
             {

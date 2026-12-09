@@ -107,8 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropping it is the silent reject, as for any `Intro`. The handle is there
   exactly when the entry is still parked; every other error carries none.
   Where the read decapsulates, retries are bounded, and the handle that
-  comes back after the last allowed fault reads again only if a newer
-  message 1 has replaced the entry's bytes. Previously the shell discarded
+  comes back after the last allowed fault reads again only if a distinct
+  newer message 1 has replaced the entry's bytes. Previously the shell discarded
   the entry on any error, so a transient fault such as a locked enclave
   lost the initiation. `error()` and `into_error()` give the `IntroError`
   as before. Every use of the result's error as an `IntroError` stops
