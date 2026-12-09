@@ -370,6 +370,15 @@ macro_rules! __kem_channel_impl {
             <$name as $crate::packet::kem_suite::KemChannel>::RESP_FRAG_COUNT
                 <= u8::MAX as usize + 1
         );
+
+        // The responder's message-1 reassembly table keeps one bit per
+        // `INIT_FRAG` in a `u8` bitmap: a suite with more fragments could
+        // never complete a message 1 there.
+        const _: () = assert!(
+            <$name as $crate::packet::kem_suite::KemChannel>::INIT_FRAG_COUNT
+                <= u8::BITS as usize,
+            "the reassembly table's bitmap holds at most 8 INIT_FRAGs"
+        );
     };
 }
 
