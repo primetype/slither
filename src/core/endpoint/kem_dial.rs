@@ -411,7 +411,17 @@ impl<I: Identity> Endpoint<I> {
         if let Some(dial) = self.kem_dials.dials.get_mut(&conn) {
             dial.installed_index = Some(our_index);
         }
-        // RD5's discard at our message 2 is slice S7's; its hook is here.
+        // Ruling 294's RD5 (slice S7): our current attempt's message 2 has
+        // been read, so every unconfirmed inbound session for this static
+        // ends, wherever it was answered. A message 2 that does not read
+        // (above) discards nothing.
+        if let Some(peer_static) = self
+            .pendings
+            .get(&conn)
+            .map(|pending| pending.remote_static_bytes.clone())
+        {
+            self.kem_rd5_discard(&peer_static);
+        }
         self.emit(EndpointOutput::ToConnection(
             conn,
             Install {

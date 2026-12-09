@@ -285,7 +285,7 @@ impl<I: Identity> Endpoint<I> {
     /// *these* bytes — and `by_addr` holds unconsumed entries only, which
     /// `arrive`'s own `debug_assert` polices. Marking it consumed is the
     /// same step `read_identity()` takes for the same reason.
-    fn demote(
+    pub(super) fn demote(
         &mut self,
         now: Instant,
         src: SocketAddr,
@@ -448,6 +448,11 @@ impl<I: Identity> Endpoint<I> {
         claimed: PublicKeyOf<I>,
         mid: MidState<I>,
     ) {
+        // Slice S7: on the KEM suites the comparison acts at confirmation,
+        // not here (ruling 294), so the whole route is its own function.
+        if <<I::Suite as crate::packet::Channel>::Family as crate::packet::FamilyKind>::IS_KEM {
+            return self.kem_internal_tiebreak(now, src, peer_index, conn, claimed, mid);
+        }
         // ── Step 1: Tag (`ss`, +1 DH) ────────────────────────────────
         // "A forged claim of a pending static dies here at the msg1 tail's
         // AEAD tag. A failure leaves the in-flight outbound pending

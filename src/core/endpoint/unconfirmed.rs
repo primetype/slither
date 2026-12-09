@@ -106,14 +106,26 @@ pub(crate) enum NeverConfirmed {
     Reaped,
     /// Ruling 296 item 5 (d): the application dropped its accept handle.
     Discarded,
-    /// The session confirmed while the static map already held a row for
-    /// its static. **Interim**: replacing that row at confirmation, and the
-    /// answer-order ending of ruling 296 item 5 (f), are ruling 294's RD6
-    /// (its replacement and its answer-order discard), which slice S7
-    /// builds. Until then the confirmed session ends here, unrouted and
-    /// without a connection, rather than reach `StaticMap::insert`'s
-    /// one-row assertion.
-    AwaitsReplacement,
+    /// Ruling 296 item 5 (e), ruling 294's RD5: message 2 of our own
+    /// current attempt to the session's claimed static arrived.
+    DiscardedAtOurMessage2,
+    /// Ruling 296 item 5 (f), ruling 294's RD6: another unconfirmed session
+    /// for the same claimed static, answered after this one, confirmed.
+    DiscardedByLaterConfirmation,
+}
+
+/// Which route answered an unconfirmed session's message 1 (ruling 294):
+/// it decides, at confirmation, what RD6's cancel of a pending dial does,
+/// and whether the session's endings have a handle to resolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnswerRoute {
+    /// The application drove the chain and its final verb answered: an
+    /// accept handle (slice S10) waits on the session.
+    Staged,
+    /// §6.6's internal route answered it while we lost the tie-break: no
+    /// handle exists; a pending dial to the static receives it at
+    /// confirmation.
+    Internal,
 }
 
 /// One unconfirmed responder session (ruling 296 item 6's contents).
@@ -130,6 +142,7 @@ pub(crate) struct UnconfirmedSession<C: SessionKeys, K> {
     answer_seq: u64,
     msg1_credit: u64,
     msg2_sent: u64,
+    route: AnswerRoute,
 }
 
 /// What [`UnconfirmedSet::release`] hands back: the session's parts, its
@@ -158,6 +171,10 @@ pub(crate) struct Confirmed<C: SessionKeys, K> {
     pub(crate) msg1_credit: u64,
     /// Message 2's wire bytes, sent once to message 1's source.
     pub(crate) msg2_sent: u64,
+    /// The route that answered message 1.
+    pub(crate) route: AnswerRoute,
+    /// The session's answer-order number (ruling 294's RD6 reads it).
+    pub(crate) answer_seq: u64,
     /// Private: keeps every construction of a `Confirmed` in this module.
     _released: (),
 }
@@ -176,6 +193,7 @@ impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
         answer_seq: u64,
         msg1_credit: u64,
         msg2_sent: u64,
+        route: AnswerRoute,
     ) -> Self {
         Self {
             conn,
@@ -194,7 +212,13 @@ impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
             answer_seq,
             msg1_credit,
             msg2_sent,
+            route,
         }
+    }
+
+    /// The route that answered message 1.
+    pub(crate) fn route(&self) -> AnswerRoute {
+        self.route
     }
 
     /// The connection id reserved for this session at message 2.
@@ -395,8 +419,17 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
             timestamp,
             msg1_credit: session.msg1_credit,
             msg2_sent: session.msg2_sent,
+            route: session.route,
+            answer_seq: session.answer_seq,
             _released: (),
         })
+    }
+
+    /// Remove the session at `our_index`, unconfirmed: ruling 294's RD5
+    /// and RD6 scans end the sessions they find through this (ruling 296
+    /// item 5 (e) and (f)).
+    pub(crate) fn remove(&mut self, our_index: u32) -> Option<UnconfirmedSession<C, K>> {
+        self.take(our_index)
     }
 
     /// Remove the session reserved under `conn`, unconfirmed (ruling 296

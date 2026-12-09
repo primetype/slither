@@ -72,6 +72,7 @@ pub(crate) mod handshake;
 pub(crate) mod intro_queue;
 pub(crate) mod kem_dial;
 pub(crate) mod kem_responder;
+mod kem_tiebreak;
 pub(crate) mod resp_frag_table;
 pub(crate) mod routing;
 pub(crate) mod staged;
@@ -937,13 +938,13 @@ impl<I: Identity> Endpoint<I> {
     ///   (item 2), before it is queued or read. It has already left the
     ///   table (ruling 289 item 6), so a refused charge drops it and leaves
     ///   nothing behind; no token is returned.
-    /// * A charged message 1 is parked in §6.3's queue as an `Intro` through
-    ///   [`park_initiation`](Self::park_initiation), exactly as a DH `INIT`
-    ///   is parked, and the queue stores the reassembled Noise message.
-    ///   §6.5's hint check and eager read are not run for a KEM message 1:
-    ///   they are built with KEM simultaneous open (slice S7). No KEM hint
-    ///   is consulted here, including the dialled address a KEM dial
-    ///   (slice S6) writes into its PENDING row.
+    /// * A charged message 1 then meets §6.5's hint check and, from a
+    ///   hinted source, the eager read
+    ///   ([`kem_route_initiation`](Self::kem_route_initiation), slice S7):
+    ///   a claim naming a pending dial goes to §6.6's KEM internal route,
+    ///   anything else is parked in §6.3's queue as an `Intro`, exactly as
+    ///   a DH `INIT` is, and the queue stores the reassembled Noise
+    ///   message.
     ///
     /// A `RESP_FRAG` goes to the KEM dial's message-2 reassembly
     /// ([`kem_resp_frag`](Self::kem_resp_frag), slice S6). A `DATA` packet
@@ -980,7 +981,7 @@ impl<I: Identity> Endpoint<I> {
                 if !self.charge_message1(now) {
                     return Disposition::Done;
                 }
-                self.park_initiation(now, src, header.sender_index, &msg1);
+                self.kem_route_initiation(now, src, header.sender_index, &msg1);
                 Disposition::Done
             }
             // Slice S6: the initiator's message-2 reassembly.

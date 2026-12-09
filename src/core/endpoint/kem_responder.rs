@@ -35,7 +35,9 @@ use super::Endpoint;
 use super::guard::{ChainPin, PinKind};
 use super::staged::{ChainState, IntroId, ResponderRead};
 use super::tables::{StaticEntry, StaticState};
-use super::unconfirmed::{NeverConfirmed, UnconfirmedSession, UnconfirmedSet, default_cap};
+use super::unconfirmed::{
+    AnswerRoute, NeverConfirmed, UnconfirmedSession, UnconfirmedSet, default_cap,
+};
 
 /// hiss's responder machine for this identity's suite and provider.
 pub(crate) type ResponderOf<I> =
@@ -229,6 +231,29 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
+    /// Ruling 293 on §6.5's eager hint-set read (slice S7): a decapsulation
+    /// fault there has parked the entry `id` with these bytes, and it
+    /// counts as that entry's first attempt under
+    /// [`DECAP_ATTEMPTS`](constants::kem::DECAP_ATTEMPTS) ("parks the
+    /// entry, as the eager path's other local faults already do, and the
+    /// fault counts as the entry's first attempt"). The same bytes
+    /// arriving again on the eager path add one to the count rather than
+    /// reset it, as the staged read's rule does.
+    pub(super) fn count_eager_decap_fault(&mut self, id: IntroId, msg1: &[u8]) {
+        let digest = msg1_digest(msg1);
+        let seen = match self.kem.decap_faults.get(&id) {
+            Some(&(prior, n)) if prior == digest => n,
+            _ => 0,
+        };
+        self.kem
+            .decap_faults
+            .insert(id, (digest, seen.saturating_add(1)));
+        let intros = &self.intros;
+        self.kem
+            .decap_faults
+            .retain(|id, _| intros.get(*id).is_some());
+    }
+
     // ═══════════════════════════════════════════════════════════════════
     // Rung 2: complete, and the guard checked on the claim (ruling 298)
     // ═══════════════════════════════════════════════════════════════════
@@ -336,7 +361,9 @@ impl<I: Identity> Endpoint<I> {
     ///
     /// Keyed on the family before anything else and never reaching §5.4's
     /// three-valued rule: no `Replaced`, no `Contested`, no tie-break
-    /// action on a claim (rulings 290, 294). Writes no static row and no
+    /// action on a claim (rulings 290, 294); its one refusal on the claim
+    /// is ruling 294's RD4, `Stale` when we win §6.7's comparison and our
+    /// dial to the claimed static is pending. Writes no static row and no
     /// guard record. Every refusal after the chain was taken ends it
     /// through `discard_chain`: stage-0 slot freed, Claimed pin released,
     /// nothing sent.
@@ -367,20 +394,65 @@ impl<I: Identity> Endpoint<I> {
             timestamp,
         } = *state;
 
+        // Ruling 294's RD4 on the staged route (slice S7), evaluated where
+        // this verb would write message 2: "If we win and our dial to S is
+        // pending, the verb returns AcceptError::Stale, §6.4's case 4 ...;
+        // this is the only refusal RD4 makes". A refusal, not a write: no
+        // guard record (no winner-side record on these suites, ruling 294
+        // item 5), no cancel, the pending untouched (rulings 290, 298).
+        if self.pending_outbound_remote(claimed.as_ref()).is_some()
+            && self.wins_tiebreak(claimed.as_ref())
+        {
+            self.discard_chain(now, id);
+            return Err(AcceptError::Stale);
+        }
+
+        let held = self.hold_unconfirmed(
+            now,
+            src,
+            peer_index,
+            read,
+            claimed,
+            timestamp,
+            AnswerRoute::Staged,
+        );
+        // The chain is done: its stage-0 slot is freed and its Claimed pin
+        // released "when message 2 is written" (ruling 290); it holds no
+        // record to revert. A message 2 that would not write ends it the
+        // same way.
+        self.discard_chain(now, id);
+        held.ok_or(AcceptError::Stale)
+    }
+
+    /// Message 2, once, as `RESP_FRAG`s to message 1's source, and the
+    /// session held unconfirmed under `route` with the next answer number
+    /// (ruling 294: "taken when its message 2 is written, on either
+    /// route"). Shared by the staged final verb and §6.6's internal route
+    /// (slice S7). `None`, having sent and held nothing, if message 2 would
+    /// not write or frame. Writes no static row, no guard record, no pin.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn hold_unconfirmed(
+        &mut self,
+        now: Instant,
+        src: SocketAddr,
+        peer_index: u32,
+        read: ResponderRead<I>,
+        claimed: PublicKeyOf<I>,
+        timestamp: Timestamp,
+        route: AnswerRoute,
+    ) -> Option<ConnectionId> {
         // §16.6: sub-seed before index, as on every birth path.
         let sub_seed = self.mint_conn_seed();
         let our_index = self.indices.mint(&mut self.rng);
 
         let Ok((msg2, end)) = <I::Suite as HandshakeSteps<I::Provider>>::write_msg2(read) else {
-            self.discard_chain(now, id);
-            return Err(AcceptError::Stale);
+            return None;
         };
         let pending = match <I::Suite as Handshake>::end_by_family(end) {
             ByFamily::Kem(pending, _) => pending,
             ByFamily::Dh(..) => {
                 debug_assert!(false, "a DH suite never reaches the KEM ladder");
-                self.discard_chain(now, id);
-                return Err(AcceptError::Stale);
+                return None;
             }
         };
         let (seal, open) =
@@ -390,22 +462,13 @@ impl<I: Identity> Endpoint<I> {
         // static, which here is the **claimed** one: a use of the claim
         // the protocol itself requires, not a decision on it.
         let claimed_mac1 = Mac1Key::derive(claimed.as_ref());
-        let Some(frags) = frame_resp_frags::<I::Suite>(our_index, peer_index, &msg2, &claimed_mac1)
-        else {
-            self.discard_chain(now, id);
-            return Err(AcceptError::Stale);
-        };
+        let frags = frame_resp_frags::<I::Suite>(our_index, peer_index, &msg2, &claimed_mac1)?;
 
         let conn = self.next_connection_id();
         // The index is the session's only route, and taking it here keeps
         // it out of `mint`'s reach.
         self.indices.insert_session(our_index, conn);
         let answer_seq = self.kem.unconfirmed.take_answer_seq();
-
-        // The chain is done: its stage-0 slot is freed and its Claimed pin
-        // released "when message 2 is written" (ruling 290); it holds no
-        // record to revert.
-        self.discard_chain(now, id);
 
         let msg2_sent = frags
             .iter()
@@ -432,6 +495,7 @@ impl<I: Identity> Endpoint<I> {
             answer_seq,
             msg1_canonical_wire::<I::Suite>(),
             msg2_sent,
+            route,
         );
         if let Some(evicted) = self.kem.unconfirmed.insert(record) {
             self.end_unconfirmed(evicted, NeverConfirmed::Evicted);
@@ -442,7 +506,7 @@ impl<I: Identity> Endpoint<I> {
         for data in frags {
             self.emit(EndpointOutput::Transmit(Transmit { to: src, data }));
         }
-        Ok(conn)
+        Some(conn)
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -456,10 +520,13 @@ impl<I: Identity> Endpoint<I> {
     /// and changes nothing (ruling 290). The first that opens mints the
     /// confirmation value, and with it, in this order: the guard record
     /// written and committed in one step (ruling 298 item 3: the maximum),
-    /// a key-holder pin, the LIVE row with this timestamp as its basis, and
+    /// ruling 294's RD6 on whatever row the static held (a LIVE connection
+    /// replaced, a pending dial cancelled or completed in place), a
+    /// key-holder pin, the LIVE row with this timestamp as its basis, and
     /// the connection born **now** at the confirming source with no roam,
     /// to which the confirming datagram is then delivered as an ordinary
-    /// receive (ruling 300: install pin first, then the record).
+    /// receive (ruling 300: install pin first, then the record). RD6's
+    /// answer-order discard follows, after the confirmation is queued.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn kem_unconfirmed_data(
         &mut self,
@@ -493,27 +560,33 @@ impl<I: Identity> Endpoint<I> {
         };
 
         let key = confirmed.peer_static.as_ref().to_vec();
-        if self.statics.get(&key).is_some() {
-            // Ruling 294's RD6 (replacement at confirmation) is slice S7's.
-            self.indices.remove_session(our_index);
-            self.kem.outcomes.push_back(KemOutcome::NeverConfirmed(
-                confirmed.conn,
-                NeverConfirmed::AwaitsReplacement,
-            ));
-            return Some(Disposition::Done);
-        }
 
         // Rulings 290 and 298 item 3: record and commit in one step; the
         // entry is created if it was evicted or aged out meanwhile.
         let record = self.guard.record(&key, confirmed.timestamp, now);
         self.guard.commit(record);
+        // Ruling 294's RD6 (slice S7): the confirmed session becomes the
+        // connection to its static, so whatever row the static holds goes
+        // now: a LIVE connection is replaced, a pending dial cancelled, or
+        // (internal route) the dial receives this session in place. Its pin
+        // is released before the new one is taken: pins are counted, not
+        // owned, and a dialled LIVE row may hold none (its dial pinned only
+        // an entry that existed at the mint), so releasing after would take
+        // the new pin. The record above keeps the entry through the release.
+        let conn = self.kem_rd6_clear_row(now, &key, confirmed.route, confirmed.conn);
         // Ruling 290: the key-holder pin is taken after the record exists.
         // `Retired` releases it, as for every LIVE row.
         let _pinned = self.guard.pin(&key, PinKind::KeyHolder);
+        if conn != confirmed.conn {
+            // The in-place delivery: the index route names the dial's
+            // connection from here on.
+            self.indices.insert_session(our_index, conn);
+        }
+        let answer_seq = confirmed.answer_seq;
         self.statics.insert(
-            key,
+            key.clone(),
             StaticEntry {
-                conn: confirmed.conn,
+                conn,
                 state: StaticState::Live,
                 dialled: None,
                 replacement_basis: Some(confirmed.timestamp),
@@ -538,7 +611,11 @@ impl<I: Identity> Endpoint<I> {
         born.handle_datagram(now, src, datagram);
         self.kem
             .outcomes
-            .push_back(KemOutcome::Confirmed(confirmed.conn, Box::new(born)));
+            .push_back(KemOutcome::Confirmed(conn, Box::new(born)));
+        // RD6's answer-order discard, queued after the confirmation it
+        // follows from (ruling 296 item 5 (f); ruling 299: "at that
+        // instant").
+        self.kem_rd6_discard_answered_before(&key, answer_seq);
         Some(Disposition::Done)
     }
 
@@ -565,16 +642,29 @@ impl<I: Identity> Endpoint<I> {
     }
 
     /// Every ending sends nothing (ruling 296 item 4): the route is
-    /// dropped and the cause queued for the shell.
-    fn end_unconfirmed(
+    /// dropped and the cause queued for the shell, whose accept handle it
+    /// resolves. A session answered on §6.6's internal route has no handle
+    /// (ruling 296 item 4: "There the end is a silent drop traced at
+    /// slither::policy, and our own pending dial and its Connecting are
+    /// unaffected"): its ending is traced and queues nothing.
+    pub(super) fn end_unconfirmed(
         &mut self,
         session: UnconfirmedSession<I::Suite, PublicKeyOf<I>>,
         cause: NeverConfirmed,
     ) {
         self.indices.remove_session(session.our_index());
-        self.kem
-            .outcomes
-            .push_back(KemOutcome::NeverConfirmed(session.conn(), cause));
+        match session.route() {
+            AnswerRoute::Staged => self
+                .kem
+                .outcomes
+                .push_back(KemOutcome::NeverConfirmed(session.conn(), cause)),
+            AnswerRoute::Internal => tracing::debug!(
+                target: "slither::policy",
+                event = "kem_internal_unconfirmed_ended",
+                ?cause,
+                "a session answered on the internal route ended unconfirmed"
+            ),
+        }
     }
 
     /// The next KEM outcome, oldest first (S10 drains it). The queue is
