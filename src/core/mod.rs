@@ -79,6 +79,13 @@ mod kem_responder_tests;
 #[cfg(test)]
 mod kem_responder_credit_tests;
 
+// INTEGRATION (S6): the test author's acceptance tests for the KEM
+// initiator dial. The integrator uncomments this when
+// src/core/kem_dial_tests.rs exists (CLAUDE.md working rules 6 and
+// 15, ruling 211).
+// #[cfg(test)]
+// mod kem_dial_tests;
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 

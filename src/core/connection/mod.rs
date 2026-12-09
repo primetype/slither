@@ -40,6 +40,7 @@ pub(crate) mod congestion;
 pub(crate) mod datagram;
 pub(crate) mod flow;
 pub(crate) mod frame;
+pub(crate) mod kem_attempt;
 pub(crate) mod mobility;
 pub(crate) mod recovery;
 pub(crate) mod recv;
@@ -271,6 +272,10 @@ pub(crate) struct Connection<C: SessionKeys> {
     /// the *passive* keepalive dance needs no opt-in (ruling 39), and this
     /// knob is only for a link that is mutually idle.
     persistent_keepalive: Option<Duration>,
+    /// A KEM dial's attempt state (slice S6; ruling 297 RD1/RD3, ruling
+    /// 300). `None` on every connection but one minted by a KEM
+    /// `connect()`: see [`kem_attempt`].
+    kem_dial: Option<self::kem_attempt::KemDialConn>,
 }
 
 /// What a received, authenticated, window-fresh packet turned out to be.
@@ -402,6 +407,10 @@ impl<C: SessionKeys + crate::packet::Channel> Connection<C> {
     /// §16.4's endpoint→connection event on a DH suite: see
     /// [`handle_endpoint_event_with_credit`](Self::handle_endpoint_event_with_credit).
     pub(crate) fn handle_endpoint_event(&mut self, now: Instant, ev: Install<C>) {
+        // Slice S6: a KEM dial's attempt installs without resolving it.
+        if self.kem_dial.is_some() {
+            return self.install_kem_attempt(now, ev);
+        }
         self.handle_endpoint_event_with_credit(now, ev, AnchorCredit::dh::<C>());
     }
 }
@@ -460,6 +469,7 @@ impl<C: SessionKeys> Connection<C> {
             contested: Contested::No,
             owed_path_response: None,
             persistent_keepalive: None,
+            kem_dial: None,
         }
     }
 
@@ -746,6 +756,11 @@ impl<C: SessionKeys> Connection<C> {
     /// not roam; never to the triggering packet's source"*, which is the
     /// fifth conjunct and the one that is not about the packet.
     pub(crate) fn handle_datagram(&mut self, now: Instant, src: SocketAddr, datagram: &[u8]) {
+        // Slice S6: an unacknowledged KEM attempt watches for its first
+        // opened record (ruling 297 RD1).
+        if self.kem_awaits_ack() {
+            return self.handle_datagram_kem(now, src, datagram);
+        }
         if self.lifecycle.is_dead() {
             return;
         }
@@ -867,6 +882,11 @@ impl<C: SessionKeys> Connection<C> {
     /// stopped before its logic runs (§16.5), so a repeated call at one
     /// instant finds an empty due set.
     pub(crate) fn handle_timeout(&mut self, now: Instant) {
+        // Slice S6: an unacknowledged KEM attempt's session ends silently
+        // at its death clock (ruling 297 item 3).
+        if self.kem_awaits_ack() {
+            return self.handle_timeout_kem(now);
+        }
         if self.lifecycle.is_dead() {
             return;
         }

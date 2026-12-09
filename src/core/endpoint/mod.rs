@@ -70,7 +70,9 @@ pub(crate) mod guard;
 // the other's file.
 pub(crate) mod handshake;
 pub(crate) mod intro_queue;
+pub(crate) mod kem_dial;
 pub(crate) mod kem_responder;
+pub(crate) mod resp_frag_table;
 pub(crate) mod routing;
 pub(crate) mod staged;
 pub(crate) mod tables;
@@ -150,14 +152,18 @@ struct Pending<I: Identity> {
     /// this interval's attempt could not be built, or once a completion has
     /// consumed it.
     state: Option<Box<InitiatorSent<I>>>,
-    /// Armed at `RETRANSMIT_BASE + U[0, RETRANSMIT_JITTER_MAX]`. **Fixed,
-    /// not exponential** — §13's exponential PTO governs the data path
-    /// alone. `Unreachable` keeps an interval beyond the platform clock's
-    /// horizon logically armed without announcing or firing it (ruling 284).
+    /// Armed at `RETRANSMIT_BASE + U[0, RETRANSMIT_JITTER_MAX]` on a DH
+    /// suite: **fixed, not exponential** — §13's exponential PTO governs
+    /// the data path alone. A KEM dial's doubling schedule is
+    /// `kem_dial.rs`'s (ruling 297). `Unreachable` keeps an interval beyond
+    /// the platform clock's horizon logically armed without announcing or
+    /// firing it (ruling 284).
     next_retransmit: Deadline,
     /// `HANDSHAKE_GIVEUP` after the **first** attempt, never re-based by a
-    /// retransmit. It remains logically armed as `Unreachable` if that sum
-    /// is outside the platform clock's horizon.
+    /// retransmit, on a DH suite; a KEM dial arms it when its seventh
+    /// attempt is built (ruling 297, `kem_dial.rs`). It remains logically
+    /// armed as `Unreachable` if that sum is outside the platform clock's
+    /// horizon.
     give_up_at: Deadline,
     /// §5.5 rule 3: one completion attempt per retransmit interval.
     attempt_spent: bool,
@@ -228,6 +234,10 @@ pub(crate) struct Endpoint<I: Identity> {
     /// 293's fault counts, and the outcomes slice S10's shell drains (KEM
     /// endpoints only; empty on a DH endpoint). Slice S5.
     kem: self::kem_responder::KemResponder<I>,
+    /// The KEM initiator's dials beside their [`Pending`] records, and the
+    /// signals slice S10's shell drains (KEM endpoints only; empty on a DH
+    /// endpoint). Slice S6.
+    kem_dials: self::kem_dial::KemDials,
     guard: TimestampGuard,
     indices: IndexTables,
     statics: StaticMap,
@@ -281,6 +291,7 @@ impl<I: Identity> Endpoint<I> {
             #[cfg(test)]
             kem_mac1_checks: 0,
             kem,
+            kem_dials: self::kem_dial::KemDials::new(),
             guard: TimestampGuard::default(),
             indices: IndexTables::default(),
             statics: StaticMap::default(),
@@ -619,6 +630,10 @@ impl<I: Identity> Endpoint<I> {
             );
             return Err(ConnectError::Local);
         }
+        // The KEM dial is built (`kem_dial.rs`), but this refusal stays:
+        // three tests in tests_family_seam.rs pin it, and the switch to
+        // `return self.mint_kem_pending(now, remote, remote_static, psk);`
+        // is a separate change.
         let key = remote_static.as_ref().to_vec();
         if self.statics.get(&key).is_some() {
             return Err(ConnectError::AlreadyConnected);
@@ -695,6 +710,10 @@ impl<I: Identity> Endpoint<I> {
     /// is what makes §5.5's "every retransmit is a completely fresh
     /// initiation" true by construction rather than by discipline.
     fn build_attempt(&mut self, now: Instant, pending: &mut Pending<I>) {
+        // Slice S6: a KEM dial's attempts are `kem_dial.rs`'s (ruling 297).
+        if <<I::Suite as Channel>::Family as FamilyKind>::IS_KEM {
+            return self.build_kem_attempt(now, pending);
+        }
         // Retire the previous attempt's route first: §5.5 requires a
         // completion to match the *current* attempt's index, so a msg2 for
         // a superseded attempt must stop routing.
@@ -795,6 +814,11 @@ impl<I: Identity> Endpoint<I> {
     /// Arming before releasing also keeps `unpin` from deleting the entry
     /// outright when the record is the only thing on it.
     fn drop_pending(&mut self, now: Instant, conn: ConnectionId) -> Option<Pending<I>> {
+        // Slice S6: a KEM dial also holds an attempt's session route and
+        // partials (ruling 297 RD3).
+        if <<I::Suite as Channel>::Family as FamilyKind>::IS_KEM {
+            return self.drop_kem_pending(now, conn);
+        }
         let pending = self.pendings.remove(&conn)?;
         if let Some(index) = pending.sender_index {
             self.indices.remove_pending(index);
@@ -918,12 +942,12 @@ impl<I: Identity> Endpoint<I> {
     ///   is parked, and the queue stores the reassembled Noise message.
     ///   §6.5's hint check and eager read are not run for a KEM message 1:
     ///   they are built with KEM simultaneous open (slice S7). No KEM hint
-    ///   can exist yet: hints come only from our own dials, and a KEM dial
-    ///   is refused.
+    ///   is consulted here, including the dialled address a KEM dial
+    ///   (slice S6) writes into its PENDING row.
     ///
-    /// A `RESP_FRAG` is dropped here: message-2 reassembly belongs to the
-    /// KEM dial (slice S6). A `DATA` packet routes by `receiver_index`
-    /// exactly as on the DH path.
+    /// A `RESP_FRAG` goes to the KEM dial's message-2 reassembly
+    /// ([`kem_resp_frag`](Self::kem_resp_frag), slice S6). A `DATA` packet
+    /// routes by `receiver_index` exactly as on the DH path.
     fn handle_kem_datagram(
         &mut self,
         now: Instant,
@@ -959,7 +983,13 @@ impl<I: Identity> Endpoint<I> {
                 self.park_initiation(now, src, header.sender_index, &msg1);
                 Disposition::Done
             }
-            KemInbound::RespFrag { .. } => Disposition::Done,
+            // Slice S6: the initiator's message-2 reassembly.
+            KemInbound::RespFrag {
+                header,
+                chunk,
+                preimage,
+                mac1,
+            } => self.kem_resp_frag(now, header, chunk, preimage, mac1),
             KemInbound::Data {
                 header,
                 ad,

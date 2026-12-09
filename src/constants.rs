@@ -889,6 +889,17 @@ pub(crate) mod kem {
     /// about 129.3 s").
     pub(crate) const DIAL_NOMINAL_END_MS: u64 = 127_000;
 
+    /// How long a message-2 partial of the KEM initiator's table can still
+    /// complete, from its first fragment.
+    ///
+    /// **PROVISIONAL, not a decision**: ruling 289 leaves the bound on the
+    /// initiator's partials to be fixed by measurement, this lifetime is
+    /// chosen with it, and no measurement has fixed either yet. Its own constant, equal in value to and independent of the
+    /// responder's `FRAG_PARTIAL_TTL`: ruling 297, "No initiator timer is
+    /// related to any responder timer".
+    pub(crate) const RESP_PARTIAL_TTL: Duration = Duration::from_millis(RESP_PARTIAL_TTL_MS);
+    const RESP_PARTIAL_TTL_MS: u64 = 2_000;
+
     // Ruling 297's numbers, tied at compile time: the intervals double from
     // 1 s, and they sum to 127 s.
     const _: () = {
