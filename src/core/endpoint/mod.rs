@@ -29,9 +29,12 @@
 //! Those three are a DH endpoint's. A KEM endpoint admits `INIT_FRAG`,
 //! `RESP_FRAG` and `PKT_DATA` instead (ruling 288 item 3): an `INIT_FRAG`
 //! that passes the KEM gate and mac1 goes to [`frag_table`], and the
-//! message 1 it completes is charged to the same bucket and offered to the
-//! same queue; a `RESP_FRAG` is dropped until the KEM dial is built; a
-//! `PKT_DATA` routes as above.
+//! message 1 it completes is charged to the same bucket, then meets §6.5's
+//! hint check and, from a hinted source, the KEM eager read
+//! (`kem_tiebreak.rs`), or is offered to the same queue; a `RESP_FRAG` goes
+//! to the KEM dial's message-2 reassembly (`kem_dial.rs`); a `PKT_DATA` is
+//! offered first to the unconfirmed session it names, if any, and
+//! otherwise routes as above.
 //!
 //! # §5.4's three-valued rule, all three rows
 //!

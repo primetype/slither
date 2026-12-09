@@ -335,9 +335,10 @@ struct PathPacked {
 /// `connecting_kem`, whose `handle_endpoint_event` hands it to
 /// `kem_attempt.rs` before any credit is armed (a dialled
 /// anchor starts validated and needs no credit). A
-/// source fence in `tests_session_split.rs` still pins that the
-/// `*_with_credit` entry points have only the two DH callers and
-/// that `dh` is the only constructor; it no longer implies the
+/// source fence in `tests_session_split.rs` pins that the
+/// `*_with_credit` entry points have the two DH callers and the
+/// one KEM caller, [`Connection::established_kem`], and that `dh`
+/// and `kem` are the only constructors; it does not imply the
 /// conclusion above on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnchorCredit {
@@ -388,9 +389,11 @@ impl AnchorCredit {
 
 /// The DH-suite entry points, with today's signatures. They read the
 /// suite's `Channel` lengths and pass them into the Channel-free core below;
-/// every production caller (the endpoint's staged accept, the shell
-/// driver's `Install` delivery) and every existing test reaches the core
-/// through them, so the credit has one source.
+/// every classical production caller (the endpoint's staged accept, the
+/// shell driver's `Install` delivery) reaches the core through them. The
+/// KEM responder's connection reaches it through
+/// [`established_kem`](Connection::established_kem) with
+/// [`AnchorCredit::kem`], so the credit has one source per family.
 ///
 /// Since seam part two they also compile for a KEM suite. The one
 /// production path that reaches them with one is a KEM dial's attempt

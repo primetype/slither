@@ -136,9 +136,10 @@ pub trait Channel {
     /// `hiss::curve::Kem` on an ML-KEM suite. [`Curve`](Self::Curve) is
     /// checked against it by hiss's sealed `CurveFamily`, so a KEM curve
     /// declared with the classical family does not compile. The endpoint's
-    /// packet gate, its dial refusal and the anti-amplification credit read
-    /// it, and so does [`ByFamily`](crate::packet::ByFamily): its two
-    /// witnesses are [`FamilyKind`]'s.
+    /// packet gate, its dial (which hands a KEM dial to its own code), its
+    /// staged verbs, its simultaneous-open route and the anti-amplification
+    /// credit read it, and so does [`ByFamily`](crate::packet::ByFamily):
+    /// its two witnesses are [`FamilyKind`]'s.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]

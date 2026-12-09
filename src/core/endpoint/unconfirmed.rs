@@ -66,7 +66,7 @@ impl Confirmation {
     }
 
     /// The receiver index of the session this value was minted on.
-    #[allow(dead_code)] // INTEGRATION (S7): read by slice S7's scan (ruling 294's RD5, RD6).
+    #[allow(dead_code)] // No caller: the set reads the field, RD5 and RD6 the session's.
     pub(crate) fn our_index(&self) -> u32 {
         self.our_index
     }
@@ -237,7 +237,7 @@ impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
     }
 
     /// Message 2's instant.
-    #[allow(dead_code)] // INTEGRATION (S7): read by slice S7's scan (ruling 294's RD5, RD6).
+    #[allow(dead_code)] // No caller: RD5 and RD6 (slice S7) do not read this.
     pub(crate) fn created_at(&self) -> Instant {
         self.created_at
     }

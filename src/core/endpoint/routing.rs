@@ -258,12 +258,12 @@ impl<I: Identity> Endpoint<I> {
                 claimed,
                 mid: Box::new(mid),
             },
-            // KEM arm, built by slice S7 (simultaneous open).
-            // Ruling 289's reassembly (slice S4) parks a KEM message 1
-            // without §6.5's hint check, so the arrival path does not call
-            // this read for one. A KEM claim may be used only to refuse
-            // (ruling 290); it is not carried. Answered as a malformed
-            // message 1.
+            // KEM arm, built by slice SG2; unreached since slice S7.
+            // A KEM message 1 meets §6.5's hint check and its eager read in
+            // `kem_tiebreak.rs`, and a KEM chain is never `Proven`, so
+            // `accept`'s walk never reads one here. A KEM claim may be used
+            // only to refuse (ruling 290); it is not carried. Answered as a
+            // malformed message 1.
             // Never reached on a DH suite (the sealed family, tied to the
             // curve, makes `KemOnlyOf` uninhabited there).
             Ok((ByFamily::Kem(..), _)) | Err(_) => EagerRead::Malformed,
@@ -516,7 +516,8 @@ impl<I: Identity> Endpoint<I> {
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
-            // KEM arm, built by slice S7 (simultaneous open).
+            // KEM arm, built by slice SG2; unreached since slice S7, whose
+            // KEM route is dispatched at this function's entry.
             // A KEM payload is still a claim (ruling 291): a
             // silent drop, the pending untouched. Never reached on a DH
             // suite (the sealed family, tied to the curve, makes
@@ -582,7 +583,8 @@ impl<I: Identity> Endpoint<I> {
         };
         let transport = match <I::Suite as Handshake>::end_by_family(transport) {
             ByFamily::Dh(transport, _) => transport,
-            // KEM arm, built by slice S7 (simultaneous open).
+            // KEM arm, built by slice SG2; unreached since slice S7, whose
+            // KEM route is dispatched at this function's entry.
             // A KEM responder ends unconfirmed (ruling 292): a
             // silent drop before anything is committed, the pending
             // untouched. Never reached on a DH suite (the sealed family,
