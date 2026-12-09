@@ -2069,3 +2069,36 @@ fn a_forged_msg2_leaves_no_route_and_nothing_to_abandon() {
     forged_msg2_installs_nothing::<k768::Suite>();
     forged_msg2_installs_nothing::<k1024p::Suite>();
 }
+
+/// Ruling 297 item 1 (a): the acknowledgement ends the dial. Its PENDING
+/// row, which hints the dialled address, is promoted to LIVE and hints
+/// nothing (the classical completion's `promote`), and the dial's state
+/// is released.
+fn acknowledgement_ends_the_dial<S: Fx>() {
+    let mut p = pair::<S>(A_RNG);
+    let t0 = p.t0;
+    let (conn, mut aconn, d) = dial(&mut p, t0);
+    assert_eq!(
+        p.a.hints(),
+        vec![addr(1)],
+        "a PENDING row hints its dialled address"
+    );
+    let (install, idx, ping, _) = answer_install(&mut p, &mut aconn, t0, &d.frames());
+    assert_eq!(p.a.hints(), vec![addr(1)], "still PENDING at install");
+    let (_bid, mut born) = ping_to_b(&mut p.b, install + ms(40), &ping);
+    let now = install + ms(80);
+    for r in drain_conn(&mut born).tx {
+        to_a(&mut p.a, &mut aconn, conn, now, &r);
+    }
+    assert_eq!(aconn.take_kem_acknowledged(), Some(idx));
+    assert!(p.a.kem_acknowledged(now, conn, idx));
+    assert!(p.a.hints().is_empty(), "a LIVE row hints nothing");
+    assert_eq!(p.a.kem_dial_attempts(conn), None, "dial state released");
+    assert_eq!(p.a.kem_dial_partials(conn), None);
+}
+
+#[test]
+fn the_acknowledgement_promotes_the_row_and_releases_the_dial() {
+    acknowledgement_ends_the_dial::<k768::Suite>();
+    acknowledgement_ends_the_dial::<k1024p::Suite>();
+}
