@@ -852,8 +852,9 @@ pub(crate) mod kem {
     ///
     /// **PROVISIONAL, not a decision**: ruling 296 lists the lifetime under
     /// "To be fixed by measurement", and no measurement has fixed it yet.
-    /// 4 s covers a round trip and a few no-sample probe timeouts (about
-    /// 1 s each under the v1 profile). The endpoint's bound on
+    /// 4 s covers a round trip and two no-sample probes: probe timeouts
+    /// double, so under the v1 profile the first fires about 1 s after
+    /// message 2 and the second about 3 s after. The endpoint's bound on
     /// unconfirmed sessions is derived from it and from ruling 302's bucket
     /// (`unconfirmed::default_cap`). Tests set their own.
     pub(crate) const UNCONFIRMED_LIFETIME: Duration =
