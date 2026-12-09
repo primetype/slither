@@ -2427,3 +2427,30 @@ fn hint_is_the_exact_address<S: Fx>() {
 fn a_message1_from_another_port_of_the_hinted_host_is_parked() {
     both!(hint_is_the_exact_address);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// A malformed message 1 on the eager path is dropped
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A charged, mac1-valid message 1 from the hinted address whose bytes
+/// hiss refuses is the peer's fault: dropped silently, not parked, nothing
+/// sent.
+fn malformed_eager_read_is_dropped<S: Fx>() {
+    let t0 = Instant::now();
+    let (w, mut l) = wl::<S>(t0);
+    let (lc, _) = l.dial(t0, &w);
+    let garbage = vec![0x5a_u8; <S as Channel>::MSG1_LEN];
+    let frags =
+        crate::packet::fragment::frame_init_frags::<S>(77, &garbage, &Mac1Key::derive(&l.key()))
+            .expect("framed");
+    let (_, out) = l.feed(t0 + ms(10), w.at, &frags);
+    assert!(out.intros.is_empty(), "a malformed claim is not parked");
+    assert!(out.tx.is_empty(), "nothing sent");
+    assert_eq!(l.ep.unconfirmed().len(), 0);
+    assert_eq!(l.ep.kem_dial_attempts(lc), Some(1), "the dial is untouched");
+}
+
+#[test]
+fn a_malformed_message1_on_the_eager_path_is_dropped() {
+    both!(malformed_eager_read_is_dropped);
+}
