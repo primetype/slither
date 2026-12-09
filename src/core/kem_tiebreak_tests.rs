@@ -2367,3 +2367,43 @@ fn rd4_refusal_ends_the_chain<S: Fx>() {
 fn rd4_stale_at_the_final_verb_ends_the_chain() {
     both!(rd4_refusal_ends_the_chain);
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// The eager path's fault count: same bytes, newer bytes
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A hinted message 1 whose eager decapsulation faults parks with count 1;
+/// the same bytes again (a network duplicate) refresh the entry without a
+/// second surfacing and add one; the dialler's retry, fresh bytes from the
+/// same source, replaces the entry's bytes and the count starts again at
+/// 1 (ruling 293: "When §6.3 replaces the entry's bytes with a newer
+/// same-source initiation, the count resets, as for a new entry").
+fn eager_fault_count_same_and_newer_bytes<S: Fx>() {
+    let t0 = Instant::now();
+    let mut a = Node::<S>::new(t0, [3; 32], [4; 32], addr(2), Config::default());
+    let mut b = Node::<S>::new(t0, [1; 32], [2; 32], addr(1), Config::default());
+    let _ = a.dial(t0, &b);
+    let (bc, bburst) = b.dial(t0, &a);
+    a.counter.fail_next_decaps(100);
+    let (_, out) = a.feed(t0 + ms(10), b.at, &bburst);
+    let id = out.one_intro();
+    assert_eq!(a.ep.kem_decap_faults(id), 1, "the first eager fault");
+    let (_, out) = a.feed(t0 + ms(11), b.at, &bburst);
+    assert!(out.intros.is_empty(), "refreshed, not surfaced again");
+    assert_eq!(a.ep.kem_decap_faults(id), 2, "the same bytes add one");
+    let d = b.ep.next_deadline().expect("the retry is scheduled");
+    let out = b.timeout(d);
+    assert_eq!(
+        b.ep.kem_dial_attempts(bc),
+        Some(2),
+        "the retry is a new attempt"
+    );
+    let (_, out) = a.feed(d + ms(1), b.at, &out.data());
+    assert!(out.intros.is_empty(), "the newer bytes refresh the entry");
+    assert_eq!(a.ep.kem_decap_faults(id), 1, "newer bytes reset the count");
+}
+
+#[test]
+fn an_eager_fault_on_the_same_bytes_adds_one_and_newer_bytes_reset() {
+    both!(eager_fault_count_same_and_newer_bytes);
+}
