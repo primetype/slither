@@ -84,6 +84,10 @@ mod kem_responder_credit_tests;
 #[cfg(test)]
 mod kem_dial_tests;
 
+/// A KEM `connect()` through `mint_pending` reaches the KEM dial.
+#[cfg(test)]
+mod kem_dial_connect_tests;
+
 /// A stale acknowledgement of a KEM dial resolves nothing while a newer
 /// attempt is installed.
 #[cfg(test)]
