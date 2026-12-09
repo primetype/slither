@@ -98,6 +98,15 @@ mod kem_dial_stale_ack_tests;
 #[cfg(test)]
 mod kem_tiebreak_tests;
 
+// INTEGRATION (S9): the test author's acceptance tests for the KEM
+// re-home walk. The integrator uncomments this when
+// src/core/kem_rehome_tests.rs exists (CLAUDE.md working rules 6 and
+// 15, ruling 211).
+// /// The KEM re-home walk at the final verb (ruling 295): acceptance
+// /// tests written apart from the code they test.
+// #[cfg(test)]
+// mod kem_rehome_tests;
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
