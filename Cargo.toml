@@ -535,3 +535,10 @@ required-features = ["test-util"]
 [[test]]
 name = "story_psklog"
 required-features = ["test-util"]
+
+# S11: the published KEM surface, from outside the crate, on the paused
+# clock and on loopback UDP. Needs `test-util` for `Network` and
+# `FlakyPolicy` (ruling 194's auto-discovery trap).
+[[test]]
+name = "kem_public"
+required-features = ["test-util"]
