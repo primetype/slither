@@ -1993,3 +1993,32 @@ fn the_first_copy_of_a_resp_frag_wins() {
     first_copy_wins::<k768::Suite>();
     first_copy_wins::<k1024p::Suite>();
 }
+
+/// Ruling 297 item 6: after acknowledgement the connection is an ordinary
+/// connection under §7.4. With B silent from then on, A's connection dies
+/// loudly at its death clock: `Closed`, and one `Retired` for the endpoint.
+fn acknowledged_session_dies_loudly<S: Fx>() {
+    let mut e = e2e(pair::<S>(A_RNG), true);
+    let mut closed = false;
+    let mut to_ep = 0;
+    for _ in 0..10_000 {
+        let Some(next) = e.aconn.next_deadline() else {
+            break;
+        };
+        e.aconn.handle_timeout(next);
+        let cd = drain_conn(&mut e.aconn);
+        closed |= cd.closed();
+        to_ep += cd.to_ep;
+        if closed {
+            break;
+        }
+    }
+    assert!(closed, "an acknowledged session's death emits Closed");
+    assert_eq!(to_ep, 1, "and Retired");
+}
+
+#[test]
+fn an_acknowledged_kem_session_dies_loudly() {
+    acknowledged_session_dies_loudly::<k768::Suite>();
+    acknowledged_session_dies_loudly::<k1024p::Suite>();
+}
