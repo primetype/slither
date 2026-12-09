@@ -192,9 +192,14 @@ impl<C: SessionKeys> Connection<C> {
     /// `Some`, so the driver must forward it **before its next mutating
     /// call on the endpoint**: an endpoint retry that runs in between
     /// abandons the attempt the connection just resolved on, and the two
-    /// cores then disagree for good. For the same reason the driver
-    /// delivers a queued `KemDialSignal::Abandon` before the connection's
-    /// next datagram.
+    /// cores then disagree for good. For a like reason the driver delivers
+    /// a queued `KemDialSignal::Abandon` before **any** further mutating
+    /// call on that connection, `handle_timeout` included, and not only
+    /// before its next datagram (in practice: drain
+    /// `Endpoint::take_kem_dial_signal` right after every endpoint call). A
+    /// timer served first would seal a PTO probe on the abandoned session,
+    /// and ruling 297 RD3 sends nothing more on one, "because any sealed
+    /// record sent on it could still confirm it at the responder".
     pub(crate) fn take_kem_acknowledged(&mut self) -> Option<u32> {
         self.kem_dial
             .as_mut()
