@@ -2102,3 +2102,43 @@ fn the_acknowledgement_promotes_the_row_and_releases_the_dial() {
     acknowledgement_ends_the_dial::<k768::Suite>();
     acknowledgement_ends_the_dial::<k1024p::Suite>();
 }
+
+/// Ruling 297 item 3's schedule to the nanosecond, on T1's seed: each
+/// attempt is its nominal instant plus the jitter drawn for every interval
+/// before it, and the give-up falls exactly where an eighth attempt would.
+/// T1 pins the same instants to the millisecond; this pins that no instant
+/// is off by a nanosecond either way, and the draw's span: §5.5's
+/// `U[0, RETRANSMIT_JITTER_MAX]` includes its maximum, so a draw is taken
+/// modulo `RETRANSMIT_JITTER_MAX + 1 ns`.
+fn schedule_instants<S: Fx>() -> Vec<String> {
+    let mut p = pair::<S>(A_RNG_T1);
+    let t0 = p.t0;
+    let run = unanswered(&mut p);
+    let mut v: Vec<String> = run
+        .bursts
+        .iter()
+        .map(|(at, ..)| format!("{:?}", *at - t0))
+        .collect();
+    v.push(format!("{:?}", run.gave_up.0 - t0));
+    v
+}
+
+#[test]
+fn the_schedule_to_the_nanosecond() {
+    let a = schedule_instants::<k768::Suite>();
+    let b = schedule_instants::<k1024p::Suite>();
+    assert_eq!(a, b, "the schedule does not depend on the parameter set");
+    assert_eq!(
+        a,
+        [
+            "0ns",
+            "1.28952651s",
+            "3.495054496s",
+            "7.540642664s",
+            "15.587055902s",
+            "31.76425848s",
+            "64.015034653s",
+            "128.101414606s",
+        ]
+    );
+}
