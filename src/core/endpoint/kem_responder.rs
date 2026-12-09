@@ -59,7 +59,6 @@ pub(crate) struct KemChecked<I: Identity> {
 /// inline test fixture matches `EndpointOutput` exhaustively, so a new
 /// variant would mean editing an existing test. Slice S10 wires the shell
 /// to it.
-#[allow(dead_code)] // INTEGRATION (S5/S10): read by the S5 tests and S10's driver.
 pub(crate) enum KemOutcome<C: crate::packet::SessionKeys> {
     /// The session confirmed: here is its connection, born at the
     /// confirmation instant at the confirming source, which has already
@@ -334,7 +333,6 @@ impl<I: Identity> Endpoint<I> {
     /// guard record. Every refusal after the chain was taken ends it
     /// through `discard_chain`: stage-0 slot freed, Claimed pin released,
     /// nothing sent.
-    #[allow(dead_code)] // INTEGRATION (S5/S10): its callers are the S5 tests and S10's handle.
     pub(crate) fn answer_kem(
         &mut self,
         now: Instant,
@@ -551,7 +549,6 @@ impl<I: Identity> Endpoint<I> {
     }
 
     /// Ending (d), the application's accept handle dropped (S10 wires it).
-    #[allow(dead_code)] // INTEGRATION (S10): the shell's handle drop calls it.
     pub(crate) fn discard_unconfirmed(&mut self, conn: ConnectionId) -> bool {
         match self.kem.unconfirmed.remove_by_conn(conn) {
             Some(session) => {
@@ -576,7 +573,6 @@ impl<I: Identity> Endpoint<I> {
     }
 
     /// The next KEM outcome, oldest first (S10 drains it).
-    #[allow(dead_code)] // INTEGRATION (S5/S10): its callers are the S5 tests and S10's driver.
     pub(crate) fn take_kem_outcome(&mut self) -> Option<KemOutcome<I::Suite>> {
         self.kem.outcomes.pop_front()
     }
@@ -587,21 +583,18 @@ impl<I: Identity> Endpoint<I> {
 
     /// Test-only: the unconfirmed set.
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S5): its callers are the S5 tests.
     pub(crate) fn unconfirmed(&self) -> &UnconfirmedSet<I::Suite, PublicKeyOf<I>> {
         &self.kem.unconfirmed
     }
 
     /// Test-only: set ruling 296's bound and lifetime.
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S5): its callers are the S5 tests.
     pub(crate) fn set_unconfirmed_limits(&mut self, cap: usize, lifetime: std::time::Duration) {
         self.kem.unconfirmed.set_limits(cap, lifetime);
     }
 
     /// Test-only: ruling 293's fault count on the entry's current bytes.
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S5): its callers are the S5 tests.
     pub(crate) fn kem_decap_faults(&self, id: IntroId) -> u8 {
         let digest = self.intros.get(id).map(|e| msg1_digest(&e.msg1));
         match (self.kem.decap_faults.get(&id), digest) {
@@ -614,7 +607,6 @@ impl<I: Identity> Endpoint<I> {
     /// a confirmation does, without a handshake (fills the guard's
     /// unpinned tier for the recency test, ruling 298's mitigation (iii)).
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S5): its callers are the S5 tests.
     pub(crate) fn guard_fill_for_test(&mut self, key: &[u8], ts: Timestamp, now: Instant) {
         let record = self.guard.record(key, ts, now);
         self.guard.commit(record);

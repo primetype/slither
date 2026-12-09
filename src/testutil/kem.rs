@@ -96,9 +96,6 @@ impl KemCounter {
 
     /// Fail the next `n` `encapsulate` calls with [`KemFault::Injected`],
     /// without calling the inner provider. Replaces any armed count.
-    // INTEGRATION (S5): its caller is kem_responder_tests.rs, which
-    // uncommenting `mod kem_responder_tests;` brings in; the allow goes then.
-    #[allow(dead_code)]
     pub(crate) fn fail_next_encaps(&self, n: u32) {
         self.0.encaps_faults_armed.set(n);
     }

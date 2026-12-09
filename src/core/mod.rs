@@ -69,13 +69,11 @@ mod psk_tests;
 #[cfg(test)]
 mod rehome_tests;
 
-// INTEGRATION (S5): the KEM responder's acceptance tests, written apart
-// from the code they test. Uncommented when
-// src/core/kem_responder_tests.rs exists (CLAUDE.md working rules 6 and
-// 15, ruling 211).
-// #[cfg(test)]
-// mod kem_responder_tests;
-//
+/// The KEM responder, from a parked message 1 to a confirmed connection:
+/// acceptance tests written apart from the code they test.
+#[cfg(test)]
+mod kem_responder_tests;
+
 // HELD (S5, ruling 301's KEM credit): uncommented only together with the
 // KEM credit constructor, on the maintainer's word.
 // #[cfg(test)]

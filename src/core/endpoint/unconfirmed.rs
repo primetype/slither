@@ -66,7 +66,7 @@ impl Confirmation {
     }
 
     /// The receiver index of the session this value was minted on.
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
+    #[allow(dead_code)] // INTEGRATION (S7): read by slice S7's scan (ruling 294's RD5, RD6).
     pub(crate) fn our_index(&self) -> u32 {
         self.our_index
     }
@@ -87,7 +87,6 @@ pub(crate) struct UnconfirmedClaim<T> {
 
 impl<T> UnconfirmedClaim<T> {
     /// The claimed value, **unproven**: for a refusal only (ruling 290).
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn unverified(&self) -> &T {
         &self.value
     }
@@ -200,20 +199,18 @@ impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
     }
 
     /// Message 1's source.
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn msg1_src(&self) -> SocketAddr {
         self.msg1_src
     }
 
     /// Message 2's instant.
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
+    #[allow(dead_code)] // INTEGRATION (S7): read by slice S7's scan (ruling 294's RD5, RD6).
     pub(crate) fn created_at(&self) -> Instant {
         self.created_at
     }
 
     /// The endpoint-wide answer-order number taken at message 2 (ruling
     /// 294's RD6 reads it; slice S7).
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn answer_seq(&self) -> u64 {
         self.answer_seq
     }
@@ -221,13 +218,11 @@ impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
     /// The claimed static, for a refusal or for slice S7's scan by claimed
     /// static (ruling 294: "a scan, not an index keyed on the claimed
     /// static").
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn claimed_static(&self) -> &UnconfirmedClaim<K> {
         &self.claimed_static
     }
 
     /// The claimed timestamp, for a refusal only.
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn claimed_timestamp(&self) -> &UnconfirmedClaim<Timestamp> {
         &self.claimed_timestamp
     }
@@ -394,25 +389,21 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
     }
 
     /// The sessions, in answer order: slice S7's scan by claimed static.
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn iter(&self) -> impl Iterator<Item = &UnconfirmedSession<C, K>> {
         self.entries.iter()
     }
 
     /// How many sessions are held.
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// The bound.
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn cap(&self) -> usize {
         self.cap
     }
 
     /// The lifetime.
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn lifetime(&self) -> Duration {
         self.lifetime
     }
@@ -427,7 +418,6 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
 
     /// Test-only: confirmation values minted so far.
     #[cfg(test)]
-    #[allow(dead_code)] // INTEGRATION (S5 tests, S7's RD5/RD6 scan).
     pub(crate) fn minted(&self) -> u64 {
         self.minted
     }
