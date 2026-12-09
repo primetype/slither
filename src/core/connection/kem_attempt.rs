@@ -84,7 +84,18 @@ impl<C: SessionKeys> Connection<C> {
 
     /// `handle_endpoint_event`'s KEM arm: install the attempt's session
     /// without resolving the dial, and seal the one bare PING.
+    ///
+    /// Only a dial's own attempt reaches here (`Role::Initiator`). A
+    /// confirmed inbound session that completes the dial (ruling 294's RD6
+    /// on §6.6's internal route, slice S7) is not an `Install`: the
+    /// endpoint builds it as a born connection and hands it out under the
+    /// dial's id, because only the endpoint holds the confirming record
+    /// that connection's window must mark.
     pub(super) fn install_kem_attempt(&mut self, now: Instant, ev: Install<C>) {
+        debug_assert!(
+            ev.role == crate::core::Role::Initiator,
+            "an Install into a KEM dial's connection is one of its own attempts"
+        );
         let Some(dial) = self.kem_dial else {
             return;
         };
