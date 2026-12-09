@@ -50,9 +50,9 @@
 //!   behaves the same. Serving timers first would reorder the classical
 //!   driver too.
 
-// INTEGRATION (S10): reached only by crate-internal KEM suites until the
-// publication slice, and by this slice's tests once they are declared.
-#![allow(dead_code)]
+// INTEGRATION (S10): reached only by crate-internal KEM suites and by
+// this slice's tests until the publication slice.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};

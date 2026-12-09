@@ -31,9 +31,9 @@
 //! `PendingSlot`); `Future` is that function. There is no `Stream` or
 //! `AsyncRead` adapter over handles, so ruling 58 has no object here.
 
-// INTEGRATION (S10): reached only by crate-internal KEM suites until the
-// publication slice, and by this slice's tests once they are declared.
-#![allow(dead_code)]
+// INTEGRATION (S10): reached only by crate-internal KEM suites and by
+// this slice's tests until the publication slice.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -162,6 +162,8 @@ impl<I: Identity> Answering<I> {
     }
 
     /// The connection id this handle waits on (crate-private; tests).
+    // INTEGRATION (S10): no test reads this; it has no caller.
+    #[allow(dead_code)]
     pub(crate) fn conn(&self) -> ConnectionId {
         self.conn
     }

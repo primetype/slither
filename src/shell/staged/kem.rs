@@ -47,9 +47,9 @@
 //! }
 //! ```
 
-// INTEGRATION (S10): reached only by crate-internal KEM suites until the
-// publication slice, and by this slice's tests once they are declared.
-#![allow(dead_code)]
+// INTEGRATION (S10): reached only by crate-internal KEM suites and by
+// this slice's tests until the publication slice.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::core::{IntroId, Timestamp};
 use crate::error::{AcceptError, AuthError};
@@ -121,11 +121,17 @@ pub(crate) struct CheckedClaim<I: Identity> {
 
 impl<I: Identity> CheckedClaim<I> {
     /// The static the initiator **claims**. Not proven.
+    // INTEGRATION (S10): no test reads this; its caller is the application's
+    // accept ladder on a KEM suite, which no code in the crate is yet.
+    #[allow(dead_code)]
     pub(crate) fn claimed_static(&self) -> &PublicKeyOf<I> {
         &self.claimed_static
     }
 
     /// The timestamp the initiator **claims**. Not proven.
+    // INTEGRATION (S10): no test reads this; its caller is the application's
+    // accept ladder on a KEM suite, which no code in the crate is yet.
+    #[allow(dead_code)]
     pub(crate) fn claimed_timestamp(&self) -> Timestamp {
         self.claimed_timestamp
     }

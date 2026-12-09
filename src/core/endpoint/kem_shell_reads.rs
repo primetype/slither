@@ -38,9 +38,6 @@ impl<I: Identity> Endpoint<I> {
     /// internal route answered, in answer order. Ids only: no claim leaves
     /// the core through this reader.
     #[cfg(test)]
-    // INTEGRATION (S10): read only by the acceptance tests, which are
-    // declared by the integrator; it removes this allow once they are.
-    #[allow(dead_code)]
     pub(crate) fn kem_internal_unconfirmed(&self) -> impl Iterator<Item = ConnectionId> + '_ {
         self.kem
             .unconfirmed
