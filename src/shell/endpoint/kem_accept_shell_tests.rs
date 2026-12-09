@@ -1540,3 +1540,73 @@ async fn unpolled_drop_closes<S: Set>() {
         S::NAME
     );
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// No KEM shell item is public
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The code lines of `source` (comments stripped) that use a bare `pub`:
+/// the keyword not followed by a `(` restriction.
+fn bare_pub_lines(source: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for (n, line) in code_lines(source).enumerate() {
+        let mut rest = line;
+        while let Some(pos) = rest.find("pub") {
+            let before = rest[..pos].chars().last();
+            let after = &rest[pos + 3..];
+            let starts_word = before.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            let ends_word = after
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if starts_word && ends_word && !after.trim_start().starts_with('(') {
+                found.push((n + 1, line.to_string()));
+                break;
+            }
+            rest = after;
+        }
+    }
+    found
+}
+
+/// The KEM shell surface stays crate-private until the publication slice:
+/// no item of the four new files is declared with a bare `pub` (a
+/// `pub(crate)` item cannot be re-exported publicly, and an inherent method
+/// on a public type is reachable wherever the type is); `src/shell/mod.rs`
+/// declares `mod kem_accept;` privately and names it in no other code line;
+/// `src/shell/staged.rs` declares `mod kem;` privately and names it in no
+/// other code line. The existing export fence scans the packet, identity
+/// and test-support modules only.
+///
+/// Broken: `UnconfirmedError` made `pub` and re-exported from
+/// `slither::shell` (every other test, clippy and rustdoc stay green); the
+/// KEM rungs made `pub` on the public `Claimed`.
+#[test]
+fn no_kem_shell_item_is_public() {
+    for (path, source) in NEW_FILES {
+        let public = bare_pub_lines(source);
+        assert!(
+            public.is_empty(),
+            "{path}: items declared with a bare `pub`: {public:?}"
+        );
+    }
+
+    for (path, source, module) in [
+        ("src/shell/mod.rs", include_str!("../mod.rs"), "kem_accept"),
+        ("src/shell/staged.rs", include_str!("../staged.rs"), "kem"),
+    ] {
+        let declaration = format!("mod {module};");
+        let naming: Vec<&str> = code_lines(source)
+            .map(str::trim)
+            .filter(|line| {
+                line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|word| word == module)
+            })
+            .collect();
+        assert_eq!(
+            naming,
+            [declaration.as_str()],
+            "{path}: `{module}` is named only by its private declaration"
+        );
+    }
+}
