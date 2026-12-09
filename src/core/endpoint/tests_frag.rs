@@ -1314,6 +1314,31 @@ macro_rules! frag_extra_tests {
                 }
                 assert!(drain(&mut ep).is_empty());
             }
+
+            /// Broken: the parked Intro carries a `sender_index` other than
+            /// the one the initiator framed its fragments with (0, or any
+            /// constant), so a message 2 would go to the wrong
+            /// `receiver_index`. Read through §16.4's `intro_sender_index`
+            /// (ruling 71).
+            #[test]
+            fn the_parked_intro_carries_the_initiators_sender_index() {
+                let t0 = Instant::now();
+                let (mut ep, key) = responder(t0);
+                let s = v4(10, 63, 0, 1, 4000);
+                let fr =
+                    frame_init_frags::<S>(0xA1B2_C3D4, &pattern(MSG1_LEN, 9), &key).expect("frame");
+                for d in &fr {
+                    let _ = ep.handle_datagram(t0, s, d);
+                }
+                assert_eq!(
+                    intro_readies(&drain(&mut ep)),
+                    vec![(IntroId::from_raw(0), s)]
+                );
+                assert_eq!(
+                    ep.intro_sender_index(IntroId::from_raw(0)),
+                    Some(0xA1B2_C3D4)
+                );
+            }
         }
     };
 }
