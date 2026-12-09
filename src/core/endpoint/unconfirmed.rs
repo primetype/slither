@@ -32,7 +32,7 @@
 //! lists both under "To be fixed by measurement" (see [`default_cap`] and
 //! [`crate::constants::kem::UNCONFIRMED_LIFETIME`]).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -246,9 +246,24 @@ impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
 }
 
 /// Ruling 296's one endpoint-wide set.
+///
+/// Keyed by our receiver index, the route every Data packet names, so the
+/// question a KEM endpoint asks of every Data datagram (does this index
+/// name an unconfirmed session?) costs one hash lookup whatever the set
+/// holds. Two ordered indexes give the rest without a scan: the oldest by
+/// creation (eviction, the next reap instant and the reap itself) and the
+/// answer order (`iter`).
 pub(crate) struct UnconfirmedSet<C: SessionKeys, K> {
-    /// In answer order (which is creation order for a monotone clock).
-    entries: VecDeque<UnconfirmedSession<C, K>>,
+    /// The sessions, keyed by our receiver index.
+    sessions: HashMap<u32, UnconfirmedSession<C, K>>,
+    /// `(created_at, answer_seq, our_index)` of every session: the first
+    /// is the oldest by creation, ties to the earlier answer. Its
+    /// `created_at + lifetime` is also the earliest reap instant, since the
+    /// lifetime is the same for every session.
+    by_creation: BTreeSet<(Instant, u64, u32)>,
+    /// `(answer_seq, our_index)` of every session: the answer order (which
+    /// is creation order for a monotone clock).
+    by_answer: BTreeSet<(u64, u32)>,
     cap: usize,
     lifetime: Duration,
     /// Ruling 294's endpoint-wide answer-order counter, taken when message
@@ -264,7 +279,9 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
     /// newcomer is never refused on the count) for `lifetime` each.
     pub(crate) fn new(cap: usize, lifetime: Duration) -> Self {
         Self {
-            entries: VecDeque::new(),
+            sessions: HashMap::new(),
+            by_creation: BTreeSet::new(),
+            by_answer: BTreeSet::new(),
             cap: cap.max(1),
             lifetime,
             next_answer_seq: 0,
@@ -282,6 +299,15 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
         seq
     }
 
+    /// Remove the session at `our_index` from the map and both orders.
+    fn take(&mut self, our_index: u32) -> Option<UnconfirmedSession<C, K>> {
+        let session = self.sessions.remove(&our_index)?;
+        self.by_creation
+            .remove(&(session.created_at, session.answer_seq, our_index));
+        self.by_answer.remove(&(session.answer_seq, our_index));
+        Some(session)
+    }
+
     /// Admit `session`. At the bound the oldest by creation (ties: the
     /// earlier answer) is evicted and returned; the newcomer is never
     /// refused (ruling 296 item 1).
@@ -289,23 +315,32 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
         &mut self,
         session: UnconfirmedSession<C, K>,
     ) -> Option<UnconfirmedSession<C, K>> {
-        let evicted = if self.entries.len() >= self.cap {
-            self.entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, s)| (s.created_at, s.answer_seq))
-                .map(|(at, _)| at)
-                .and_then(|at| self.entries.remove(at))
+        let our_index = session.our_index();
+        // The index table mints each receiver index once, so a held
+        // session never shares one with a newcomer.
+        debug_assert!(
+            !self.sessions.contains_key(&our_index),
+            "a receiver index is held by one session"
+        );
+        let _stale = self.take(our_index);
+        let evicted = if self.sessions.len() >= self.cap {
+            self.by_creation
+                .first()
+                .map(|&(_, _, oldest)| oldest)
+                .and_then(|oldest| self.take(oldest))
         } else {
             None
         };
-        self.entries.push_back(session);
+        self.by_creation
+            .insert((session.created_at, session.answer_seq, our_index));
+        self.by_answer.insert((session.answer_seq, our_index));
+        self.sessions.insert(our_index, session);
         evicted
     }
 
     /// Whether `our_index` routes to an unconfirmed session.
     pub(crate) fn contains(&self, our_index: u32) -> bool {
-        self.entries.iter().any(|s| s.our_index() == our_index)
+        self.sessions.contains_key(&our_index)
     }
 
     /// Open one record on the unconfirmed session at `our_index`.
@@ -325,10 +360,7 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
         ciphertext: &[u8],
         scratch: &mut Vec<u8>,
     ) -> Option<Confirmation> {
-        let entry = self
-            .entries
-            .iter_mut()
-            .find(|s| s.our_index() == our_index)?;
+        let entry = self.sessions.get_mut(&our_index)?;
         entry
             .session
             .open(now, counter, ad, ciphertext, scratch)
@@ -344,11 +376,14 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
     /// release that session's claims. `None` iff the session is gone, which
     /// nothing between `open_confirming` and this call can cause.
     pub(crate) fn release(&mut self, confirmation: Confirmation) -> Option<Confirmed<C, K>> {
-        let at = self
-            .entries
-            .iter()
-            .position(|s| s.is_bound_to(&confirmation))?;
-        let session = self.entries.remove(at)?;
+        if !self
+            .sessions
+            .get(&confirmation.our_index)?
+            .is_bound_to(&confirmation)
+        {
+            return None;
+        }
+        let session = self.take(confirmation.our_index)?;
         let peer_static = session.claimed_static.release(&confirmation)?;
         let timestamp = session.claimed_timestamp.release(&confirmation)?;
         Some(Confirmed {
@@ -370,43 +405,56 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
         &mut self,
         conn: ConnectionId,
     ) -> Option<UnconfirmedSession<C, K>> {
-        let at = self.entries.iter().position(|s| s.conn == conn)?;
-        self.entries.remove(at)
+        let our_index = self.sessions.values().find(|s| s.conn == conn)?.our_index();
+        self.take(our_index)
     }
 
     /// Remove every session whose lifetime has run out at `now`: reaped at
-    /// `created_at + lifetime`, not before (ruling 296 item 2).
+    /// `created_at + lifetime`, not before (ruling 296 item 2). Oldest by
+    /// creation first; touches nothing when no session is due.
     pub(crate) fn reap(&mut self, now: Instant) -> Vec<UnconfirmedSession<C, K>> {
-        let lifetime = self.lifetime;
         let mut reaped = Vec::new();
-        let mut kept = VecDeque::with_capacity(self.entries.len());
-        for session in self.entries.drain(..) {
-            if session.deadline(lifetime).is_some_and(|d| d <= now) {
-                reaped.push(session);
-            } else {
-                kept.push_back(session);
+        while let Some(&(_, _, our_index)) = self.by_creation.first() {
+            // Every later session was created no earlier, so its deadline
+            // is no earlier either (or not representable): stop at the
+            // first that is not due.
+            let due = self
+                .sessions
+                .get(&our_index)
+                .and_then(|s| s.deadline(self.lifetime))
+                .is_some_and(|d| d <= now);
+            if !due {
+                break;
+            }
+            match self.take(our_index) {
+                Some(session) => reaped.push(session),
+                None => {
+                    debug_assert!(false, "every ordered index names a held session");
+                    break;
+                }
             }
         }
-        self.entries = kept;
         reaped
     }
 
     /// The earliest reap instant, for the endpoint's `Timeout`.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        self.entries
-            .iter()
-            .filter_map(|s| s.deadline(self.lifetime))
-            .min()
+        self.by_creation
+            .first()
+            .and_then(|(_, _, our_index)| self.sessions.get(our_index))
+            .and_then(|s| s.deadline(self.lifetime))
     }
 
     /// The sessions, in answer order: slice S7's scan by claimed static.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &UnconfirmedSession<C, K>> {
-        self.entries.iter()
+        self.by_answer
+            .iter()
+            .filter_map(|(_, our_index)| self.sessions.get(our_index))
     }
 
     /// How many sessions are held.
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        self.sessions.len()
     }
 
     /// The bound.
