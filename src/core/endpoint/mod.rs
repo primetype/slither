@@ -424,7 +424,7 @@ impl<I: Identity> Endpoint<I> {
     /// The connection core's twin, on the same argument: this is exactly the
     /// value [`poll_output`](Self::poll_output)'s terminal `Timeout` carries,
     /// and [`deadline`](Self::deadline) is already a `&self` scan over
-    /// §16.5's three timer families (four on a KEM endpoint). Reading it
+    /// §16.5's three timer families (five on a KEM endpoint). Reading it
     /// here costs a caller nothing and, unlike `poll_output`, cannot consume
     /// an output the caller was not asked to handle.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
@@ -440,14 +440,19 @@ impl<I: Identity> Endpoint<I> {
     /// buys nothing at these cardinalities; slice 3 may replace it when it
     /// builds §16.5's timer table.
     ///
-    /// On a KEM endpoint a fourth family joins the scan: ruling 289's
-    /// message-1 partials, each removed [`FRAG_PARTIAL_TTL`] after its first
-    /// fragment (ruling 289 item 10; ruling 308 answer 10). §16.5's sentence
-    /// does not name it yet: the amendment that would is proposed, not
-    /// applied. A DH endpoint's table is always empty, so there the fourth
-    /// member is `None` and the sentence still describes the scan exactly.
+    /// On a KEM endpoint two more families join the scan, a fourth and a
+    /// fifth member: ruling 289's message-1 partials, each removed
+    /// [`FRAG_PARTIAL_TTL`] after its first fragment (ruling 289 item 10;
+    /// ruling 308 answer 10), and ruling 296's unconfirmed responder
+    /// sessions, each reaped [`UNCONFIRMED_LIFETIME`] after its message 2
+    /// (ruling 296 item 2; the value is provisional). §16.5's sentence names
+    /// neither yet: the amendments that would are proposed, not applied. A
+    /// DH endpoint's partial table and unconfirmed set are always empty, so
+    /// there both members are `None` and the sentence still describes the
+    /// scan exactly.
     ///
     /// [`FRAG_PARTIAL_TTL`]: constants::kem::FRAG_PARTIAL_TTL
+    /// [`UNCONFIRMED_LIFETIME`]: constants::kem::UNCONFIRMED_LIFETIME
     ///
     /// The guard's own deadline needs no clock at all: ruling 73 stamps an
     /// orphan with the instant its last **key-holder** pin was released,
@@ -1149,13 +1154,18 @@ impl<I: Identity> Endpoint<I> {
     /// 3. **guard-orphan aging** — §17.1 mitigation (ii)
     /// 4. **retransmit** — [`retransmit_pendings`](Self::retransmit_pendings)
     ///
-    /// A KEM endpoint has a fifth family, ruling 289's message-1 partials,
-    /// and their age-out runs as step **(2a)**, between (2) and (3). Ruling
-    /// 76's list does not name it: the §16.5 amendment that would is
-    /// proposed, not ratified. Its rank changes no outcome: it removes
-    /// silently from a table no other step reads and touches no other
-    /// family's state, and as a removal it runs before the one step that
-    /// transmits. On a DH endpoint the table is empty and the step removes
+    /// A KEM endpoint has two more families, each with a step between (2)
+    /// and (3): ruling 289's message-1 partials, whose age-out runs as step
+    /// **(2a)**, and ruling 296's unconfirmed responder sessions, whose reap
+    /// runs as step **(2b)**, after (2a). Ruling 76's list names neither:
+    /// the §16.5 amendment that would, and with it each step's rank, is
+    /// proposed, not ratified. Neither rank changes an outcome. Step (2a)
+    /// removes silently from a table no other step reads and touches no
+    /// other family's state. Step (2b) removes sessions that hold no guard
+    /// pin, so (3) has nothing of theirs to age; it drops only each reaped
+    /// session's own route and queues its ending for the shell, and it
+    /// emits no output. As removals, both run before the one step that
+    /// transmits. On a DH endpoint both are empty and the steps remove
     /// nothing.
     ///
     /// The governing principle, from which all four follow: **a terminal
