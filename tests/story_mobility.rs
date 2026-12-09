@@ -361,7 +361,7 @@ async fn climb(ep: &TestEndpoint) -> Result<TestConnection, LadderStop> {
         .expect("the endpoint driver is alive and an Intro is parked");
     let claimed = within(intro.read_identity(), "read_identity")
         .await
-        .map_err(LadderStop::Intro)?;
+        .map_err(|e| LadderStop::Intro(e.into_error()))?;
     let proven = within(claimed.authenticate(), "authenticate")
         .await
         .map_err(LadderStop::Auth)?;

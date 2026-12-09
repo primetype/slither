@@ -789,7 +789,8 @@ async fn a_staged_object_does_not_keep_the_driver_alive() {
                 .expect(
                     "§16.3: the staged verb is a round-trip to a driver that has stopped — \
                  it must resolve, not hang",
-                );
+                )
+                .map_err(|e| e.into_error());
 
             assert!(
                 matches!(outcome, Err(IntroError::EndpointDropped)),

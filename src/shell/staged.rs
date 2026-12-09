@@ -122,12 +122,39 @@ impl<I: Identity> Intro<I> {
     /// on a claimed static lets an attacker claim any public key in order
     /// to get its owner banned.
     ///
-    /// On any error the chain is discarded. §6.2's typestate consumes the
-    /// handle, so there is no retry to preserve it for — and leaving it
-    /// parked would be worse than discarding it: §6.3's dedup replaces a
-    /// same-source entry **without re-surfacing it**, so the peer's next
-    /// retransmit would find the slot occupied by a chain no application
-    /// can reach, and would go unanswered until `INTRO_TTL`.
+    /// # Errors, and the handle that survives `Local` — ruling 293
+    ///
+    /// The error is a [`ReadIdentityError`]: an [`IntroError`] and, when the
+    /// entry is still parked, this `Intro` handed back.
+    ///
+    /// * **[`IntroError::Local`] with the entry still parked** — our own
+    ///   provider failed and the peer's bytes are not at fault. The handle
+    ///   comes back, unconsumed: [`ReadIdentityError::into_retry`] returns
+    ///   it, calling `read_identity` on it again reads the entry's
+    ///   **newest** bytes (§6.3 may have replaced them meanwhile), and
+    ///   dropping it is §6.2's silent reject, as for any `Intro`. This
+    ///   holds on every suite (decided 2026-12-07, "Every suite
+    ///   (Recommended)"). Where the suite bounds its retries, the handle
+    ///   that comes back after the last fault the bound allows reads the
+    ///   entry once more, and that read decapsulates only if a newer
+    ///   message 1 has replaced the entry's bytes; otherwise it is the
+    ///   attempt past the bound.
+    /// * **Every other error** — the chain is discarded and no handle comes
+    ///   back. This includes a `Local` whose entry is gone: where the
+    ///   suite bounds its retries, the attempt past the bound discards the
+    ///   entry and reports `Local` (ruling 293).
+    ///
+    /// Leaving a chain parked **without** handing it back would be worse
+    /// than discarding it: §6.3's dedup replaces a same-source entry
+    /// **without re-surfacing it**, so the peer's next retransmit would
+    /// find the slot occupied by a chain no application can reach, and
+    /// would go unanswered until `INTRO_TTL`. That is why the handle comes
+    /// back whenever the entry survives, and why every other error
+    /// discards it.
+    ///
+    /// The handle is this same staged `Intro`: like any staged object it
+    /// does not keep the driver alive (see [the module docs](super)).
+    ///
     /// # The key this returns is **claimed**, not authenticated — S7
     ///
     /// **Do not denylist on it.** This is stage 0: the peer has asserted a
@@ -154,56 +181,13 @@ impl<I: Identity> Intro<I> {
     /// at once. Marking it consumed up front would instead orphan the
     /// chain until `INTRO_TTL`, holding one of §6.3's four per-source slots
     /// against a peer for 15 s.
-    pub async fn read_identity(self) -> Result<Claimed<I>, IntroError> {
-        // INTEGRATION (slice S8, main layer): the public result is
-        // unchanged here. On a `Local` whose entry the core kept, the
-        // handle `read_identity_with_handle` hands back is dropped inside
-        // `into_error`, and `Intro`'s `Drop` sends the same
-        // `Command::Reject(id)` this arm sent before, at the same point of
-        // the same poll. The held layer returns `ReadIdentityError` instead.
-        self.read_identity_with_handle()
-            .await
-            .map_err(ReadIdentityError::into_error)
+    pub async fn read_identity(self) -> Result<Claimed<I>, ReadIdentityError<I>> {
+        self.read_identity_with_handle().await
     }
 
-    /// Ruling 293's surviving handle, on every suite (scope decided
-    /// 2026-12-07, "Every suite (Recommended)"): the read, with the handle
-    /// given back on a `Local` whose parked entry the core kept.
-    ///
-    /// **The presence rule.** Ruling 293 leaves open how the handle comes
-    /// back (its open point 1); this is the rule built here. The error
-    /// carries the handle exactly when the outcome is [`IntroError::Local`]
-    /// *and* the entry is still parked when the reply is in hand. The core
-    /// keeps the entry on every `Local` except the attempt that exceeds the
-    /// KEM retry bound, which discards it (ruling 293: "Exceeding the bound
-    /// discards the entry and reports `IntroError::Local`, never
-    /// `Malformed`"; as the core builds it, that attempt makes no
-    /// decapsulation); so the type tells "entry parked" from "entry gone",
-    /// which both report `Local`.
-    ///
-    /// It does not tell whether the next read will decapsulate. After the
-    /// last decapsulation fault the bound allows, the entry is still parked
-    /// and the handle comes back; its next read decapsulates again only if
-    /// a distinct newer message 1 has replaced the entry's bytes (which
-    /// resets the count; an identical re-arrival does not), and otherwise
-    /// is the attempt past the bound. This departs from the letter of the
-    /// recommendation ruling 293 records on that open point, "the error
-    /// carries the handle only when a retry is possible".
-    ///
-    /// The presence is read through `intro_source`, which reads the core's
-    /// live state (ruling 71), as the driver's `prune_ready` and
-    /// [`Intro::source`] already do. It is read in the arm's guard, in one
-    /// borrow, with no await between the reply and it.
-    ///
-    /// Every other outcome consumes the handle as before: the `Reject`
-    /// below is a no-op on each of them, because the core has already
-    /// removed the entry (Expired, Evicted, Internal, Malformed, and a
-    /// `Local` whose entry is gone by the time the reply is read), and
-    /// `EndpointDropped` has no driver to send it to. A `Local` finds its
-    /// entry gone after the attempt past the KEM bound, and, on every
-    /// suite, when the driver expires the entry in the same turn as the
-    /// read: at the expiry instant itself the driver answers the read
-    /// before it runs its timers.
+    /// The mechanism behind [`read_identity`](Self::read_identity), which
+    /// returns its result unchanged; the in-crate tests call it by this
+    /// name.
     pub(crate) async fn read_identity_with_handle(
         mut self,
     ) -> Result<Claimed<I>, ReadIdentityError<I>> {
@@ -219,17 +203,32 @@ impl<I: Identity> Intro<I> {
                 claimed_static: claimed,
                 consumed: false,
             }),
+            // The presence rule (ruling 293 leaves the shape open, its open
+            // point 1; this is the rule built here): the handle comes back
+            // exactly when the outcome is `Local` and the entry is still
+            // parked now that the reply is in hand. The core keeps it on
+            // every `Local` except the attempt past the KEM retry bound,
+            // which discards it with no decapsulation. After the last fault
+            // the bound allows, the handle still comes back, and its next
+            // read decapsulates only if newer bytes replaced the entry's
+            // (see `ReadIdentityError`). `intro_source` reads the core's
+            // live state (ruling 71), here in one borrow inside the guard,
+            // with no await since the reply.
             Some(Err(IntroError::Local))
                 if shell.state.borrow().endpoint.intro_source(id).is_some() =>
             {
-                // The entry is parked and unconsumed: the handle goes back
-                // live, and dropping it is §6.2's silent reject (`Drop`).
+                // Parked and unconsumed: the handle goes back live, and
+                // dropping it is §6.2's silent reject (`Drop`).
                 self.consumed = false;
                 Err(ReadIdentityError {
                     error: IntroError::Local,
                     retry: Some(self),
                 })
             }
+            // Every other outcome: the core has already removed the entry
+            // (Expired, Evicted, Internal, Malformed, a `Local` past the
+            // bound), so this `Reject` is a no-op kept as the backstop it
+            // always was.
             Some(Err(error)) => {
                 shell.send(Command::Reject(id));
                 Err(ReadIdentityError { error, retry: None })
@@ -276,11 +275,6 @@ pub struct ReadIdentityError<I: Identity> {
     retry: Option<Intro<I>>,
 }
 
-// INTEGRATION (slice S8, main layer): nothing outside the crate can reach
-// this type until the held layer makes `read_identity` return it and
-// `shell` re-exports it; until then three of these methods have no caller
-// in a non-test build. The held layer removes this allow.
-#[allow(dead_code)]
 impl<I: Identity> ReadIdentityError<I> {
     /// Why the read failed.
     pub fn error(&self) -> &IntroError {
@@ -382,8 +376,12 @@ impl<I: Identity> Claimed<I> {
     /// §6.1's stage 2 — **+1 DH** (`ss`), 2 cumulative.
     ///
     /// Possession is proven here, and §17.1's timestamp guard admits the
-    /// initiation here. On any error the chain is discarded, for the reason
-    /// given on [`Intro::read_identity`].
+    /// initiation here. On any error the chain is discarded and no handle
+    /// comes back. The one fault after which ruling 293 hands a handle
+    /// back — our own provider failing at the read (see
+    /// [`Intro::read_identity`]) — cannot occur here: a `Claimed` exists
+    /// only after that read has succeeded (ruling 293: "no shell change is
+    /// needed there").
     ///
     /// Cancel-safe on the same terms as
     /// [`Intro::read_identity`](Intro::read_identity): a dropped future

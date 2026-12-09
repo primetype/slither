@@ -641,7 +641,8 @@ async fn s22_an_aes_initiation_reaches_a_chacha_responders_queue_and_dies_at_the
         // ── 2. the probe dies at msg1's first AEAD open ──────────────────
         let verdict = tokio::time::timeout(PATIENCE, intro.read_identity())
             .await
-            .expect("read_identity resolved");
+            .expect("read_identity resolved")
+            .map_err(|e| e.into_error());
         match verdict {
             Err(IntroError::Malformed) => {}
             Err(IntroError::Local) => panic!(

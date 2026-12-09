@@ -646,7 +646,8 @@ mod flow {
                 let expired =
                     tokio::time::timeout(SHELL_LATENESS_BOUND * 4, second_intro.read_identity())
                         .await
-                        .expect("read_identity answered after the TTL");
+                        .expect("read_identity answered after the TTL")
+                        .map_err(|e| e.into_error());
                 assert!(matches!(expired, Err(IntroError::Expired)));
             })
             .await;

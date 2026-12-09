@@ -335,7 +335,8 @@ async fn s8_a_parked_intro_survives_unrelated_activity_and_expires_at_intro_ttl(
         advance_to(parked_at + TTL + EDGE).await;
         let expired = tokio::time::timeout(PATIENCE, intro2.read_identity())
             .await
-            .expect("read_identity resolved");
+            .expect("read_identity resolved")
+            .map_err(|e| e.into_error());
         match expired {
             Err(IntroError::Expired) => {}
             Err(other) => panic!(
@@ -541,7 +542,8 @@ async fn s24_the_intro_expiry_fires_on_an_armed_timer_with_no_traffic_to_carry_i
 
         let expired = tokio::time::timeout(PATIENCE, late.read_identity())
             .await
-            .expect("read_identity resolved");
+            .expect("read_identity resolved")
+            .map_err(|e| e.into_error());
         assert!(
             matches!(expired, Err(IntroError::Expired)),
             "S24: INTRO_TTL is one of the five timers the story requires to \
@@ -747,7 +749,8 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
         for (n, displaced) in held.drain(0..8).enumerate() {
             let answer = tokio::time::timeout(PATIENCE, displaced.read_identity())
                 .await
-                .expect("read_identity resolved");
+                .expect("read_identity resolved")
+                .map_err(|e| e.into_error());
             match answer {
                 Err(IntroError::Evicted) => {}
                 Err(IntroError::Expired) => panic!(

@@ -617,7 +617,9 @@ async fn fixture_the_forged_initiations_behave_as_the_stories_assume() {
         let intro_g = next_intro(&w.b, "the es-failing forgery parks").await;
         assert_eq!(intro_g.source(), at(1, 4999));
         let before = w.b.dhs.get();
-        let r = within(PATIENCE, "read the forgery", intro_g.read_identity()).await;
+        let r = within(PATIENCE, "read the forgery", intro_g.read_identity())
+            .await
+            .map_err(|e| e.into_error());
         assert!(
             matches!(r, Err(IntroError::Malformed)),
             "fixture: the es-failing forgery reads Malformed, got {:?}",
@@ -1133,7 +1135,9 @@ async fn r9_scenario(seed: u64) -> R9 {
     drop(conv.conn_a);
 
     let before = w.b.dhs.get();
-    let c_read = within(PATIENCE, "R9: read C's Intro", intro_c.read_identity()).await;
+    let c_read = within(PATIENCE, "R9: read C's Intro", intro_c.read_identity())
+        .await
+        .map_err(|e| e.into_error());
     let c_read_dh = w.b.dhs.get() - before;
     R9 {
         w,
@@ -1338,8 +1342,9 @@ async fn r10_the_rubbish_costs_one_es_and_is_removed_provisional_q4() {
                     "RATIFIED §6.4 (es on every newer candidate; W13 figure): R10 \
                      (refresh {refresh}): 1 es on the rubbish + ee + se"
                 );
-                let read =
-                    within(PATIENCE, "R10: read the rubbish", r.intro_g.read_identity()).await;
+                let read = within(PATIENCE, "R10: read the rubbish", r.intro_g.read_identity())
+                    .await
+                    .map_err(|e| e.into_error());
                 assert!(
                     matches!(read, Err(IntroError::Expired)),
                     "PROVISIONAL Q4 + Q3(a): R10 (refresh {refresh}): the walk removed the \

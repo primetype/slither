@@ -1197,7 +1197,8 @@ async fn p384_aes_sha512_initiation_dies_at_a_chacha_blake2b_responders_probe() 
 
         let verdict = tokio::time::timeout(PATIENCE, intro.read_identity())
             .await
-            .expect("read_identity resolved");
+            .expect("read_identity resolved")
+            .map_err(|e| e.into_error());
         assert!(
             matches!(verdict, Err(IntroError::Malformed)),
             "§2.2: a same-curve sibling's msg1 dies at the first AEAD open, reported \

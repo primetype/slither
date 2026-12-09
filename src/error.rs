@@ -160,12 +160,28 @@ pub enum IntroError {
     /// that matters (ruling 72).
     #[error("the introduction's msg1 is structurally unreadable")]
     Malformed,
-    /// **Our own** provider failed — [`Identity::open`], or the responder
-    /// machine it feeds, would not build. §18.1, **ruling 72**.
+    /// **Our own** provider failed at the read — [`Identity::open`] or the
+    /// responder machine it feeds would not build, or, on a suite whose
+    /// read is a decapsulation rather than a DH, the decapsulation itself
+    /// failed. §18.1, **ruling 72**, **ruling 293**.
     ///
-    /// **0 DH has been spent and the chain is left parked**, so a retry
-    /// can still succeed: a locked enclave is transient, and S21 treats it
-    /// as expected. Reporting this as
+    /// **The peer's bytes are not at fault and the chain is left parked**,
+    /// so a retry can still succeed (within the bound below, where one
+    /// applies): a locked enclave is transient, and S21 treats it as
+    /// expected. [`Intro::read_identity`] hands the
+    /// [`Intro`] back beside this variant whenever the entry is still
+    /// parked (ruling 293, every suite); retrying through it reads the
+    /// entry's newest bytes, and dropping it is §6.2's silent reject.
+    ///
+    /// **Retries are bounded where the read decapsulates**: two retries
+    /// after the first attempt (ruling 293). The attempt past the bound
+    /// makes no decapsulation, **discards the entry** and reports this
+    /// variant with no handle — so `Local` without a handle no longer means
+    /// a retry can succeed. On a suite whose read is a DH no bound applies:
+    /// the entry stays parked until it is consumed, dropped, evicted or
+    /// expires (`INTRO_TTL`).
+    ///
+    /// Reporting this as
     /// [`Malformed`](IntroError::Malformed) would tell the application the
     /// remote peer sent garbage — evidence pointing at the wrong party,
     /// which an application may reasonably act on by denylisting or
@@ -175,6 +191,8 @@ pub enum IntroError {
     /// trace, not this variant — see the [module docs](self).
     ///
     /// [`Identity::open`]: crate::identity::Identity::open
+    /// [`Intro::read_identity`]: crate::shell::Intro::read_identity
+    /// [`Intro`]: crate::shell::Intro
     #[error("our own identity provider failed to open")]
     Local,
     /// The endpoint driver stopped.
@@ -244,16 +262,21 @@ pub enum AuthError {
     /// asserts a cause it does not know is the defect ruling 261 exists to
     /// remove, in whichever type it appears.
     ///
-    /// **An application that needs the distinction reads it off
-    /// [`read_identity()`]'s [`IntroError`]**, which is the verb the split
-    /// landed on. §18.2's `slither::policy` eviction event carries it for an
+    /// **An application that needs the distinction reads it off the
+    /// [`IntroError`] that [`read_identity()`] reports**, which is the verb
+    /// the split landed on. §18.2's `slither::policy` eviction event carries it for an
     /// operator either way.
     ///
     /// [`read_identity()`]: crate::shell::Intro::read_identity
     #[error("the parked introduction is no longer queued")]
     Expired,
     /// **Our own** provider failed, exactly as [`IntroError::Local`].
-    /// §18.1, **ruling 78**.
+    /// §18.1, **ruling 78**. Unlike that variant, no handle comes back
+    /// with this one: the core reports it only when `authenticate` drives a
+    /// skipped read on a still-parked chain, and the shell's `authenticate`
+    /// runs only on a chain whose read has succeeded, so through the shell
+    /// this variant does not occur today (ruling 293: "no shell change is
+    /// needed there").
     ///
     /// `authenticate()` may drive a skipped `read_identity()` (ruling 75),
     /// so it can meet the same local fault. Ruling 72 did not reach this

@@ -99,6 +99,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: `Intro::read_identity` returns `shell::ReadIdentityError`,
+  which hands the `Intro` back after `IntroError::Local`.** When our own
+  provider fails at the read, the parked entry survives, and the error now
+  carries the handle that reaches it (`into_retry()`): calling
+  `read_identity` on it again retries, on the entry's newest bytes, and
+  dropping it is the silent reject, as for any `Intro`. The handle is there
+  exactly when the entry is still parked; every other error carries none.
+  Where the read decapsulates, retries are bounded, and the handle that
+  comes back after the last allowed fault reads again only if a newer
+  message 1 has replaced the entry's bytes. Previously the shell discarded
+  the entry on any error, so a transient fault such as a locked enclave
+  lost the initiation. `error()` and `into_error()` give the `IntroError`
+  as before. Every use of the result's error as an `IntroError` stops
+  compiling (a match on its variants, `?` or `From` into `IntroError` or
+  into an error built from one, `==`, `clone()`, a tuple-variant
+  `map_err`), and one migration fixes each:
+  `.map_err(ReadIdentityError::into_error)`. `?` into `Box<dyn Error>` is
+  unchanged for a concrete or `'static` identity type; code generic over
+  the identity needs `I: 'static`. The new type holds an `Intro`, so like
+  it, it is neither `Clone` nor `Send`: `?` into `anyhow::Error` or
+  `Box<dyn Error + Send + Sync>` no longer compiles.
 - **Breaking: `Seal`, `Open`, `next_counter`, `session_id`, `seal` and
   `open` moved from `packet::Handshake` to the new `packet::SessionKeys`**,
   which `Handshake` requires. Code bounded `S: Handshake` using `S::Seal`

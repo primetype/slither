@@ -1452,7 +1452,8 @@ where
 
         let verdict = tokio::time::timeout(PATIENCE, intro.read_identity())
             .await
-            .expect("read_identity resolved");
+            .expect("read_identity resolved")
+            .map_err(|e| e.into_error());
         assert!(
             matches!(verdict, Err(IntroError::Malformed)),
             "{label}: §2.2: a same-curve sibling's msg1 dies at the first AEAD open, \
