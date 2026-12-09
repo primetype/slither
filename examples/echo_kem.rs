@@ -75,7 +75,8 @@ fn main() {
         //    is proven before confirmation, so you may only refuse, and only
         //    on the claimed key (drop `checked` to refuse). answer() sends
         //    message 2 and returns a handle at once; the handle resolves to
-        //    the Connection when the dialler's first record arrives. A
+        //    the Connection when the dialler's first record opens under the
+        //    new keys and is fresh (a replay does not count). A
         //    server keeps accept() looping and spawns each handle. Keep
         //    the handle until it resolves: dropped while it waits, it
         //    cancels the session silently; dropped after confirmation, it
