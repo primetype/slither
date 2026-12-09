@@ -175,10 +175,11 @@ impl<I: Identity> Intro<I> {
     /// carries the handle exactly when the outcome is [`IntroError::Local`]
     /// *and* the entry is still parked when the reply is in hand. The core
     /// keeps the entry on every `Local` except the attempt that exceeds the
-    /// KEM retry bound, which discards it with no decapsulation (ruling
-    /// 293: "Exceeding the bound discards the entry and reports
-    /// `IntroError::Local`, never `Malformed`"); so the type tells "entry
-    /// parked" from "entry gone", which both report `Local`.
+    /// KEM retry bound, which discards it (ruling 293: "Exceeding the bound
+    /// discards the entry and reports `IntroError::Local`, never
+    /// `Malformed`"; as the core builds it, that attempt makes no
+    /// decapsulation); so the type tells "entry parked" from "entry gone",
+    /// which both report `Local`.
     ///
     /// It does not tell whether the next read will decapsulate. After the
     /// last decapsulation fault the bound allows, the entry is still parked
