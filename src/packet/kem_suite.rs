@@ -148,8 +148,8 @@ pub(crate) fn resp_frag_len<K: Channel>(index: usize) -> Option<usize> {
 ///
 /// Expands, in the caller's module, to hiss's `PqIK` state machine (wire
 /// name `"pqIK"`, carrying §5.2's 12-byte payload on message 1); a unit
-/// struct `Name` implementing [`Channel`] and [`KemChannel`], with
-/// compile-time assertions tying its sizes to hiss's; and `Name`'s
+/// struct `Name` implementing [`Channel`] (and a hidden plumbing trait),
+/// with compile-time assertions tying its sizes to hiss's; and `Name`'s
 /// `SessionKeys`, `Handshake` and `HandshakeSteps<P>` impls over that
 /// machine, with `Psk = ()`. One invocation per module, since each stamps
 /// a type named `PqIK`.
@@ -209,7 +209,7 @@ macro_rules! kem_channel {
 /// The same grammar and expansion as [`kem_channel!`](crate::kem_channel),
 /// stamping hiss's `PqIKpsk1` machine (wire name `"pqIKpsk1"`), the marker
 /// type with its
-/// [`Channel`] and [`KemChannel`] impls and assertions, and its
+/// [`Channel`] impl (and the hidden plumbing trait's) and assertions, and its
 /// `SessionKeys`, `Handshake` and `HandshakeSteps<P>` impls, with
 /// `Psk = hiss::psk::Psk`. The `psk` token puts no bytes on the wire, so the
 /// sizes equal `pqIK`'s over the same triple (ruling 288 item 5: *"Within
