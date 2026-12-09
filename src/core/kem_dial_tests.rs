@@ -2142,3 +2142,52 @@ fn the_schedule_to_the_nanosecond() {
         ]
     );
 }
+
+/// Ruling 72's `ConnectError::Local` (the failure is ours, not the peer's)
+/// on the KEM dial: a dial none of whose seven attempts reached the wire,
+/// because our provider's every encapsulation fails, ends `Local`, not
+/// `TimedOut`.
+fn never_on_the_wire_ends_local<S: Fx>() {
+    let t0 = Instant::now();
+    let ia = Id::<S>::seeded(A_SEED);
+    let counter = ia.counter();
+    let mut a = Endpoint::new(t0, Config::default(), ia, A_RNG);
+    let _ = drain(&mut a);
+    let b_pk = Id::<S>::seeded(B_SEED).public_static().clone();
+    counter.fail_next_encaps(1_000);
+    let (conn, _c) = a
+        .mint_kem_pending(t0, addr(1), b_pk, S::psk())
+        .expect("mint");
+    a.start_attempt(t0, conn);
+    let mut d = drain(&mut a);
+    for _ in 0..100 {
+        assert!(d.tx.is_empty(), "no attempt reaches the wire");
+        if !d.failed.is_empty() {
+            assert_eq!(d.failed, vec![(conn, ConnectError::Local)]);
+            return;
+        }
+        let at = d.deadline.expect("armed until the give-up");
+        a.handle_timeout(at);
+        d = drain(&mut a);
+    }
+    panic!("the dial never gave up");
+}
+
+#[test]
+fn a_kem_dial_that_never_reached_the_wire_ends_local() {
+    never_on_the_wire_ends_local::<k768::Suite>();
+    never_on_the_wire_ends_local::<k1024p::Suite>();
+}
+
+/// The dialled attempt's session is installed in the initiator's role, so
+/// its stream ids take the initiator's parity.
+fn dialled_session_role<S: Fx>() {
+    let e = e2e(pair::<S>(A_RNG), true);
+    assert_eq!(e.aconn.role(), Some(crate::core::Role::Initiator));
+}
+
+#[test]
+fn the_dialled_kem_session_is_the_initiators() {
+    dialled_session_role::<k768::Suite>();
+    dialled_session_role::<k1024p::Suite>();
+}
