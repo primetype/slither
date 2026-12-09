@@ -1947,3 +1947,49 @@ fn a_late_abandon_drops_nothing_of_the_next_attempt() {
     late_abandon_keeps_the_next_attempt::<k768::Suite>();
     late_abandon_keeps_the_next_attempt::<k1024p::Suite>();
 }
+
+/// The message-2 table counts a fragment once and keeps its first copy, as
+/// the responder's table does under ruling 289's responder item 4: a
+/// `RESP_FRAG` the network duplicated counts once, so the genuine message
+/// 2 still completes and installs.
+fn duplicated_resp_frag<S: Fx>() {
+    let (mut p, _conn, mut aconn, _ai, msg2) = answered::<S>();
+    let t = p.t0 + ms(80);
+    assert_eq!(feed_a(&mut p.a, &mut aconn, t, &msg2[0]).1, 0);
+    assert_eq!(feed_a(&mut p.a, &mut aconn, t, &msg2[0]).1, 0);
+    let n: usize = msg2[1..]
+        .iter()
+        .map(|f| feed_a(&mut p.a, &mut aconn, t, f).1)
+        .sum();
+    assert_eq!(n, 1, "the genuine message 2 installs despite a duplicate");
+}
+
+#[test]
+fn a_duplicated_resp_frag_spends_nothing() {
+    duplicated_resp_frag::<k768::Suite>();
+    duplicated_resp_frag::<k1024p::Suite>();
+}
+
+/// The first copy of a fragment wins in the message-2 table: a forged
+/// fragment 0 under the same pair of indices, after the genuine one, does
+/// not overwrite it.
+fn first_copy_wins<S: Fx>() {
+    let (mut p, _conn, mut aconn, ai, msg2) = answered::<S>();
+    let t = p.t0 + ms(80);
+    let bi = resp_index::<S>(&msg2[0]);
+    let a_pk = p.a_pk.clone();
+    let x = forged::<S>(bi, ai, &a_pk);
+    assert_eq!(feed_a(&mut p.a, &mut aconn, t, &msg2[0]).1, 0);
+    assert_eq!(feed_a(&mut p.a, &mut aconn, t, &x[0]).1, 0);
+    let n: usize = msg2[1..]
+        .iter()
+        .map(|f| feed_a(&mut p.a, &mut aconn, t, f).1)
+        .sum();
+    assert_eq!(n, 1, "the first copy of fragment 0 is kept");
+}
+
+#[test]
+fn the_first_copy_of_a_resp_frag_wins() {
+    first_copy_wins::<k768::Suite>();
+    first_copy_wins::<k1024p::Suite>();
+}
