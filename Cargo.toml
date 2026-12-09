@@ -527,3 +527,11 @@ required-features = ["test-util"]
 [[test]]
 name = "story_local"
 required-features = ["test-util"]
+
+# The responder's PSK-mismatch log line through the public API on the
+# paused clock: a rotated PSK refused at `authenticate_with` leaves one WARN
+# line in the responder's log. Needs `test-util` for `Network` and the
+# trace capture (ruling 194's auto-discovery trap).
+[[test]]
+name = "story_psklog"
+required-features = ["test-util"]
