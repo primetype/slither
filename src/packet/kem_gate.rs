@@ -23,10 +23,6 @@
 //!
 //! **Crate-private**, and nothing on the DH path calls it.
 
-// Ruling 222's form: the gate's only caller is test code until the
-// endpoint slice runs a KEM endpoint.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use super::Channel;
 use super::fragment::{InitFragHeader, RespFragHeader};
 use super::kem_suite::{init_frag_len, resp_frag_len};

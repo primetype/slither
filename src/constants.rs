@@ -774,7 +774,7 @@ const _: () = assert!(ACK_ELICITING_PER_ACK <= ACK_COALESCE_MAX);
 /// in [`kem_suite`](crate::packet::kem_suite).
 pub(crate) mod kem {
     use super::{
-        MAC1_LEN, PKT_DATA, PKT_HANDSHAKE_INIT, PKT_HANDSHAKE_RESP, PKT_RESERVED_COOKIE,
+        Duration, MAC1_LEN, PKT_DATA, PKT_HANDSHAKE_INIT, PKT_HANDSHAKE_RESP, PKT_RESERVED_COOKIE,
         PKT_RESERVED_UNUSED,
     };
 
@@ -821,6 +821,28 @@ pub(crate) mod kem {
     /// arithmetic; ruling 289's open question 1.
     pub(crate) const MLKEM768_RESP_FRAG_COUNT: usize = 2;
 
+    /// The most message-1 partials a KEM responder's reassembly table
+    /// holds at once; when it is full, a new partial evicts the least
+    /// complete. Ruling 289 items 5 and 8; the value 256, ruling 308 answer
+    /// 9.
+    pub(crate) const FRAG_TABLE_CAP: usize = 256;
+
+    /// The most message-1 partials one source `SocketAddr` holds at once; a
+    /// new partial from a source that holds this many replaces the less
+    /// complete of them. Ruling 289 item 3.
+    pub(crate) const FRAG_PARTIALS_PER_SOURCE: usize = 2;
+
+    const FRAG_PARTIAL_TTL_MS: u64 = 2_000;
+
+    /// How long a message-1 partial lives: it is removed this long after
+    /// its **first** fragment arrived, whatever arrives later. Ruling 289
+    /// item 10; the value and its origin, ruling 308 answer 10.
+    ///
+    /// Not [`INTRO_TTL`](super::INTRO_TTL)'s rule: an intro's lifetime runs
+    /// from its last refresh, and a later fragment does not extend a
+    /// partial's.
+    pub(crate) const FRAG_PARTIAL_TTL: Duration = Duration::from_millis(FRAG_PARTIAL_TTL_MS);
+
     // ── Compile-time ties (rulings 288, 289) ──────────────────────────────
     //
     // Ruling 288 item 2: the KEM codes take none of the DH family's codes
@@ -850,6 +872,11 @@ pub(crate) mod kem {
     const _: () = assert!(MLKEM1024_RESP_FRAG_COUNT <= u8::MAX as usize + 1);
     const _: () = assert!(MLKEM768_INIT_FRAG_COUNT <= u8::MAX as usize + 1);
     const _: () = assert!(MLKEM768_RESP_FRAG_COUNT <= u8::MAX as usize + 1);
+
+    // The per-source bound (ruling 289 item 3) admits at least one partial
+    // and is no larger than the table's capacity (item 8).
+    const _: () =
+        assert!(FRAG_PARTIALS_PER_SOURCE >= 1 && FRAG_PARTIALS_PER_SOURCE <= FRAG_TABLE_CAP);
 }
 
 #[cfg(test)]

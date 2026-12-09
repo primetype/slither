@@ -53,6 +53,7 @@
 //! [`poll_output`]: Endpoint::poll_output
 
 pub(crate) mod bucket;
+pub(crate) mod frag_table;
 pub(crate) mod guard;
 
 // §6.5/§6.6's acceptance tests, written independently from `SPEC.md` by an
@@ -82,6 +83,13 @@ mod tests_family_seam;
 #[cfg(test)]
 mod tests_bucket;
 
+// INTEGRATION (S4): ruling 289's responder-reassembly acceptance tests,
+// written separately from the table they test. Declared, uncommented, once
+// src/core/endpoint/tests_frag.rs exists (CLAUDE.md working rules 6 and 15,
+// ruling 211): a declaration naming a missing file does not compile.
+// #[cfg(test)]
+// mod tests_frag;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
@@ -98,9 +106,13 @@ use crate::core::{
 };
 use crate::error::ConnectError;
 use crate::identity::{Identity, PublicKeyOf};
-use crate::packet::{Handshake, HandshakeSteps, Inbound, Mac1Key, classify};
+use crate::packet::kem_gate::{KemInbound, classify_kem};
+use crate::packet::{
+    Channel, FamilyKind, Handshake, HandshakeSteps, Inbound, Mac1Key, classify, fragment,
+};
 
 use self::bucket::IntroBucket;
+use self::frag_table::FragTable;
 use self::guard::TimestampGuard;
 use self::intro_queue::{Arrival, IntroEntry, IntroQueue};
 use self::staged::InitiatorSent;
@@ -191,6 +203,17 @@ pub(crate) struct Endpoint<I: Identity> {
     /// Ruling 302's one endpoint-wide token bucket, charged by
     /// [`charge_message1`](Endpoint::charge_message1) and nothing else.
     bucket: IntroBucket,
+    /// Ruling 289's responder reassembly table: KEM message-1 partials,
+    /// apart from [`intros`](Endpoint::intros) until they complete.
+    ///
+    /// Used on a KEM endpoint only. On a DH endpoint it stays empty: no
+    /// fragment is ever given to it.
+    frags: FragTable,
+    /// mac1 verifications run on `INIT_FRAG`s since construction, counted
+    /// just before each verification, so a test can tell a fragment the
+    /// gate dropped from one that failed mac1.
+    #[cfg(test)]
+    kem_mac1_checks: u64,
     guard: TimestampGuard,
     indices: IndexTables,
     statics: StaticMap,
@@ -221,6 +244,15 @@ impl<I: Identity> Endpoint<I> {
         let our_mac1 = Mac1Key::derive(&our_static_bytes);
         let intros = IntroQueue::new(config.intro_queue_cap(), config.intro_max_per_source());
         let bucket = IntroBucket::new(now, config.intro_rate(), config.intro_burst());
+        // Sized from the suite's message 1. On a DH suite the table is
+        // built the same way, allocates nothing, and is never given a
+        // fragment.
+        let msg1_len = <I::Suite as Channel>::MSG1_LEN;
+        let frags = FragTable::new(
+            constants::kem::FRAG_TABLE_CAP,
+            msg1_len,
+            fragment::frag_count(msg1_len, constants::kem::INIT_FRAG_OVERHEAD),
+        );
         Self {
             config,
             identity,
@@ -230,6 +262,9 @@ impl<I: Identity> Endpoint<I> {
             outputs: VecDeque::new(),
             intros,
             bucket,
+            frags,
+            #[cfg(test)]
+            kem_mac1_checks: 0,
             guard: TimestampGuard::default(),
             indices: IndexTables::default(),
             statics: StaticMap::default(),
@@ -264,11 +299,13 @@ impl<I: Identity> Endpoint<I> {
     /// with no branch on the suite: on the DH family from
     /// [`handle_datagram`](Self::handle_datagram)'s `Init` arm, between mac1
     /// and [`route_initiation`](Self::route_initiation) (§6.5, between steps
-    /// 1 and 2); on the KEM family, at the exit of message-1 reassembly
-    /// (ruling 289), once that reassembly exists. Never for a retry of a
-    /// parked entry (ruling 293: retries are counted per entry and
-    /// uncharged), never for the initiator's message 2, and never a second
-    /// time for a message already charged.
+    /// 1 and 2); on the KEM family from
+    /// [`handle_kem_datagram`](Self::handle_kem_datagram), when a fragment
+    /// completes a message 1 in ruling 289's reassembly table, before the
+    /// message is parked. Never for a retry of a parked entry (ruling 293:
+    /// retries are counted per entry and uncharged), never for the
+    /// initiator's message 2, and never a second time for a message already
+    /// charged.
     pub(crate) fn charge_message1(&mut self, now: Instant) -> bool {
         self.bucket.try_take(now)
     }
@@ -747,6 +784,11 @@ impl<I: Identity> Endpoint<I> {
         src: SocketAddr,
         datagram: &[u8],
     ) -> Disposition {
+        // A KEM endpoint has its own gate (ruling 288 item 3); the DH path
+        // below is the DH family's alone.
+        if <<I::Suite as Channel>::Family as FamilyKind>::IS_KEM {
+            return self.handle_kem_datagram(now, src, datagram);
+        }
         // §3.1's gate: `None` **is** the drop — no error, no trace, no
         // counter, and nothing that distinguishes it from a datagram the
         // endpoint handled itself.
@@ -803,6 +845,121 @@ impl<I: Identity> Endpoint<I> {
                 None => Disposition::Done,
             },
         }
+    }
+
+    /// [`handle_datagram`](Self::handle_datagram) on a KEM endpoint:
+    /// §3.1's KEM gate, mac1 on every fragment, ruling 289's reassembly,
+    /// ruling 302's one charge, and §6.3's park.
+    ///
+    /// Every drop here is silent: no output, no error, no trace, no counter.
+    ///
+    /// * The gate (ruling 288 item 3, ruling 289's length gate) admits only
+    ///   `INIT_FRAG`, `RESP_FRAG` and `DATA`, each fragment at the exact
+    ///   length its parameter set and `frag_index` prescribe. A DH `INIT`
+    ///   dies at its type byte, a fragment of the other parameter set on its
+    ///   length, and a fragment whose index is at or above the count on its
+    ///   index: all before mac1.
+    /// * **mac1 is verified on every `INIT_FRAG`, against our static, before
+    ///   the fragment is buffered** (ruling 289), so the table holds nothing
+    ///   from anyone who does not know our public key.
+    /// * The fragment then goes to the [reassembly table](frag_table). **A
+    ///   partial elicits nothing**: no reply and no output until a message 1
+    ///   is complete.
+    /// * A complete message 1 is charged to ruling 302's bucket exactly once
+    ///   (item 2), before it is queued or read. It has already left the
+    ///   table (ruling 289 item 6), so a refused charge drops it and leaves
+    ///   nothing behind; no token is returned.
+    /// * A charged message 1 is parked in §6.3's queue as an `Intro` through
+    ///   [`park_initiation`](Self::park_initiation), exactly as a DH `INIT`
+    ///   is parked, and the queue stores the reassembled Noise message.
+    ///   §6.5's hint check and eager read are not run for a KEM message 1:
+    ///   they are built with KEM simultaneous open (slice S7). No KEM hint
+    ///   can exist yet: hints come only from our own dials, and a KEM dial
+    ///   is refused.
+    ///
+    /// A `RESP_FRAG` is dropped here: message-2 reassembly belongs to the
+    /// KEM dial (slice S6). A `DATA` packet routes by `receiver_index`
+    /// exactly as on the DH path.
+    fn handle_kem_datagram(
+        &mut self,
+        now: Instant,
+        src: SocketAddr,
+        datagram: &[u8],
+    ) -> Disposition {
+        let Some(inbound) = classify_kem::<I::Suite>(datagram) else {
+            return Disposition::Done;
+        };
+        match inbound {
+            KemInbound::InitFrag {
+                header,
+                chunk,
+                preimage,
+                mac1,
+            } => {
+                #[cfg(test)]
+                {
+                    self.kem_mac1_checks += 1;
+                }
+                if !self.our_mac1.verify(preimage, mac1) {
+                    return Disposition::Done;
+                }
+                let Some(msg1) =
+                    self.frags
+                        .accept(now, src, header.sender_index, header.frag_index, chunk)
+                else {
+                    return Disposition::Done;
+                };
+                if !self.charge_message1(now) {
+                    return Disposition::Done;
+                }
+                self.park_initiation(now, src, header.sender_index, &msg1);
+                Disposition::Done
+            }
+            KemInbound::RespFrag { .. } => Disposition::Done,
+            KemInbound::Data { header, .. } => match self.indices.session(header.receiver_index) {
+                Some(conn) => Disposition::ForConnection(conn),
+                None => Disposition::Done,
+            },
+        }
+    }
+
+    /// mac1 verifications run on `INIT_FRAG`s since construction.
+    #[cfg(test)]
+    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
+    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
+    #[allow(dead_code)]
+    pub(crate) fn kem_mac1_checks(&self) -> u64 {
+        self.kem_mac1_checks
+    }
+
+    /// Message-1 partials stored now, expired ones not yet removed
+    /// included.
+    #[cfg(test)]
+    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
+    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
+    #[allow(dead_code)]
+    pub(crate) fn frag_partials_len(&self) -> usize {
+        self.frags.len()
+    }
+
+    /// Fragments held by the partial at (`src`, `sender_index`), expired or
+    /// not; `None` when no partial has that key.
+    #[cfg(test)]
+    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
+    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
+    #[allow(dead_code)]
+    pub(crate) fn frag_partial_held(&self, src: SocketAddr, sender_index: u32) -> Option<u8> {
+        self.frags.held(src, sender_index)
+    }
+
+    /// Message bytes reserved by every stored partial: the sum of their
+    /// buffers' lengths.
+    #[cfg(test)]
+    // INTEGRATION (S4): its caller is tests_frag.rs; the integrator removes
+    // this allow when it uncomments `mod tests_frag;` (ruling 222's form).
+    #[allow(dead_code)]
+    pub(crate) fn frag_table_heap_bytes(&self) -> usize {
+        self.frags.heap_bytes()
     }
 
     /// §6.3's arrival, and the `IntroReady` it may surface.
