@@ -274,8 +274,8 @@ pub enum AuthError {
     ///
     /// **An application that needs the distinction reads it off the
     /// [`IntroError`] that [`read_identity()`] reports**, which is the verb
-    /// the split landed on. §18.2's `slither::policy` eviction event carries it for an
-    /// operator either way.
+    /// the split landed on. §18.2's `slither::policy` eviction event
+    /// carries it for an operator either way.
     ///
     /// [`read_identity()`]: crate::shell::Intro::read_identity
     #[error("the parked introduction is no longer queued")]
