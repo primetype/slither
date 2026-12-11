@@ -542,3 +542,17 @@ required-features = ["test-util"]
 [[test]]
 name = "kem_public"
 required-features = ["test-util"]
+
+# S11b: the KEM suite matrix, every <parameter set, cipher, hash, pattern>
+# combination `kem_channel!` / `kem_channel_psk!` express (2 × 2 × 5 × 2 =
+# 40), from one table in `tests/matrix_kem_support/mod.rs` (which reuses
+# `tests/matrix_support`'s cipher and hash rows unedited). Split by
+# parameter set so the two crates compile in parallel. Both need
+# `test-util` for `Network` and `Tap` (ruling 194's auto-discovery trap).
+[[test]]
+name = "matrix_kem_768"
+required-features = ["test-util"]
+
+[[test]]
+name = "matrix_kem_1024"
+required-features = ["test-util"]
