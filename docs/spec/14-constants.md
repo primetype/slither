@@ -116,6 +116,7 @@ Nothing here is negotiated on the wire.
 | DIAL_INTERVALS_MS | 1 000, 2 000, 4 000, 8 000, 16 000, 32 000, 64 000 | ms | RECOMMENDED | [HK-4](05-handshake-kem.md#hk-4) |
 | DIAL_ATTEMPTS | 7 | attempts | RECOMMENDED | [HK-4](05-handshake-kem.md#hk-4) |
 | DIAL_NOMINAL_END_MS | 127 000 | ms | RECOMMENDED | [HK-4](05-handshake-kem.md#hk-4) |
+| CONFIRM_RESEND_MS | 250 | ms, first wait; doubles to 8x | RECOMMENDED | [HK-4](05-handshake-kem.md#hk-4) |
 | FRAG_PARTIAL_TTL | 2 | s from the first fragment | RECOMMENDED | [HK-3](05-handshake-kem.md#hk-3) |
 | RESP_PARTIAL_TTL | 2 | s from the first fragment | LOCAL | [HK-3](05-handshake-kem.md#hk-3) |
 | UNCONFIRMED_LIFETIME | 4 | s from message 2 | RECOMMENDED | [HK-5](05-handshake-kem.md#hk-5) |
@@ -125,9 +126,10 @@ Nothing here is negotiated on the wire.
 | INTRO_TTL | 15 | s from the last refresh | LOCAL | [AD-3](06-admission.md#ad-3) |
 | TS_GUARD_ORPHAN_TTL | 15 (equal to INTRO_TTL) | s | LOCAL | [AD-4](06-admission.md#ad-4) |
 
-1. Every classical and KEM interval adds a uniform random delay in
-   [0, RETRANSMIT_JITTER_MAX]. KEM attempts start 0, 1, 3, 7, 15, 31 and
-   63 s into the dial, which ends at 127 s plus the jitter.
+1. Every classical and KEM attempt interval adds a uniform random delay
+   in [0, RETRANSMIT_JITTER_MAX]; the confirmation resends
+   ([HK-4](05-handshake-kem.md#hk-4)) add none. KEM attempts start 0, 1,
+   3, 7, 15, 31 and 63 s into the dial, which ends at 127 s plus the jitter.
 2. KEEPALIVE_TIMEOUT is also the wait of the contested-connection probe.
 3. Persistent keepalive is off unless enabled; its interval lies in
    [PERSISTENT_KEEPALIVE_MIN, dead timeout).

@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   most three decapsulations.
 - A KEM dial resolves one round trip later than a classical one, sends a fresh
   message 1 at 0, 1, 3, 7, 15, 31 and 63 s (plus jitter) and gives up at 127 s.
+  Until it resolves, its confirmation PING is resent 250, 750, 1 750 and
+  3 750 ms after message 2, then every 2 s
+  ([HK-4](docs/spec/05-handshake-kem.md#hk-4)).
 - KEM handshakes travel in `INIT_FRAG` / `RESP_FRAG` datagrams of at most
   1 200 B: 3 + 2 on ML-KEM-768, 5 + 3 on ML-KEM-1024
   ([sizes](docs/spec/05-handshake-kem.md#hk-2)).

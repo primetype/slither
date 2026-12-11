@@ -84,11 +84,12 @@ initiator's first Data packet opens under the new keys (the confirmation).
    ignored: the peer address is the dialled address, validated.
 5. On success the initiator installs the keys and at once sends exactly one
    Data packet whose plaintext is a single PING frame: the confirmation.
-   Until establishment it sends nothing else under these keys but, at each
-   probe timeout ([RC-6](12-recovery.md#rc-6)), another PING-only packet.
-   The handshake yields no RTT sample, so the first probe timeout is
-   1 024 ms ([RC-6](12-recovery.md#rc-6)(2)): on the first attempt the next
-   attempt usually comes first and recovers a lost confirmation.
+   Until establishment it sends nothing else under these keys but another
+   such packet (next counter) after each wait, in place of the probe
+   timeout ([RC-6](12-recovery.md#rc-6)): the `n`-th wait (`n` from 0) is
+   `CONFIRM_RESEND_MS` x min(2^n, 8) from the previous send, no jitter, so
+   at 250, 750, 1 750 and 3 750 ms after installation, then every 2 s,
+   until establishment, abandonment (item 3), dial end or key end (item 6).
 6. The dial is established when the first Data packet sealed by the
    responder opens under the attempt's keys and is fresh
    ([SE-3](07-session.md#se-3)), typically the ACK of the PING. Until then

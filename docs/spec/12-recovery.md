@@ -108,9 +108,10 @@ RFC 9002 Section 6.2 [RECOMMENDED], with:
 1. PTO = smoothed RTT + max(4 x rttvar, 1 ms) + MAX_ACK_DELAY (25 ms),
    times 2^pto_count, the multiplier capped at PTO_BACKOFF_CAP (8).
 2. Before the first RTT sample the first PTO is about 1 024 ms; the
-   handshake round trip is not a sample. On a KEM dial, a confirmation
-   PING whose probe would fall after the next attempt is recovered by
-   that attempt ([HK-4](05-handshake-kem.md#hk-4)).
+   handshake round trip is not a sample. On a KEM dial the confirmation
+   is resent on its own schedule until establishment
+   ([HK-4](05-handshake-kem.md#hk-4)(5)); the PTO governs from
+   establishment, with pto_count at 0.
 3. The timer runs from the last ack-eliciting send, only while an
    ack-eliciting packet is in flight. pto_count returns to 0 when any
    packet is newly acknowledged.
