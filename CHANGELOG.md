@@ -78,13 +78,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `use slither::prelude::*;` names a KEM suite's parameter set as it names
   a curve; no suite joins it (ruling 306).
 
-  **Known gap.** When our dial and the peer's initiation cross and the
-  session kept is the peer's, with no dial of ours left to receive it,
-  that confirmed session is not delivered through any public verb yet: a
-  `Connection` our dial returned can close as `ConnectionLost::Replaced`,
-  and `connect()` to that peer answers `ConnectError::AlreadyConnected`
-  for as long as the peer keeps the undelivered session alive. The form of
-  its delivery is an open point (ruling 294).
+  **A crossed dial's kept session comes through `accept()`.** When our
+  dial and the peer's initiation cross and the session kept is the peer's,
+  confirming with no dial of ours left to receive it, it is offered through
+  `Endpoint::accept()` as an ordinary `Intro` whose ladder resolves at once,
+  with no KEM operation and nothing sent; the PSK given to
+  `check_claim_with` is not checked for it. Dropping that `Intro` or any
+  later object of its chain closes the connection (the peer sees
+  `ConnectionLost::PeerClosed`); untaken, it is closed 15 s (`INTRO_TTL`,
+  a provisional lifetime) after its confirmation. While it is on offer, as
+  once it is taken, `connect()` to that peer answers
+  `ConnectError::AlreadyConnected` (ruling 294).
 
 - **A responder logs a PSK mismatch** (ruling 314). When a message 1 fails
   its tail tag under the PSK this endpoint supplied for the static it

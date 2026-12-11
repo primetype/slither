@@ -140,11 +140,13 @@ until their API review.
   IP-fragmented; a post-quantum handshake message is carried in several
   datagrams of its own.
 - **On a post-quantum suite, a session kept from a crossed simultaneous dial
-  is not delivered yet.** When your dial and the peer's initiation cross and
-  the session kept is the peer's, with no dial of yours left to receive it, no
-  public verb hands it over, and `connect()` to that peer answers
-  `ConnectError::AlreadyConnected` while the peer keeps it alive (see
-  [`CHANGELOG.md`](CHANGELOG.md)).
+  can arrive through `accept()`, not your dial.** When your dial and the
+  peer's initiation cross and the session kept is the peer's, confirming after
+  your dial has ended, it is offered as an ordinary `Intro` whose ladder
+  resolves at once. Dropping it, or anything along its ladder, closes the
+  connection; untaken, it is closed 15 s after its confirmation (a provisional
+  lifetime). Meanwhile `connect()` to that peer answers
+  `ConnectError::AlreadyConnected` (see [`CHANGELOG.md`](CHANGELOG.md)).
 - **A connection carrying no traffic dies in 25 s by default, in silence.**
   Connecting ahead of need does not keep a path warm. Applications may choose
   a validated endpoint-wide liveness profile, but the values are not
