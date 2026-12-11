@@ -36,15 +36,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use hiss::psk::Psk;
-use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::error::{ConnectError, ConnectionLost, IntroError};
 use crate::identity::{Identity, PublicKeyOf};
 use crate::packet::Handshake;
 use crate::packet::kem_handshake::KemHandshake;
-use crate::shell::kem_accept::{Answering, KemCommand};
-use crate::shell::shared::Command;
+use crate::shell::kem_accept::Answering;
 use crate::shell::wire::Wire;
 use crate::shell::{Connecting, Connection, Endpoint};
 use crate::testutil::kem::CountingKemIdentity;
@@ -362,11 +360,31 @@ fn internal<S: Set>(n: &Node<S>) -> usize {
         .count()
 }
 
-/// The crate-private take of a confirmed session nobody holds (RD7).
+/// A confirmed session nobody holds (RD7), taken through `accept()`: the
+/// ladder walked to its handle, which resolves at once. Parked chains met
+/// on the way (the peer's retried message 1) are dropped, a silent reject.
+/// `None` when no kept session surfaces within one settle.
 async fn take<S: Set>(n: &Node<S>) -> Option<Connection<S>> {
-    let (tx, rx) = oneshot::channel();
-    n.ep.shell.send(Command::Kem(KemCommand::TakeUnclaimed(tx)));
-    rx.await.expect("the driver answers the take")
+    let intro = loop {
+        let intro = tokio::select! {
+            biased;
+            intro = n.ep.accept() => intro?,
+            () = settle() => return None,
+        };
+        if !intro.is_parked_chain() {
+            break intro;
+        }
+    };
+    let Ok(claimed) = intro.read_identity().await else {
+        panic!("{}: the kept session's read_identity()", S::NAME)
+    };
+    let Ok(checked) = claimed.check_claim_with(S::psk()).await else {
+        panic!("{}: the kept session's check_claim_with()", S::NAME)
+    };
+    let Ok(handle) = checked.answer().await else {
+        panic!("{}: the kept session's answer()", S::NAME)
+    };
+    Some(connection(handle.await, "the kept session's handle"))
 }
 
 /// An `accept()` left waiting for the whole scenario: resolves only if an
@@ -655,7 +673,7 @@ async fn t10<S: Set>() {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// T11. RD7: a confirmed session with no dial pending and no handle is kept
-/// and reaches the application once, through the crate-private take. W
+/// and reaches the application once, through `accept()`. W
 /// (winner) and L (loser) dial each other at `t0`, W's first PING dropped.
 /// (2) L drops its `Connecting` at 51 ms (1 internal session held); a take
 /// at 900 ms is `None`; W's PING injected at 900 ms; a take at 901 ms is
@@ -669,8 +687,8 @@ async fn t10<S: Set>() {
 /// (1.019 s) is answered on the internal route too (2 sessions); W's first
 /// PING injected at retry + 60 ms confirms the older one into L's dial (Ok
 /// AT the inject); the newer confirms at retry + 150 ms (1.169 s), replaces
-/// it (L's first `Connection` ends `Replaced` AT that instant) and lands in
-/// the holding place: one take is `Some` with W's static, a second `None`;
+/// it (L's first `Connection` ends `Replaced` AT that instant) and is
+/// offered through `accept()`: one take is `Some` with W's static, a second `None`;
 /// a payload flows on it; W's `Connecting` resolves at 1.219 s; L's redial
 /// is `AlreadyConnected`. (6) The read interception: W's Intro surfaces at
 /// L (50 ms) before L dials; L dials W, then `read_identity` is
@@ -678,7 +696,7 @@ async fn t10<S: Set>() {
 /// 900 ms: one take with W's static, then `None`.
 ///
 /// Broken: building the `Connection` and dropping it (a CLOSE to the
-/// peer); no holding place (W's later sends fail); no static for the
+/// peer); no delivery (W's later sends fail); no static for the
 /// confirmed session (every take or `Connecting` fails).
 #[tokio::test(start_paused = true)]
 async fn rd7_kept_session_reaches_the_application_once() {

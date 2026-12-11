@@ -125,14 +125,6 @@ pub(crate) enum KemCommand<I: Identity> {
     /// already discarded, synchronously, by the drop; this releases the
     /// driver's own entry.
     Forget(ConnectionId),
-    /// Take one connection ruling 294's RD7 installed with no handle and no
-    /// dial waiting: the holding place while the form in which the
-    /// application receives such a connection is open (ruling 294 open
-    /// point 2). One item per call (ruling 58).
-    // Ruling 222's form: no public verb sends this until ruling 294 open
-    // point 2 is decided; only the crate's tests take from the holding place.
-    #[cfg_attr(not(test), allow(dead_code))]
-    TakeUnclaimed(oneshot::Sender<Option<Connection<I::Suite>>>),
 }
 
 /// The KEM accept handle (working name): what
@@ -168,16 +160,26 @@ pub(crate) enum KemCommand<I: Identity> {
 /// nothing is transmitted. Dropped after confirmation without being polled,
 /// the `Connection` it holds is dropped too, which closes it.
 ///
-/// **Known gap (ruling 294 open point 2, undecided).** When our own dial and
-/// the peer's initiation cross and the peer's session is kept with no dial
-/// of ours left to receive it, that confirmed session is not delivered to
-/// the application through any public verb yet: a `Connection` our dial
-/// already returned can close as
-/// [`ConnectionLost::Replaced`](crate::error::ConnectionLost::Replaced), and
-/// `connect()` to that peer answers
-/// [`ConnectError::AlreadyConnected`](crate::error::ConnectError::AlreadyConnected)
-/// for as long as the peer keeps the undelivered session alive (see
-/// [`Endpoint::connect_with`](super::Endpoint::connect_with)).
+/// **A session already confirmed.** When our own dial and the peer's
+/// initiation cross, the session kept may be the peer's; if it confirms
+/// when no dial of ours to that peer is waiting for it, it comes through
+/// [`Endpoint::accept`](super::Endpoint::accept) as an ordinary `Intro`
+/// (ruling 294), queued behind the items already waiting. Its ladder runs
+/// at once, with no KEM operation and nothing sent: `read_identity()`
+/// returns the static the confirmation proved,
+/// [`check_claim_with`](super::Claimed::check_claim_with) that static and
+/// the timestamp the confirmation recorded, and
+/// [`answer`](super::CheckedClaim::answer) this handle, which resolves to
+/// the `Connection` on its first poll. **The PSK given to the check rung is
+/// not checked**: the session was keyed under the PSK our own dial
+/// supplied, so the rung cannot refuse it. Dropping the `Intro`, any later
+/// object of its chain or this handle **closes** that connection (the
+/// peer's ends [`ConnectionLost::PeerClosed`](crate::error::ConnectionLost::PeerClosed)),
+/// where dropping an ordinary chain is a silent refusal. Not taken by the
+/// final verb within `INTRO_TTL` (15 s, a provisional lifetime) of its
+/// confirmation, it is closed the same way. While it is on offer, as once
+/// it is taken, `connect()` to that peer answers
+/// [`ConnectError::AlreadyConnected`](crate::error::ConnectError::AlreadyConnected).
 ///
 /// ```no_run
 /// use slither::prelude::*;

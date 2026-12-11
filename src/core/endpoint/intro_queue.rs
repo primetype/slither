@@ -486,6 +486,17 @@ impl<I: Identity> IntroQueue<I> {
         self.by_addr.get(&src).copied()
     }
 
+    /// Reserve an id from the same counter as the parked chains, with no
+    /// entry behind it: the KEM shell's handle for a confirmed session it
+    /// delivers through `accept()` (ruling 294's RD7). No parked chain ever
+    /// takes this id, so every verb that reaches the queue with it finds
+    /// nothing, as it would for an expired chain.
+    pub(crate) fn reserve_id(&mut self) -> IntroId {
+        let id = IntroId::from_raw(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
     /// A parked chain, if it exists.
     pub(crate) fn get(&self, id: IntroId) -> Option<&IntroEntry<I>> {
         self.entries.get(&id)

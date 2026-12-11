@@ -1,6 +1,6 @@
 //! Crate-private readers the KEM shell driver needs from the endpoint core
-//! (slice S10). Reads only: nothing here mutates the endpoint, so §16.4's
-//! drain contract does not apply.
+//! (slice S10). Reads, and one id reservation that touches only a counter
+//! and emits nothing, so §16.4's drain contract has nothing to drain.
 //!
 //! A provisional shape, not one a ruling fixes: ruling 292's mechanism
 //! sentence wants the `Connection`'s static to "come from the confirmation
@@ -17,7 +17,7 @@
 
 use hiss::curve::Curve;
 
-use crate::core::ConnectionId;
+use crate::core::{ConnectionId, IntroId, Timestamp};
 use crate::identity::{CurveOf, Identity, PublicKeyOf};
 
 use super::Endpoint;
@@ -32,6 +32,25 @@ impl<I: Identity> Endpoint<I> {
     pub(crate) fn kem_confirmed_static(&self, conn: ConnectionId) -> Option<PublicKeyOf<I>> {
         let key = self.statics.key_of_connection(conn)?;
         <CurveOf<I> as Curve>::public_key_from_bytes(key).ok()
+    }
+
+    /// The §5.2 timestamp a **confirmed** KEM session's message 1 carried,
+    /// read from the same LIVE row as [`kem_confirmed_static`]
+    /// (`replacement_basis`, which the confirmation writes as that
+    /// timestamp). `None` when no row names `conn`.
+    ///
+    /// [`kem_confirmed_static`]: Self::kem_confirmed_static
+    pub(crate) fn kem_confirmed_timestamp(&self, conn: ConnectionId) -> Option<Timestamp> {
+        let key = self.statics.key_of_connection(conn)?;
+        self.statics.get(key)?.replacement_basis
+    }
+
+    /// Reserve an `IntroId` with no parked chain behind it (ruling 294's
+    /// RD7 delivery: the shell's id for a confirmed session it hands to
+    /// `accept()`). Mutates only the id counter, and emits nothing through
+    /// `poll_output`.
+    pub(crate) fn kem_reserve_intro_id(&mut self) -> IntroId {
+        self.intros.reserve_id()
     }
 
     /// Test-only: the connection ids of the unconfirmed sessions §6.6's

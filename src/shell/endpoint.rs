@@ -128,6 +128,14 @@ impl<I: Identity> Endpoint<I> {
     /// as the retry's handle resolves to the `Connection` (the full list of
     /// endings is on [`Answering`](super::Answering)).
     ///
+    /// One item here may be a session **already confirmed**: the peer's,
+    /// kept from a dial of ours that crossed it and was no longer waiting
+    /// when it confirmed. Its ladder resolves at once and sends nothing,
+    /// and dropping any object of its chain closes that connection rather
+    /// than refusing it silently; untaken, it is closed 15 s
+    /// (`INTRO_TTL`, a provisional lifetime) after its confirmation (see
+    /// [`Answering`](super::Answering)).
+    ///
     /// # Cancel-safety
     ///
     /// Dropping the future before it resolves takes nothing: the
@@ -312,7 +320,8 @@ where
     /// endpoint-wide side effect of having dialled it once.
     ///
     /// On a [`kem_channel!`](crate::kem_channel) suite the dial resolves one
-    /// round trip later, and a crossed dial has a known gap: see
+    /// round trip later, and a crossed dial may deliver the peer's session
+    /// through [`accept`](Endpoint::accept) instead: see
     /// [`connect_with`](Endpoint::connect_with)'s "On the KEM suites".
     pub fn connect(
         &self,
@@ -364,14 +373,18 @@ impl<I: Identity> Endpoint<I> {
     /// record from the responder opens under the new keys (ruling 297). The
     /// retransmit schedule is the KEM one (seven whole-message attempts).
     ///
-    /// **Known gap (ruling 294 open point 2, undecided).** When this dial
-    /// and the peer's own initiation cross, the session kept may be the
-    /// peer's. If it confirms when no dial of ours is waiting for it, no
-    /// public verb delivers it yet: a `Connection` this dial already
+    /// **A crossed dial.** When this dial and the peer's own initiation
+    /// cross, the session kept may be the peer's. If it confirms while a
+    /// dial of ours to that peer is waiting, that dial's `Connecting`
+    /// returns it. If it confirms when none is (this `Connecting` was
+    /// dropped or has ended), it comes through [`accept`](Endpoint::accept)
+    /// as an `Intro` whose ladder resolves at once (see
+    /// [`Answering`](super::Answering)); a `Connection` this dial already
     /// returned can close as [`ConnectionLost::Replaced`](crate::error::ConnectionLost::Replaced),
-    /// and `connect()` to that peer answers
-    /// [`ConnectError::AlreadyConnected`] for as long as the peer keeps the
-    /// undelivered session alive.
+    /// its successor coming through `accept()`. Untaken, that session is
+    /// closed `INTRO_TTL` (15 s, a provisional lifetime) after its
+    /// confirmation. While it is on offer, as once it is taken, `connect()`
+    /// to that peer answers [`ConnectError::AlreadyConnected`].
     pub fn connect_with(
         &self,
         remote: SocketAddr,

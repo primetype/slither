@@ -24,6 +24,10 @@
 //! after a successful read, so the core's "drive the skipped read" branch
 //! is unreachable from here.
 //!
+//! A session ruling 294's RD7 kept comes through the same rungs under an
+//! id the core reserved; the driver answers each rung for it at once
+//! (`driver/kem.rs`), so nothing in this file tells the two apart.
+//!
 //! # The accept loop on these suites
 //!
 //! Compiled as a doctest on [`Answering`] (which renders; this module does
@@ -78,6 +82,11 @@ where
     /// and no handle comes back.
     ///
     /// Answers a claim, not a proof: nothing here proves the initiator.
+    ///
+    /// On a session **already confirmed** (kept from a crossed dial of ours;
+    /// see [`Answering`]) this returns the confirmed static and timestamp at
+    /// once, and `psk` is not checked: the session was keyed under the PSK
+    /// our own dial supplied.
     pub async fn check_claim_with(mut self, psk: PskOf<I>) -> Result<CheckedClaim<I>, AuthError> {
         let shell = self.shell.clone();
         let id = self.id;

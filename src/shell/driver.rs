@@ -433,8 +433,12 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
             return;
         }
         let state = self.shell.state.borrow();
-        self.ready
-            .retain(|ready| state.endpoint.intro_source(ready.id).is_some());
+        let kem = &self.kem;
+        // A kept KEM session (ruling 294's RD7) is on offer under an id the
+        // core reserved and never parks; it stays while the KEM half keeps it.
+        self.ready.retain(|ready| {
+            state.endpoint.intro_source(ready.id).is_some() || kem.is_kept(ready.id)
+        });
     }
 
     /// Drop `accept()` callers whose future was dropped.
@@ -911,6 +915,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                 .borrow()
                 .endpoint
                 .intro_sender_index(ready.id)
+                .or_else(|| self.kem.kept_sender_index(ready.id))
                 .unwrap_or_default();
             let intro = Intro::new(self.shell.clone(), ready.id, ready.source, sender_index);
             // On the unreachable `Err`, the returned `Intro`'s own `Drop`
@@ -1114,6 +1119,8 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
             .values()
             .filter_map(|record| record.cell.borrow().core.as_ref()?.next_deadline())
             .chain(endpoint)
+            // Empty on a DH endpoint: the kept KEM sessions' expiry.
+            .chain(self.kem.next_deadline())
             .min()
             .inspect(|announced| {
                 // **[ruling 255, amending 249(ii)]** Still an `assert!` — a
@@ -1150,6 +1157,16 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
     // ═══════════════════════════════════════════════════════════════════
 
     fn handle_command(&mut self, command: Command<I>) {
+        // The rungs of a kept KEM session (ruling 294's RD7) are answered by
+        // the KEM half; a DH endpoint never enters it.
+        let command = if kem::is_kem::<I>() {
+            match self.kem_kept_rung(command) {
+                Some(command) => command,
+                None => return,
+            }
+        } else {
+            command
+        };
         match command {
             Command::Connect {
                 id,

@@ -1,7 +1,26 @@
 //! The driver's KEM half (slice S10): the three crate-private pulls the
 //! endpoint core keeps outside §16.4's `poll_output` drain, drained every
-//! turn in the order the cores require, and the accept handles they
-//! resolve.
+//! turn in the order the cores require, the accept handles they resolve,
+//! and the kept sessions ruling 294's RD7 hands to `accept()`.
+//!
+//! # A kept session, delivered through `accept()` (ruling 294 open point 2)
+//!
+//! A session answered on §6.6's internal route that confirms when no dial
+//! of ours to its static is pending and no accept handle waits on it is
+//! installed as an inbound connection (RD7) and offered to the application
+//! as an ordinary [`Intro`](super::super::Intro), queued behind the
+//! introductions already waiting. Its id is reserved from the core's intro
+//! counter, so no parked chain ever shares it; the driver answers every
+//! rung for it here, at once, with no KEM operation and no datagram:
+//! `read_identity()` the confirmed static, the check rung that static and
+//! the confirmed timestamp (the PSK is not used: the session was keyed with
+//! our dial's), and the final verb an [`Answering`] already resolved to the
+//! `Connection`. Dropping the `Intro` or any later object before the
+//! final verb runs closes the connection (a CLOSE to the peer, as a last
+//! `Connection` handle's drop sends). A kept session nobody takes within
+//! `INTRO_TTL` of its confirmation is closed the same way; one whose
+//! connection ends first is forgotten, and its later rungs then reach the
+//! core, which answers as for an expired chain.
 //!
 //! **Entered by a dispatch on the family at the entry of `serve`,
 //! `handle_datagram` and `handle_timeout`**; the classical bodies in
@@ -57,13 +76,17 @@
 //!   driver too.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
+use crate::constants;
 use crate::core::endpoint::kem_dial::KemDialSignal;
 use crate::core::endpoint::kem_responder::KemOutcome;
-use crate::core::{Connection as CoreConnection, ConnectionId, Disposition, ToEndpoint};
+use crate::core::{
+    Connection as CoreConnection, ConnectionId, Disposition, IntroId, Timestamp, ToEndpoint,
+};
+use crate::error::AuthError;
 use crate::identity::{Identity, PublicKeyOf};
 use crate::packet::SessionKeys;
 
@@ -71,9 +94,9 @@ use super::super::connection::Connection;
 use super::super::kem_accept::{
     Answering, AnsweringOutcome, AnsweringSlot, KemCommand, UnconfirmedError, resolve_answering,
 };
-use super::super::shared::{ConnCell, now, wake_settled};
+use super::super::shared::{Command, ConnCell, close_now, now, wake_settled};
 use super::super::wire::Wire;
-use super::{ConnRecord, DRAIN_BOUND, Driver, Outgoing};
+use super::{ConnRecord, DRAIN_BOUND, Driver, Outgoing, ReadyIntro};
 
 /// Whether the endpoint's suite is of the KEM family (the one dispatch).
 pub(super) fn is_kem<I: Identity>() -> bool {
@@ -91,17 +114,50 @@ pub(super) struct KemDriverState<I: Identity> {
     /// verb returned.
     answering: BTreeMap<ConnectionId, Waiter<I>>,
     /// Connections ruling 294's RD7 installed with no handle and no dial
-    /// waiting, oldest first; each names a live `ConnRecord` (pruned every
-    /// pass), so bounded by the LIVE rows (one per static, RD2).
-    unclaimed: VecDeque<ConnectionId>,
+    /// waiting, offered to `accept()` under a reserved intro id until the
+    /// final verb takes them. Each names a live, unclosed `ConnRecord`
+    /// (pruned every pass), so bounded by the LIVE rows (one per static,
+    /// RD2), and each lives at most `INTRO_TTL` from its confirmation.
+    kept: BTreeMap<IntroId, Kept<I>>,
+}
+
+/// A confirmed session waiting for the application (ruling 294's RD7).
+struct Kept<I: Identity> {
+    /// The connection the confirmation installed.
+    conn: ConnectionId,
+    /// The static the confirmation proved.
+    remote_static: PublicKeyOf<I>,
+    /// The timestamp its message 1 carried, which the confirmation recorded.
+    timestamp: Timestamp,
+    /// The initiator's session index (what `Intro::sender_index` reports).
+    sender_index: u32,
+    /// Closed, if still untaken, at this instant: confirmation + `INTRO_TTL`.
+    expires: std::time::Instant,
 }
 
 impl<I: Identity> Default for KemDriverState<I> {
     fn default() -> Self {
         Self {
             answering: BTreeMap::new(),
-            unclaimed: VecDeque::new(),
+            kept: BTreeMap::new(),
         }
+    }
+}
+
+impl<I: Identity> KemDriverState<I> {
+    /// The earliest instant at which an untaken kept session is closed.
+    pub(super) fn next_deadline(&self) -> Option<std::time::Instant> {
+        self.kept.values().map(|kept| kept.expires).min()
+    }
+
+    /// The initiator's index for a kept session's intro id.
+    pub(super) fn kept_sender_index(&self, id: IntroId) -> Option<u32> {
+        self.kept.get(&id).map(|kept| kept.sender_index)
+    }
+
+    /// Whether `id` names a kept session still on offer.
+    pub(super) fn is_kept(&self, id: IntroId) -> bool {
+        self.kept.contains_key(&id)
     }
 }
 
@@ -160,7 +216,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         );
 
         self.release_dead();
-        self.kem_prune_unclaimed();
+        self.kem_prune_kept();
         self.prune_ready();
         self.prune_waiting();
         self.dispatch_intros();
@@ -208,6 +264,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         self.last_timeout = Some(now);
         self.shell.state.borrow_mut().endpoint.handle_timeout(now);
         self.kem_pump();
+        self.kem_expire_kept(now);
         let ids: Vec<ConnectionId> = self.conns.keys().copied().collect();
         for id in ids {
             if let Some(record) = self.conns.get(&id) {
@@ -311,7 +368,10 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
     /// `Retired` from it would remove the born connection's LIVE row and
     /// pin, which now belong to the born session.
     fn kem_confirmed(&mut self, id: ConnectionId, born: CoreConnection<I::Suite>) {
-        let Some(anchor) = born.session().map(|session| session.anchor) else {
+        let Some((anchor, peer_index)) = born
+            .session()
+            .map(|session| (session.anchor, session.peer_index))
+        else {
             debug_assert!(false, "a born connection holds its session");
             return;
         };
@@ -343,15 +403,49 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                     resolve_answering(&slot, AnsweringOutcome::Ready(handle));
                 }
             }
-            // RD7: kept as inbound, with no handle and no dial waiting. Held
-            // for the application: the form in which the application
-            // receives it is open (ruling 294 open point 2), so this is the
-            // holding place only. No handle is built until the application
-            // takes it: a handle built and dropped here would be the last
-            // one, and close it.
+            // RD7: kept as inbound, with no handle and no dial waiting, and
+            // offered to `accept()` as an `Intro` behind those already
+            // queued (ruling 294 open point 2, option (a)). No handle is
+            // built until the final verb runs: a handle built and dropped
+            // here would be the last one, and close it.
             (Some(remote_static), None) => {
-                self.kem_install(id, born, anchor, remote_static);
-                self.kem.unclaimed.push_back(id);
+                let timestamp = self
+                    .shell
+                    .state
+                    .borrow()
+                    .endpoint
+                    .kem_confirmed_timestamp(id);
+                self.kem_install(id, born, anchor, remote_static.clone());
+                // The confirmation wrote the row's basis in the call this
+                // drain follows, so this is unreachable; were it reached, the
+                // session could not be offered whole, and is closed.
+                let Some(timestamp) = timestamp else {
+                    debug_assert!(false, "a KEM confirmation with no basis");
+                    if let Some(record) = self.conns.get(&id) {
+                        close_now(&self.link, &record.cell, id, constants::NO_ERROR, b"");
+                    }
+                    return;
+                };
+                let intro = self
+                    .shell
+                    .state
+                    .borrow_mut()
+                    .endpoint
+                    .kem_reserve_intro_id();
+                self.kem.kept.insert(
+                    intro,
+                    Kept {
+                        conn: id,
+                        remote_static,
+                        timestamp,
+                        sender_index: peer_index,
+                        expires: now() + constants::INTRO_TTL,
+                    },
+                );
+                self.ready.push_back(ReadyIntro {
+                    id: intro,
+                    source: anchor,
+                });
             }
             // No row names it (unreachable by construction): retire the
             // session silently so its route and pin are freed, as a
@@ -424,13 +518,79 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         ))
     }
 
-    /// Keep only unclaimed ids whose record still lives.
-    fn kem_prune_unclaimed(&mut self) {
-        if self.kem.unclaimed.is_empty() {
+    /// Forget kept sessions whose connection has ended on its own (the
+    /// peer closed it, a newer session replaced it, its idle timer ran): no
+    /// rung can deliver a connection that is gone. Their ids leave `ready`
+    /// in the same pass (`prune_ready`).
+    fn kem_prune_kept(&mut self) {
+        if self.kem.kept.is_empty() {
             return;
         }
         let conns = &self.conns;
-        self.kem.unclaimed.retain(|id| conns.contains_key(id));
+        self.kem.kept.retain(|_, kept| {
+            conns
+                .get(&kept.conn)
+                .is_some_and(|record| record.cell.borrow().closed.is_none())
+        });
+    }
+
+    /// Close every kept session still untaken at its expiry (`INTRO_TTL`
+    /// from its confirmation), as a dropped `Intro` closes it.
+    fn kem_expire_kept(&mut self, now: std::time::Instant) {
+        let due: Vec<IntroId> = self
+            .kem
+            .kept
+            .iter()
+            .filter(|(_, kept)| kept.expires <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            self.kem_close_kept(id);
+        }
+    }
+
+    /// Take a kept session off offer and close its connection: a CLOSE
+    /// with `NO_ERROR`, as the last `Connection` handle's drop sends.
+    fn kem_close_kept(&mut self, id: IntroId) {
+        let Some(kept) = self.kem.kept.remove(&id) else {
+            return;
+        };
+        if let Some(record) = self.conns.get(&kept.conn) {
+            close_now(
+                &self.link,
+                &record.cell,
+                kept.conn,
+                constants::NO_ERROR,
+                b"",
+            );
+        }
+    }
+
+    /// The rungs below the final verb, for a kept session: answered here,
+    /// at once, with no KEM operation and nothing sent. Hands the command
+    /// back when it does not name a kept session.
+    pub(super) fn kem_kept_rung(&mut self, command: Command<I>) -> Option<Command<I>> {
+        match command {
+            Command::ReadIdentity(id, reply) if self.kem.is_kept(id) => {
+                let remote_static = self.kem.kept[&id].remote_static.clone();
+                drop(reply.send(Ok(remote_static)));
+                None
+            }
+            // The PSK is not used: the session was keyed, and confirmed,
+            // under the PSK our own dial supplied (ruling 280); nothing here
+            // can compare another with it.
+            Command::Authenticate(id, _psk, reply) if self.kem.is_kept(id) => {
+                let kept = &self.kem.kept[&id];
+                let answer: Result<_, AuthError> = Ok((kept.remote_static.clone(), kept.timestamp));
+                drop(reply.send(answer));
+                None
+            }
+            Command::Reject(id) if self.kem.is_kept(id) => {
+                self.kem_close_kept(id);
+                None
+            }
+            other => Some(other),
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -439,6 +599,9 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
 
     pub(super) fn handle_kem_command(&mut self, command: KemCommand<I>) {
         match command {
+            KemCommand::Answer { id, reply } if self.kem.is_kept(id) => {
+                self.kem_answer_kept(id, reply);
+            }
             KemCommand::Answer { id, reply } => {
                 // The verb's future was dropped before this command ran (a
                 // timeout, a `select!`): the chain is rejected, as dropping
@@ -472,21 +635,35 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
             KemCommand::Forget(conn) => {
                 self.kem.answering.remove(&conn);
             }
-            KemCommand::TakeUnclaimed(reply) => {
-                let handle = self.kem_take_unclaimed();
-                // Unsent, the handle drops: the last handle closes it.
-                drop(reply.send(handle));
-            }
         }
     }
 
-    /// One RD7 connection, as a fresh handle.
-    fn kem_take_unclaimed(&mut self) -> Option<Connection<I::Suite>> {
-        while let Some(id) = self.kem.unclaimed.pop_front() {
-            if let Some(handle) = self.kem_handle(id) {
-                return Some(handle);
-            }
+    /// The final verb for a kept session: the handle comes back already
+    /// resolved to the `Connection`. Its future dropped before this ran,
+    /// the session is closed, as dropping the staged object closes it.
+    fn kem_answer_kept(
+        &mut self,
+        id: IntroId,
+        reply: tokio::sync::oneshot::Sender<Result<Answering<I>, crate::error::AcceptError>>,
+    ) {
+        if reply.is_closed() {
+            self.kem_close_kept(id);
+            return;
         }
-        None
+        let Some(kept) = self.kem.kept.remove(&id) else {
+            return;
+        };
+        let Some(connection) = self.kem_handle(kept.conn) else {
+            // Unreachable while `kem_prune_kept` runs every pass: the
+            // record outlives its entry here.
+            drop(reply.send(Err(crate::error::AcceptError::Stale)));
+            return;
+        };
+        let slot = Rc::new(RefCell::new(AnsweringSlot::new()));
+        slot.borrow_mut().outcome = AnsweringOutcome::Ready(connection);
+        let handle = Answering::new(self.shell.clone(), slot, kept.conn);
+        // Unsent (unreachable: checked above, no await since), the handle
+        // drops holding the `Connection`, whose drop closes it.
+        drop(reply.send(Ok(handle)));
     }
 }

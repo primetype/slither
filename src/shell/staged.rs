@@ -26,6 +26,13 @@ use super::shared::{Command, Shell};
 /// came from, and it has passed §3.1's length gate and mac1 and nothing
 /// else. Drop is a silent reject.
 ///
+/// **On the KEM suites, one other kind of item** comes through this type: a
+/// session already confirmed, kept from a dial of ours that crossed the
+/// peer's and was no longer waiting (ruling 294). Its rungs spend nothing
+/// and send nothing, and dropping it, or any later object of its chain,
+/// **closes** that connection instead of rejecting silently: see
+/// [`Answering`](super::Answering).
+///
 /// **S8** — `#[must_use]` because dropping this *is* the reject, and a
 /// silent one. The attribute is S8's acceptance criterion verbatim —
 /// *"it is `#[must_use]` and not `Clone`, so a parked chain cannot be
@@ -112,6 +119,19 @@ impl<I: Identity> Intro<I> {
             .endpoint
             .intro_sender_index(self.id)
             .unwrap_or(self.sender_index)
+    }
+
+    /// Test-only: whether this item is a parked chain the core holds, as
+    /// opposed to a kept KEM session (ruling 294's RD7) offered under an id
+    /// the core reserved and never parks. Reads the core's live state.
+    #[cfg(test)]
+    pub(crate) fn is_parked_chain(&self) -> bool {
+        self.shell
+            .state
+            .borrow()
+            .endpoint
+            .intro_source(self.id)
+            .is_some()
     }
 
     /// §6.1's stage 1 — **1 DH** (`es`), 0 on a pre-read entry.
