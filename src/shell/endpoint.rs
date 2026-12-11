@@ -363,6 +363,18 @@ impl<I: Identity> Endpoint<I> {
     /// handshake. There is no "wrong PSK" error, deliberately — §18.1 gives
     /// an unauthenticated peer no oracle.
     ///
+    /// So on a PSK suite ([`channel_psk!`](crate::channel_psk) or
+    /// [`kem_channel_psk!`](crate::kem_channel_psk)) a dial that ends
+    /// [`ConnectError::TimedOut`] may be a pre-shared-key mismatch: the
+    /// responder cannot open the first message and sends nothing, so the
+    /// dialler cannot tell it from an unreachable peer. The responder's log
+    /// records it: one WARN event on the `slither::policy` target,
+    /// `event = "psk_tag_failure"`, with the fields `route`, `src` and
+    /// `claimed` (a prefix of the static the message claims), whenever the
+    /// responder supplied a PSK for that static, through
+    /// `authenticate_with` or `check_claim_with` or through its own pending
+    /// dial to it. The level, target, name and fields are provisional.
+    ///
     /// # On the KEM suites
     ///
     /// On a [`kem_channel!`](crate::kem_channel) or
