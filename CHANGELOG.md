@@ -73,8 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or by a glob of the crate root (`use slither::*;`,
   `#[macro_use] extern crate slither;`), a macro of yours with one of those
   names can be shadowed by them or shadow them, the edge `channel!`,
-  `channel_psk!` and their helpers already carry. The prelude is unchanged:
-  `MlKem768` and `MlKem1024` are named through `hiss::noise`.
+  `channel_psk!` and their helpers already carry. The prelude gains
+  `MlKem768` and `MlKem1024`, hiss's two parameter-set types, so
+  `use slither::prelude::*;` names a KEM suite's parameter set as it names
+  a curve; no suite joins it (ruling 306).
 
   **Known gap.** When our dial and the peer's initiation cross and the
   session kept is the peer's, with no dial of ours left to receive it,

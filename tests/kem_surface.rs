@@ -1699,7 +1699,7 @@ fn every_public_use_reaching_the_kem_family_is_pinned() {
             "crate::packet: #[doc(hidden)] pub use self::kem_suite::KemChannel;",
             "crate::packet: #[doc(hidden)] pub use self::suite::KemOnlyOf;",
             "crate::prelude: pub use crate::shell::{BiStream, Claimed, Connecting, Connection, Endpoint, EndpointBuilder, Intro, Notification, Proven, RecvStream, SendStream, };",
-            "crate::prelude: pub use hiss::noise::{AesGcm, Blake2b, Blake2s, ChaChaPoly, P256, P384, P521, Sha256, Sha384, Sha512, X448, X25519, };",
+            "crate::prelude: pub use hiss::noise::{AesGcm, Blake2b, Blake2s, ChaChaPoly, MlKem768, MlKem1024, P256, P384, P521, Sha256, Sha384, Sha512, X448, X25519, };",
             "crate::prelude: pub use hiss::psk::Psk;",
             "crate::shell: pub use self::kem_accept::{Answering, UnconfirmedError};",
             "crate::shell: pub use self::staged::{CheckedClaim, Claimed, Intro, Proven, ReadIdentityError};",

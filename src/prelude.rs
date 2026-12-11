@@ -27,14 +27,17 @@
 //!
 //! # The hiss types
 //!
-//! The prelude carries **every type a [`channel!`](crate::channel) or
-//! [`channel_psk!`](crate::channel_psk) invocation can name, and no suite**
-//! (ruling 306) — that is the rule that bounds the list. They are hiss's
+//! The prelude carries **every type a [`channel!`](crate::channel),
+//! [`channel_psk!`](crate::channel_psk), [`kem_channel!`](crate::kem_channel)
+//! or [`kem_channel_psk!`](crate::kem_channel_psk) invocation can name, and
+//! no suite** (ruling 306, extended to the two ML-KEM parameter sets on
+//! 2026-12-11) — that is the rule that bounds the list. They are hiss's
 //! own types, re-exported, so the one `use` line covers a suite declaration
 //! over any combination:
 //!
 //! - the five curves, [`P256`], [`P384`], [`P521`], [`X25519`] and
 //!   [`X448`];
+//! - the two ML-KEM parameter sets, [`MlKem768`] and [`MlKem1024`];
 //! - the two ciphers, [`ChaChaPoly`] and [`AesGcm`];
 //! - the five hashes, [`Blake2b`], [`Blake2s`], [`Sha256`], [`Sha384`] and
 //!   [`Sha512`].
@@ -102,6 +105,18 @@
 //! assert_eq!(<sha512::S as Channel>::PROTOCOL_NAME, "Noise_IK_448_ChaChaPoly_SHA512");
 //! ```
 //!
+//! A KEM suite declares through the same one line:
+//!
+//! ```
+//! use slither::prelude::*;
+//! use slither::packet::Channel;
+//! mod pq {
+//!     use slither::prelude::*;
+//!     slither::kem_channel! { pub S<MlKem768, AesGcm, Sha512>; }
+//! }
+//! assert_eq!(<pq::S as Channel>::PROTOCOL_NAME, "Noise_pqIK_MLKEM768_AESGCM_SHA512");
+//! ```
+//!
 //! No suite type is in the prelude (ruling 306). slither declares one
 //! suite of its own, the wire-pin reference suite, and it stays at its
 //! module as [`slither::packet::ReferenceSuite`](crate::packet::ReferenceSuite);
@@ -148,6 +163,7 @@ pub use crate::shell::{
     Proven, RecvStream, SendStream,
 };
 pub use hiss::noise::{
-    AesGcm, Blake2b, Blake2s, ChaChaPoly, P256, P384, P521, Sha256, Sha384, Sha512, X448, X25519,
+    AesGcm, Blake2b, Blake2s, ChaChaPoly, MlKem768, MlKem1024, P256, P384, P521, Sha256, Sha384,
+    Sha512, X448, X25519,
 };
 pub use hiss::psk::Psk;

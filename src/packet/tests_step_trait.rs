@@ -1293,6 +1293,10 @@ fn no_kem_item_is_exported() {
             "src/constants.rs",
             "pub use self::kem::{INIT_FRAG_OVERHEAD, RESP_FRAG_OVERHEAD}",
         ),
+        (
+            "src/prelude.rs",
+            "pub use hiss::noise::{\n    AesGcm, Blake2b, Blake2s, ChaChaPoly, MlKem768, MlKem1024, P256, P384, P521, Sha256, Sha384,\n    Sha512, X448, X25519,\n}",
+        ),
     ];
     let mut published_seen = 0;
 
