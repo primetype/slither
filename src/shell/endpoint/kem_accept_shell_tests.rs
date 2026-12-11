@@ -534,7 +534,9 @@ async fn t1<S: Set>() {
 /// T2. Only a fresh record that opens resolves the handle. As T1 to 299 ms;
 /// (i) a tampered copy of the PING at 300 ms changes nothing (pending at
 /// 301 ms, R sent nothing, one session held); (ii) the genuine PING at
-/// 400 ms resolves the handle AT 400 ms and R's 44 B leaves at 400 ms;
+/// 400 ms (I's resend of it, counter 1, which is dropped on the wire like
+/// the PING itself) resolves the handle AT 400 ms and R's 44 B leaves at
+/// 400 ms;
 /// (iii) the same PING replayed at 500 ms: R's sends to I in [500, 600] ms
 /// are exactly one 38 B Data datagram at 525 ms (its deferred ACK of I's
 /// 44 B, which reaches R at 500 ms) and none at 500 ms, and `accept()`
@@ -551,7 +553,7 @@ async fn only_a_fresh_opened_record_resolves() {
 async fn t2<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let i = node::<S>(&net, 1, I_SEED, &[S::INIT]);
+    let i = node::<S>(&net, 1, I_SEED, &[S::INIT, S::INIT + 1]);
     let r = node::<S>(&net, 2, R_SEED, &[]);
     let _ic = watch(dial(&i, &r));
     let h = ladder(&r).await;
@@ -571,8 +573,10 @@ async fn t2<S: Set>() {
     assert_eq!(r.sent().len(), S::RESP, "{}: (i) R sent nothing", S::NAME);
     assert_eq!(r.unconfirmed(), 1, "{}: (i) R still holds it", S::NAME);
 
-    // (ii) The genuine PING.
+    // (ii) The genuine PING: its resend, counter 1, sent at 350 ms and
+    // dropped (docs/spec/05-handshake-kem.md HK-4).
     at(t0, 400).await;
+    let ping = i.ping_at(S::INIT + 1);
     net.inject(i.at, r.at, &ping);
     settle().await;
     let (when, out) = taken(&hs, "the handle");
@@ -746,11 +750,12 @@ async fn t3_rd5<S: Set>() {
     assert_eq!(key_bytes(&r_conn.remote_static()), key_bytes(&i.key));
 }
 
-/// Leg (f): I's first PING dropped; its retry's session confirms.
+/// Leg (f): I's first PING and its two resends dropped; its retry's session
+/// confirms.
 async fn t3_rd6<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let i = node::<S>(&net, 1, I_SEED, &[S::INIT]);
+    let i = node::<S>(&net, 1, I_SEED, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let r = node::<S>(&net, 2, R_SEED, &[]);
     let ic = watch(dial(&i, &r));
     let h1 = ladder(&r).await;
@@ -898,7 +903,8 @@ async fn t4<S: Set>() {
 /// T5. Dropping the waiting handle frees its slot in the same call and
 /// sends nothing. R's bound is (1, 4 s). I1 answered at 50 ms (h1, its PING
 /// dropped); h1 dropped at 60 ms: R holds 0 sessions AT 60 ms, before any
-/// turn of the driver. I2 dials at 100 ms, its PING also dropped, answered
+/// turn of the driver. I2 dials at 100 ms, its PING and the PING's resends
+/// to 950 ms also dropped, answered
 /// at 150 ms (h2). I1's PING injected at 300 ms. At 950 ms: R's sends in
 /// [60, 950] ms are exactly I2's RESP_FRAGs to I2, all at 150 ms; h2 is
 /// pending; I1's `Connecting` is unresolved.
@@ -915,7 +921,7 @@ async fn t5<S: Set>() {
     let net = Network::new();
     let i1 = node::<S>(&net, 1, I_SEED, &[S::INIT]);
     let r = node::<S>(&net, 2, R_SEED, &[]);
-    let i2 = node::<S>(&net, 3, I2_SEED, &[S::INIT]);
+    let i2 = node::<S>(&net, 3, I2_SEED, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     r.set_unconfirmed_limits(1, Duration::from_secs(4));
     let ic1 = watch(dial(&i1, &r));
     let mut h1 = ladder(&r).await;
@@ -1211,7 +1217,8 @@ async fn t12<S: Set>() {
 // T13
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T13. Ruling 301's budget end to end. I's PING dropped; R answers at
+/// T13. Ruling 301's budget end to end. I's PING and its two resends
+/// dropped; R answers at
 /// 50 ms; that PING injected at 300 ms FROM 10.0.0.9:4000: the handle
 /// resolves AT 300 ms with I's static; over 30 s R sends to 10.0.0.9
 /// exactly 44 B then 39 B (83 B, within 3 x 31 B) and nothing to I after
@@ -1227,7 +1234,7 @@ async fn kem_budget_end_to_end() {
 async fn t13<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let i = node::<S>(&net, 1, I_SEED, &[S::INIT]);
+    let i = node::<S>(&net, 1, I_SEED, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let r = node::<S>(&net, 2, R_SEED, &[]);
     let _ic = watch(dial(&i, &r));
     let h = ladder(&r).await;

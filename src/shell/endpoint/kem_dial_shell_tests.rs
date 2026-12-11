@@ -515,7 +515,8 @@ async fn t8<S: Set>() {
 /// `Connecting` is pending and a second dial is `AlreadyConnected`; R's
 /// handle resolves at 150 ms; I's `Connecting` is pending at 151 ms and
 /// resolves AT 200 ms. (ii) The late latch: R's reply to the PING dropped
-/// and injected to I at 1.018 s: the `Connecting` resolves AT 1.018 s, and
+/// (and I's two resends of the PING with it) and injected to I at 1.018 s:
+/// the `Connecting` resolves AT 1.018 s, and
 /// I's only send in [1.018 s, 3.5 s] is one 44 B (no `INIT_FRAG` at the
 /// 1.019 s retry).
 ///
@@ -555,7 +556,7 @@ async fn t9_perfect<S: Set>() {
 async fn t9_late_latch<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let i = node::<S>(&net, 1, I_SEED, &[]);
+    let i = node::<S>(&net, 1, I_SEED, &[S::INIT + 1, S::INIT + 2]);
     let r = node::<S>(&net, 2, R_SEED, &[S::RESP]);
     let ic = watch(dial(&i, &r));
     let h = ladder(&r).await;
@@ -616,8 +617,9 @@ async fn t9_late_latch<S: Set>() {
 /// T10. A dial never acknowledged ends `TimedOut`, never `ConnectionLost`.
 /// R answers I's message 1 at 50 ms and drops the handle at 51 ms (the
 /// session is discarded, so I's PING is never answered); R's application
-/// accepts no later Intro. I sends exactly 7 attempts and one PING
-/// (7 x INIT + 1 datagrams: 22 on ML-KEM-768, 36 on ML-KEM-1024); its
+/// accepts no later Intro. I sends exactly 7 attempts and one PING with its
+/// two resends before the first retry (docs/spec/05-handshake-kem.md HK-4)
+/// (7 x INIT + 3 datagrams: 24 on ML-KEM-768, 38 on ML-KEM-1024); its
 /// `Connecting` is pending at 101 ms and at 127.931 s and resolves
 /// `Err(TimedOut)` at 127.932 s (with I's RNG seed [4; 32]), inside
 /// (127 s, 127 s + 7 x 333 ms].
@@ -663,8 +665,8 @@ async fn t10<S: Set>() {
         .filter(|s| s.bytes.len() == PING_LEN && s.bytes[0] == TYPE_DATA)
         .count();
     assert_eq!(frags, 7 * S::INIT, "{}: 7 attempts", S::NAME);
-    assert_eq!(pings, 1, "{}: one PING", S::NAME);
-    assert_eq!(sent.len(), 7 * S::INIT + 1, "{}: nothing else", S::NAME);
+    assert_eq!(pings, 3, "{}: one PING and its two resends", S::NAME);
+    assert_eq!(sent.len(), 7 * S::INIT + 3, "{}: nothing else", S::NAME);
     assert_alive(&i, "I at 127.933 s");
 }
 
@@ -674,7 +676,8 @@ async fn t10<S: Set>() {
 
 /// T11. RD7: a confirmed session with no dial pending and no handle is kept
 /// and reaches the application once, through `accept()`. W
-/// (winner) and L (loser) dial each other at `t0`, W's first PING dropped.
+/// (winner) and L (loser) dial each other at `t0`, W's first PING and its
+/// two resends dropped.
 /// (2) L drops its `Connecting` at 51 ms (1 internal session held); a take
 /// at 900 ms is `None`; W's PING injected at 900 ms; a take at 901 ms is
 /// `Some` with W's static and a second is `None`; L's redial is
@@ -707,8 +710,8 @@ async fn rd7_kept_session_reaches_the_application_once() {
     both!(t11_read_interception);
 }
 
-/// T11's crossed dials: W (its first PING dropped) and L, both dialled at
-/// `t0`; W's `Connecting` watched, L's held.
+/// T11's crossed dials: W (its first PING and its two resends dropped) and
+/// L, both dialled at `t0`; W's `Connecting` watched, L's held.
 struct Crossed<S: Set> {
     w: Node<S>,
     l: Node<S>,
@@ -717,7 +720,7 @@ struct Crossed<S: Set> {
 }
 
 fn t11_rig<S: Set>(net: &Network) -> Crossed<S> {
-    let w = node::<S>(net, 1, S::WINNER, &[S::INIT]);
+    let w = node::<S>(net, 1, S::WINNER, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let l = node::<S>(net, 2, S::LOSER, &[]);
     let wc = watch(dial(&w, &l));
     let lc = dial(&l, &w);
@@ -884,7 +887,7 @@ async fn t11_ordinary_peer<S: Set>() {
 async fn t11_read_interception<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT]);
+    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let l = node::<S>(&net, 2, S::LOSER, &[]);
     let wc = watch(dial(&w, &l));
     let intro = l.ep.accept().await.expect("(6) W's Intro surfaces at L");
@@ -991,7 +994,8 @@ async fn t15<S: Set>() {
 // T16
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T16. The reply to the confirming PING is lost. R's reply dropped; R
+/// T16. The reply to the confirming PING is lost. R's reply dropped, and
+/// I's two resends of the PING with it; R
 /// accepts no later Intro: R's handle resolves at 150 ms; R's `Connection`
 /// ends `TimedOut` at 25.15 s; I's `Connecting` ends `Err(TimedOut)` at
 /// 127.932 s. Variant, R accepting later Intros: I's retry is answered at
@@ -1007,7 +1011,8 @@ async fn lost_reply_to_the_confirming_ping() {
     both!(t16_accepting);
 }
 
-/// T16's rig: I perfect, R dropping its reply to the PING; I's
+/// T16's rig: I dropping its two resends of the PING, R its reply to the
+/// PING; I's
 /// `Connecting` watched; R's first `Connection`, resolved at 150 ms.
 struct LostReply<S: Set> {
     i: Node<S>,
@@ -1017,7 +1022,7 @@ struct LostReply<S: Set> {
 }
 
 async fn t16_rig<S: Set>(t0: Instant, net: &Network) -> LostReply<S> {
-    let i = node::<S>(net, 1, I_SEED, &[]);
+    let i = node::<S>(net, 1, I_SEED, &[S::INIT + 1, S::INIT + 2]);
     let r = node::<S>(net, 2, R_SEED, &[S::RESP]);
     let ic = watch(dial(&i, &r));
     let h: Answering<Id<S>> = ladder(&r).await;

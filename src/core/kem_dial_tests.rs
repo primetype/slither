@@ -20,8 +20,9 @@
 //!   `[9; 32]` the attempts fall at 0.000, 1.290, 3.495, 7.541, 15.587,
 //!   31.764 and 64.015 s and the dial times out at 128.101 s; seven bursts
 //!   are 7 x 4 863 = 34 041 B (1024) and 7 x 3 569 = 24 983 B (768).
-//! * An unanswered PING is probed at install + 1.024, 3.072, 7.168, 15.360
-//!   and 23.552 s, and the attempt's session ends silently at install + 25 s.
+//! * An unanswered PING is resent at install + 0.250, 0.750, 1.750 and
+//!   3.750 s, then every 2 s to 23.750 s (docs/spec/05-handshake-kem.md
+//!   HK-4), and the attempt's session ends silently at install + 25 s.
 //!
 //! The cores are driven by hand: `t0` is read once per test and every later
 //! instant is `t0` plus an explicit `Duration`, or a deadline a core
@@ -975,12 +976,14 @@ fn t6<S: Fx>() {
     assert_eq!(p.a.kem_dial_attempts(conn), Some(4));
     let (install, idx, _lost_ping, _) = answer_install(&mut p, &mut aconn, at4, &burst4);
     let next_retry = p.a.next_deadline().expect("armed");
-    assert_eq!(aconn.next_deadline(), Some(install + ms(1_024)));
-    assert!(install + ms(1_024) < next_retry);
-    aconn.handle_timeout(install + ms(1_024));
+    // The first resend, 250 ms after install (docs/spec/05-handshake-kem.md
+    // HK-4).
+    assert_eq!(aconn.next_deadline(), Some(install + ms(250)));
+    assert!(install + ms(250) < next_retry);
+    aconn.handle_timeout(install + ms(250));
     let cd = drain_conn(&mut aconn);
     assert_eq!(lens(&cd.tx), vec![31], "the probe re-sends the PING");
-    let now = install + ms(1_024);
+    let now = install + ms(250);
     let (_bid, mut born) = ping_to_b(&mut p.b, now, &cd.tx[0]);
     let reply = drain_conn(&mut born).tx;
     for r in &reply {
@@ -1096,7 +1099,13 @@ fn t8<S: Fx>() {
             probes.push(secs3(next - install));
         }
     }
-    assert_eq!(probes, ["1.024", "3.072", "7.168", "15.360", "23.552"]);
+    assert_eq!(
+        probes,
+        [
+            "0.250", "0.750", "1.750", "3.750", "5.750", "7.750", "9.750", "11.750", "13.750",
+            "15.750", "17.750", "19.750", "21.750", "23.750"
+        ]
+    );
     assert_eq!(
         aconn.next_deadline(),
         Some(end),
@@ -1800,9 +1809,11 @@ fn t25<S: Fx>() {
     let (install, idx, _lost, _) = answer_install(&mut p, &mut aconn, at2, &burst2);
     let next_retry = p.a.next_deadline().expect("armed");
     aconn.fail_next_seal();
-    assert_eq!(aconn.next_deadline(), Some(install + ms(1_024)));
-    assert!(install + ms(1_024) < next_retry);
-    aconn.handle_timeout(install + ms(1_024));
+    // The first resend, 250 ms after install (docs/spec/05-handshake-kem.md
+    // HK-4).
+    assert_eq!(aconn.next_deadline(), Some(install + ms(250)));
+    assert!(install + ms(250) < next_retry);
+    aconn.handle_timeout(install + ms(250));
     let cd = drain_conn(&mut aconn);
     assert!(cd.is_silent(), "no transmit, no Closed, no Retired");
     assert_eq!(cd.deadline, None);

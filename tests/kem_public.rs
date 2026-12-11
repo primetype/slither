@@ -115,9 +115,12 @@ const RNG_B: [u8; 32] = [4; 32];
 const PSK: [u8; 32] = [7; 32];
 const NET_SEED: u64 = 0x5111;
 
-/// The ratified no-sample PTO: K_INITIAL_RTT 333 ms + 4 × rttvar 166.5 ms
-/// + MAX_ACK_DELAY 25 ms = 1024 ms. [DERIVED]
-const PTO: Duration = Duration::from_millis(1024);
+/// The first resend of an unanswered confirming PING, 250 ms after the
+/// keys are installed (docs/spec/05-handshake-kem.md HK-4). [DERIVED]
+const FIRST_RESEND: Duration = Duration::from_millis(250);
+/// The answerer acknowledges an in-order ack-eliciting packet within
+/// MAX_ACK_DELAY, 25 ms (docs/spec/12-recovery.md RC-3). [DERIVED]
+const MAX_ACK_DELAY: Duration = Duration::from_millis(25);
 /// The first message-1 retransmission at these seeds: 1 s (ruling 297
 /// item 3) + a 51 ms jitter draw. [MEASURED]
 const RETRY: Duration = Duration::from_millis(1051);
@@ -750,13 +753,13 @@ async fn lost_ping<I: Case>() {
         Box::pin(I::dial(&rig.a, addr_b(), rig.key_b.clone(), PSK).expect("dial starts"));
 
     assert!(
-        timeout_at(t0 + ms(1023), &mut dial).await.is_err(),
-        "{name}: the dial is pending at 1023 ms"
+        timeout_at(t0 + ms(249), &mut dial).await.is_err(),
+        "{name}: the dial is pending at 249 ms"
     );
     assert_eq!(
         events.at("handle_ok#1"),
         None,
-        "{name}: the handle is pending at 1023 ms: {:?}",
+        "{name}: the handle is pending at 249 ms: {:?}",
         events.dump()
     );
     assert_eq!(
@@ -773,14 +776,14 @@ async fn lost_ping<I: Case>() {
     let conn_a = dial
         .await
         .unwrap_or_else(|e| panic!("{name}: dial failed: {e:?}"));
-    assert_eq!(t0.elapsed(), PTO, "{name}: dial Ok at 1.024 s");
+    assert_eq!(t0.elapsed(), FIRST_RESEND, "{name}: dial Ok at 250 ms");
     let conn_b = bounded(rig.t0, name, conns.recv())
         .await
         .expect("B's connection");
     assert_eq!(
         events.at("handle_ok#1"),
-        Some(PTO),
-        "{name}: handle_ok#1 at 1.024 s: {:?}",
+        Some(FIRST_RESEND),
+        "{name}: handle_ok#1 at 250 ms: {:?}",
         events.dump()
     );
     echo(name, &conn_a, &conn_b).await;
@@ -791,13 +794,13 @@ async fn lost_ping<I: Case>() {
 }
 
 /// The dialler's confirming PING is lost: neither the dial nor the accept
-/// handle resolves until the PTO retransmission at 1.024 s.
+/// handle resolves until the PING's resend at 250 ms.
 ///
 /// Broken: a dial resolving at message 2 (Ok at 0 ns), or a handle
-/// resolving at `answer()` (Ok at 0 ns); the 1023 ms pending check
+/// resolving at `answer()` (Ok at 0 ns); the 249 ms pending check
 /// separates both.
 #[tokio::test(start_paused = true)]
-async fn a_lost_confirming_ping_delays_both_ends_to_1024ms() {
+async fn a_lost_confirming_ping_delays_both_ends_to_250ms() {
     on_local(lost_ping::<Ik1024>()).await;
     on_local(lost_ping::<Psk768>()).await;
     on_local(lost_ping::<Ik768cc>()).await;
@@ -815,8 +818,8 @@ async fn lost_ack<I: Case>() {
         Box::pin(I::dial(&rig.a, addr_b(), rig.key_b.clone(), PSK).expect("dial starts"));
 
     assert!(
-        timeout_at(t0 + ms(1023), &mut dial).await.is_err(),
-        "{name}: the dial is pending at 1023 ms"
+        timeout_at(t0 + ms(274), &mut dial).await.is_err(),
+        "{name}: the dial is pending at 274 ms"
     );
     for step in ["intro#1", "answered#1", "handle_ok#1"] {
         assert_eq!(
@@ -829,7 +832,11 @@ async fn lost_ack<I: Case>() {
     let conn_a = dial
         .await
         .unwrap_or_else(|e| panic!("{name}: dial failed: {e:?}"));
-    assert_eq!(t0.elapsed(), PTO, "{name}: dial Ok at 1.024 s");
+    assert_eq!(
+        t0.elapsed(),
+        FIRST_RESEND + MAX_ACK_DELAY,
+        "{name}: dial Ok at 275 ms"
+    );
     let conn_b = bounded(rig.t0, name, conns.recv())
         .await
         .expect("B's connection");
@@ -838,11 +845,11 @@ async fn lost_ack<I: Case>() {
 }
 
 /// The answerer's acknowledgement of the PING is lost: B's handle resolves
-/// at once (the PING confirmed the session), A's dial only when the PTO
-/// retransmission is acknowledged at 1.024 s.
+/// at once (the PING confirmed the session), A's dial only when the PING's
+/// resend at 250 ms is acknowledged, at 275 ms (B's acknowledgement delay).
 ///
 /// Broken: a dial resolving on message 2 (Ok at 0 ns); a handle waiting for
-/// something after the PING (resolving at 1.024 s).
+/// something after the PING (resolving at 250 ms).
 #[tokio::test(start_paused = true)]
 async fn a_lost_acknowledgement_resolves_the_answerer_first() {
     on_local(lost_ack::<Ik1024>()).await;

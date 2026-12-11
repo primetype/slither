@@ -867,9 +867,11 @@ pub(crate) mod kem {
     ///
     /// **PROVISIONAL, not a decision**: ruling 296 lists the lifetime under
     /// "To be fixed by measurement", and no measurement has fixed it yet.
-    /// 4 s covers a round trip and two no-sample probes: probe timeouts
-    /// double, so under the v1 profile the first fires about 1 s after
-    /// message 2 and the second about 3 s after. The endpoint's bound on
+    /// 4 s covers a round trip and the initiator's first resends of its
+    /// confirmation, which go 250, 750, 1 750 and 3 750 ms after it installs
+    /// its keys ([`CONFIRM_RESEND_MS`], docs/spec/05-handshake-kem.md HK-4);
+    /// the fourth arrives in time only while the one-way delay is under
+    /// 125 ms. The endpoint's bound on
     /// unconfirmed sessions is derived from it and from ruling 302's bucket
     /// (`unconfirmed::default_cap`). Tests set their own.
     pub(crate) const UNCONFIRMED_LIFETIME: Duration =
@@ -900,6 +902,18 @@ pub(crate) mod kem {
 
     /// Ruling 297 item 3: seven attempts, never an eighth.
     pub(crate) const DIAL_ATTEMPTS: usize = 7;
+
+    /// How soon an ML-KEM dial resends its confirmation PING, in
+    /// milliseconds (docs/spec/05-handshake-kem.md HK-4).
+    ///
+    /// While an installed attempt awaits establishment, this value replaces
+    /// the probe timeout's no-sample interval; the backoff is the probe
+    /// timeout's own, doubling per resend up to
+    /// [`PTO_BACKOFF_CAP`](super::PTO_BACKOFF_CAP) times this value. The
+    /// confirmation therefore goes at 0, 250, 750, 1 750 and 3 750 ms after
+    /// the keys are installed, then every 2 s, until the dial is
+    /// established or the attempt ends.
+    pub(crate) const CONFIRM_RESEND_MS: u64 = 250;
 
     /// The sum of [`DIAL_INTERVALS_MS`]: a dial that is never answered ends
     /// at 127 s plus the seven jitter draws (ruling 297: "between 127 s and

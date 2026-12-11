@@ -418,14 +418,32 @@ impl Recovery {
     /// 8's shape in a doc comment — a necessary condition, written with its
     /// disarm clause beside it, read as the complete rule.
     pub(crate) fn pto_deadline(&self) -> Option<Instant> {
+        self.pto_deadline_from(self.rtt.pto_interval()?)
+    }
+
+    /// [`pto_deadline`](Self::pto_deadline) with `base` in place of the
+    /// estimator's interval: the same anchor, precondition and backoff.
+    ///
+    /// An ML-KEM dial's attempt uses it with `CONFIRM_RESEND_MS` while it
+    /// awaits establishment (docs/spec/05-handshake-kem.md HK-4), so its
+    /// confirmation is resent `base × 2^min(n, 3)` after the previous send.
+    pub(crate) fn pto_deadline_from(&self, base: Duration) -> Option<Instant> {
         if self.sent.is_empty() {
             return None;
         }
         let anchor = self.last_ack_eliciting?;
         let multiplier = 1u32 << self.pto_count.min(PTO_MAX_EXPONENT);
         debug_assert!(multiplier <= constants::PTO_BACKOFF_CAP);
-        let interval = self.rtt.pto_interval()?.checked_mul(multiplier)?;
+        let interval = base.checked_mul(multiplier)?;
         anchor.checked_add(interval)
+    }
+
+    /// Return the probe backoff to its start (`pto_count = 0`) without
+    /// touching anything else: an ML-KEM dial calls it once, at
+    /// establishment, so the confirmation resends that preceded it leave no
+    /// backoff behind them (docs/spec/05-handshake-kem.md HK-4).
+    pub(crate) fn reset_pto_backoff(&mut self) {
+        self.pto_count = 0;
     }
 
     /// §14.5's sum over the map — ack-eliciting packets only.

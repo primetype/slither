@@ -1865,10 +1865,15 @@ impl<C: SessionKeys> Connection<C> {
         // **[ruling 249]** The second conjunct. `filter` rather than a
         // branch: the deadline the map permits is computed either way, and
         // only the *announcement* is withheld.
-        let pto = self
-            .recovery
-            .pto_deadline()
-            .filter(|_| self.probe_can_leave());
+        //
+        // An ML-KEM attempt awaiting establishment resends its confirmation
+        // on its own base interval, through this same timer
+        // (docs/spec/05-handshake-kem.md HK-4).
+        let permitted = match self.kem_confirm_resend_base() {
+            Some(base) => self.recovery.pto_deadline_from(base),
+            None => self.recovery.pto_deadline(),
+        };
+        let pto = permitted.filter(|_| self.probe_can_leave());
         self.timers.set(TimerKind::Loss, loss);
         self.timers.set(TimerKind::Pto, pto);
     }

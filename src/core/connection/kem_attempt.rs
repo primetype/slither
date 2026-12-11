@@ -8,9 +8,13 @@
 //!   does, but emits **no** `Established` (ruling 297 RD1: the dial
 //!   resolves at the acknowledgement, not at message 2), and seals the one
 //!   bare PING the initiator owes (ruling 300: a `PING` frame alone, sealed
-//!   quiet, ack-eliciting). It is sealed through §13.4's probe path, so a
-//!   lost PING is re-probed by the existing PTO inside the attempt (ruling
-//!   297 item 1) and no new timer exists;
+//!   quiet, ack-eliciting). It is sealed through §13.4's probe path, and the
+//!   probe timeout resends it: while the attempt awaits establishment the
+//!   timer's base interval is `CONFIRM_RESEND_MS` instead of the no-sample
+//!   1 024 ms, so the confirmation goes at 0, 250, 750, 1 750 and 3 750 ms
+//!   after install, then every 2 s (docs/spec/05-handshake-kem.md HK-4). No
+//!   new timer exists, and establishment clears the backoff those resends
+//!   built, so the ordinary probe timeout takes over from a clean start;
 //! - the first record that opens under the attempt's keys, whatever it
 //!   carries, is the acknowledgement: `Established` is emitted then, and
 //!   the attempt's index is latched for the endpoint
@@ -36,7 +40,7 @@
 //! hand through `connecting()` keeps the classical install.
 
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
@@ -44,6 +48,7 @@ use rand_core::SeedableRng;
 use super::session::Session;
 use super::timers::TimerKind;
 use super::{ConnEvent, ConnOutput, Connection};
+use crate::constants::kem::CONFIRM_RESEND_MS;
 use crate::core::{ConnSeed, Install};
 use crate::packet::SessionKeys;
 
@@ -80,6 +85,16 @@ impl<C: SessionKeys> Connection<C> {
         self.kem_dial
             .as_ref()
             .is_some_and(|dial| dial.awaiting_ack.is_some())
+    }
+
+    /// The probe timeout's base interval while an installed attempt awaits
+    /// establishment: `CONFIRM_RESEND_MS`, in place of the estimator's
+    /// interval, so the confirmation is resent on HK-4's schedule
+    /// (docs/spec/05-handshake-kem.md). `None` otherwise: the ordinary probe
+    /// timeout.
+    pub(super) fn kem_confirm_resend_base(&self) -> Option<Duration> {
+        self.kem_awaits_ack()
+            .then_some(Duration::from_millis(CONFIRM_RESEND_MS))
     }
 
     /// `handle_endpoint_event`'s KEM arm: install the attempt's session
@@ -134,6 +149,8 @@ impl<C: SessionKeys> Connection<C> {
         let dial = self.kem_dial.take();
         self.handle_datagram(now, src, datagram);
         self.kem_dial = dial;
+        // The classical body armed the ordinary probe timeout; an attempt
+        // still awaiting establishment re-arms it on the resend base below.
         // §7.2: a counter is marked only after the AEAD opened and the
         // window admitted it, so "the window holds a counter" is "a record
         // opened under these keys". A Liveness flag is not: a marking send
@@ -143,6 +160,7 @@ impl<C: SessionKeys> Connection<C> {
             .as_ref()
             .is_some_and(|session| session.replay().greatest().is_some());
         if !opened {
+            self.sync_recovery_timers();
             self.kem_unacknowledged_death();
             return;
         }
@@ -154,6 +172,11 @@ impl<C: SessionKeys> Connection<C> {
         };
         dial.resolved = true;
         dial.ack_signal = Some(our_index);
+        // The confirmation resends' backoff ends with them: from here the
+        // ordinary probe timeout runs, from `pto_count = 0`
+        // (docs/spec/12-recovery.md RC-6).
+        self.recovery.reset_pto_backoff();
+        self.sync_recovery_timers();
         // The resolution first, then what the record itself produced.
         let at = before.min(self.outputs.len());
         self.outputs
@@ -174,6 +197,10 @@ impl<C: SessionKeys> Connection<C> {
         let dial = self.kem_dial.take();
         self.handle_timeout(now);
         self.kem_dial = dial;
+        // A `Pto` firing above sent the next confirmation; the classical
+        // body re-armed the ordinary probe timeout, and the attempt re-arms
+        // it on the resend base.
+        self.sync_recovery_timers();
         self.kem_unacknowledged_death();
     }
 

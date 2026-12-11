@@ -18,7 +18,8 @@
 //! The one-way delay is 50 ms both ways with no jitter.
 //!
 //! The rig ("RIG" below): W, the winner of §6.7's comparison, at 10.0.0.1,
-//! its first PING dropped; L, the loser, at 10.0.0.2. Both dial each other
+//! its PING dropped and so are that PING's two resends before 900 ms; L, the
+//! loser, at 10.0.0.2. Both dial each other
 //! at `t0`. L answers W's message 1 on the internal route at 50 ms and drops
 //! its own `Connecting` at 51 ms. W's PING is injected at 900 ms: the session
 //! confirms with no dial pending and no handle waiting. A "take" is
@@ -378,7 +379,7 @@ struct Rig<S: Set> {
 /// instant, settled).
 async fn rig<S: Set>(t0: Instant) -> Rig<S> {
     let net = Network::new();
-    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT]);
+    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let l = node::<S>(&net, 2, S::LOSER, &[]);
     let wc = watch(dial(&w, &l));
     let lc = dial(&l, &w);
@@ -434,7 +435,7 @@ async fn kept_session_is_offered_through_accept_once() {
 async fn a1<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT]);
+    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let l = node::<S>(&net, 2, S::LOSER, &[]);
     let ep = Rc::clone(&l.ep);
     let probe = watch(async move { ep.accept().await });
@@ -1002,7 +1003,7 @@ async fn kept_session_queues_behind_an_earlier_intro() {
 async fn a13<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT]);
+    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let l = node::<S>(&net, 2, S::LOSER, &[]);
     let x = node::<S>(&net, 3, X_SEED, &[]);
     let _wc = watch(dial(&w, &l));
@@ -1054,7 +1055,7 @@ async fn nothing_offered_without_confirmation() {
 async fn a14<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT]);
+    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let l = node::<S>(&net, 2, S::LOSER, &[]);
     let _wc = watch(dial(&w, &l));
     let lc = dial(&l, &w);
@@ -1089,7 +1090,7 @@ async fn redial_receives_it_and_accept_does_not() {
 async fn a15<S: Set>() {
     let t0 = Instant::now();
     let net = Network::new();
-    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT]);
+    let w = node::<S>(&net, 1, S::WINNER, &[S::INIT, S::INIT + 1, S::INIT + 2]);
     let l = node::<S>(&net, 2, S::LOSER, &[]);
     let _wc = watch(dial(&w, &l));
     let lc = dial(&l, &w);
