@@ -1,8 +1,7 @@
 <svg width="1200" height="250" viewBox="0 0 1200 250" xmlns="http://www.w3.org/2000/svg" role="img"
      aria-label="Slither — encrypted UDP transport. Sealed datagrams, ordered streams, and connections that change address mid-journey.">
-  <!-- The Courier brand banner (self-colored: one artwork for both GitHub themes).
-       Brand source: the ratified Courier direction sheet; mascot tail is the
-       blunt-tip cut decided 2026-08-20. -->
+  <!-- The Courier banner (self-colored: one artwork for both GitHub themes).
+       The mascot's tail has a blunt tip. -->
   <rect width="1200" height="250" rx="22" fill="#10332F"/>
   <g transform="translate(52,22) scale(1.02)">
     <path d="M76 138 C60 140.5 44 154 31 162.5 C24 166.8 24 172 29.5 173.7 C47 174.3 64 174.2 78 174 Z" fill="#2F8F90"/>

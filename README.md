@@ -4,189 +4,132 @@
 
 <img src="docs/courier-banner.svg" alt="Slither — encrypted UDP transport. Sealed datagrams, ordered streams, and connections that change address mid-journey." width="900">
 
-**v0.4.0** · MSRV **1.97** (edition 2024) · `MIT OR Apache-2.0` ·
-`#![forbid(unsafe_code)]` · wire **ratified and frozen** ([`SPEC.md`](SPEC.md))
-· 1 100+ tests · Linux and macOS in CI · **not independently audited** —
-see [`SECURITY.md`](SECURITY.md).
+**v0.4.0** | MSRV **1.97** (edition 2024) | `MIT OR Apache-2.0` |
+`#![forbid(unsafe_code)]` | wire version 1, specified in
+[`docs/spec/`](docs/spec/00-overview.md) | **not independently audited**
+(see [`SECURITY.md`](SECURITY.md)).
 
-Two peers exchange encrypted, reliable, unordered messages over UDP — plus
-streams and unreliable datagrams — authenticated by raw public keys. No
-certificates, no TLS, no PKI.
+slither is an encrypted, authenticated peer-to-peer transport over UDP.
+A peer is identified by its public key: there are no certificates, no TLS
+and no PKI. Two peers exchange reliable messages, ordered streams and
+unreliable datagrams, over a classical handshake (Noise IK on P-256,
+P-384, P-521, X25519 or X448) or a post-quantum one (ML-KEM-768 or
+ML-KEM-1024).
 
 ## Why slither
 
-- **A peer is its public key.** No CA, no trust store, no certificate plumbing.
-- **A staged accept ladder** — your application inspects a *claimed* identity
-  and authorises it **before** the second Diffie-Hellman is spent (on a
-  post-quantum suite, before it answers); dropping the handle is the silent
-  reject.
-- **Post-quantum suites, your choice of parameters** — pqIK and pqIKpsk1 over
-  ML-KEM-768 or ML-KEM-1024, with the cipher and hash you pick.
-- **Connections roam** — an authenticated packet from a new address moves the
-  session there; nothing unauthenticated ever does.
-- **Drivable without a kernel** — two pure state machines behind one `Wire`
-  trait, so your tests run the real protocol in memory on a paused clock.
-
-## When not to use it
-
-- Need **NAT traversal or relay fallback**? Use [iroh](https://crates.io/crates/iroh).
-- Have **certificates**, want mainstream QUIC? Use [quinn](https://crates.io/crates/quinn).
-- Want the **Noise handshake alone**, no transport? Use [hiss](https://crates.io/crates/hiss) — it is what slither is built on.
+- **A peer is its public key.** No certificate authority, no trust store.
+- **You decide who gets in.** Your application sees the key a peer claims
+  before the handshake finishes, and can refuse it cheaply.
+- **Post-quantum suites**, with the parameters, cipher and hash you pick.
+- **Connections roam**; nothing unauthenticated moves them.
+- **Testable without a kernel**: the real protocol runs in memory on a
+  paused clock.
 
 ## Install
 
 ```toml
 [dependencies]
-slither = "0.5"
-# `slither::channel!` and `slither::kem_channel!` expand to `::hiss::…`, so
-# your crate needs hiss too, on the same minor line.
+slither = "0.4.0"
+# The suite macros expand to `::hiss::...`: your crate needs hiss too,
+# on the same line as slither's.
 hiss = "0.5.4"
-# slither's driver runs on YOUR runtime; these are the features it uses.
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
-rand_chacha = "0.10"   # only for `SoftwareIdentity` / `SoftwareKemIdentity` — they take an RNG you own
-getrandom = "0.4"      # …and something to seed it from
+rand_chacha = "0.10"   # the generator a software identity takes
+getrandom = "0.4"      # to seed it from the operating system
 ```
 
-**Nothing is on by default**; `test-util`, `sink`, `codec` and `tower` are
-opt-in, and the table is on [docs.rs](https://docs.rs/slither). **`rand_core`
-must be the 0.10 line hiss names** (`hiss::rand_core` re-exports it): two
-majors in one graph give an unsatisfiable `CryptoRng` bound, not a version error.
-
-## Requirements
-
-**slither's driver is `!Send`.** It runs with `tokio::task::spawn_local` on a
-**current-thread** runtime inside a **`LocalSet`**, and no handle crosses a
-thread. `slither::prelude::block_on` is the one line that pays that tax.
-
-If your application uses `#[tokio::main]` — the multi-threaded runtime —
-`Endpoint::builder()…build()` **panics at runtime**; run slither on its own
-current-thread runtime and bridge with channels. This is deliberate: it lets a
-hardware-backed static key — an iOS Secure Enclave `SecKey`, not `Send` —
-drive the handshake.
+No feature is on by default. The driver is `!Send` and runs under
+`block_on`, not `#[tokio::main]`: see
+[the runtime model](docs/integrating.md#int-1).
 
 ## Quickstart
 
+Two endpoints on loopback; one sends a message and the other echoes it.
+
 ```rust
-use slither::prelude::*;                        // 0. the golden path, one line
-slither::channel! { pub MySuite<P256, ChaChaPoly, Blake2b>; }   // 1. one suite
-block_on(async {                                // 2. current-thread + LocalSet
-    let me: SoftwareIdentity<MySuite> = SoftwareIdentity::generate(rng())?;
-    let my_key = me.public_static().clone();    // 3. hand this to the peer
-    let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await?; // it's a `Wire`
-    let ep = Endpoint::builder().identity(me).wire(sock).build();
-    let conn = ep.connect(peer_addr, peer_key)?.await?;          // 4. dial …
-    conn.send_message(b"hello").await?;
-    // … or answer: accept() -> read_identity() -> authenticate() -> accept()
-});
+use rand_chacha::ChaCha20Rng;
+use rand_chacha::rand_core::SeedableRng;
+use slither::prelude::*;
+
+// One suite per module: Noise IK over P-256, ChaCha20-Poly1305, BLAKE2b.
+slither::channel! {
+    pub MySuite<P256, ChaChaPoly, Blake2b>;
+}
+
+fn rng() -> ChaCha20Rng {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).expect("OS entropy");
+    ChaCha20Rng::from_seed(seed)
+}
+
+fn main() {
+    // A current-thread runtime plus the LocalSet the !Send driver needs.
+    block_on(async {
+        let dialler: SoftwareIdentity<MySuite> =
+            SoftwareIdentity::generate(rng()).expect("identity");
+        let answerer: SoftwareIdentity<MySuite> =
+            SoftwareIdentity::generate(rng()).expect("identity");
+        // A peer is its public key; in a real deployment it travels out of band.
+        let answerer_key = *answerer.public_static();
+
+        // A tokio UdpSocket is a Wire as it is.
+        let dial_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+        let ans_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+        let answerer_addr = ans_sock.local_addr().expect("address");
+        let dial_ep = Endpoint::builder().identity(dialler).wire(dial_sock).build();
+        let answer_ep = Endpoint::builder().identity(answerer).wire(ans_sock).build();
+
+        // Answer. A real server calls accept() in a loop for the endpoint's life.
+        let answering = tokio::task::spawn_local(async move {
+            let intro = answer_ep.accept().await.expect("intro");
+            let claimed = intro.read_identity().await.expect("read_identity");
+            // claimed.claimed_static() is the key to check; dropping `claimed` rejects.
+            let proven = claimed.authenticate().await.expect("authenticate");
+            let conn = proven.accept().await.expect("accept");
+            let msg = conn.recv_message().await.expect("recv_message");
+            conn.send_message(&msg).await.expect("send_message");
+            conn.close(slither::constants::NO_ERROR, b"done").await;
+        });
+
+        // Dial. connect() returns at once; awaiting it runs the handshake.
+        let conn = dial_ep
+            .connect(answerer_addr, answerer_key)
+            .expect("connect")
+            .await
+            .expect("handshake");
+        conn.send_message(b"hello").await.expect("send_message");
+        let reply = conn.recv_message().await.expect("recv_message");
+        println!("echoed: {}", String::from_utf8_lossy(&reply));
+        conn.close(slither::constants::NO_ERROR, b"done").await;
+        answering.await.expect("join");
+    });
+}
 ```
 
+The same program with comments is [`examples/echo.rs`](examples/echo.rs)
+(`cargo run --example echo`). The accept ladder on a classical suite:
+
 <picture>
-  <!-- Absolute on purpose: crates.io rewrites relative <img src> to the
-       repo's raw URL but leaves <source srcset> untouched, so a relative
-       path here 404s on the crate page in dark mode (v0.2.0 shipped that). -->
+  <!-- Absolute on purpose: crates.io rewrites a relative <img src> to the
+       repository's raw URL but leaves <source srcset> untouched. -->
   <source media="(prefers-color-scheme: dark)" srcset="https://github.com/primetype/slither/raw/HEAD/docs/staged-accept-dark.svg">
   <img src="docs/staged-accept.svg" alt="the staged accept ladder" width="900">
 </picture>
 
-**The full worked example is [`examples/echo.rs`](examples/echo.rs)** — two
-endpoints on UDP loopback, one message, clean close (`cargo run --example
-echo`). It is compiled by every `cargo test` run.
+The post-quantum version: [quickstart](docs/quickstart.md#qs-8) and
+[`examples/echo_kem.rs`](examples/echo_kem.rs).
 
-## Post-quantum suites (ML-KEM)
+## Choosing a handshake
 
-A post-quantum suite is declared the same way, with `kem_channel!` (pqIK) or
-`kem_channel_psk!` (pqIKpsk1). slither declares no suite for you: the ML-KEM
-parameter set, the cipher and the hash are yours.
+| Family | Patterns | Choose it when |
+|---|---|---|
+| Classical (P-256, P-384, P-521, X25519, X448) | IK `channel!`, IKpsk1 `channel_psk!` | by default: one datagram each way |
+| Post-quantum (ML-KEM-768, ML-KEM-1024) | pqIK `kem_channel!`, pqIKpsk1 `kem_channel_psk!` | traffic recorded today must resist a future quantum computer |
 
-```rust
-use slither::prelude::*;
-use slither::identity::SoftwareKemIdentity;     // not in the prelude
-slither::kem_channel! { pub PqSuite<hiss::noise::MlKem1024, AesGcm, Sha512>; }
-// hiss::noise::MlKem768 for the smaller set; kem_channel_psk! for pqIKpsk1;
-// ChaChaPoly; Sha256, Sha384, Blake2s or Blake2b.
-let me = SoftwareKemIdentity::<PqSuite>::generate(rng())?;  // seed from the OS
-// Dial exactly as before: ep.connect(addr, peer_key)?.await?
-// Answer: accept() -> read_identity() -> check_claim() -> answer()
-//         -> the handle resolves to the Connection when the dialler confirms
-```
-
-What differs from a classical suite:
-
-- **No `Proven` rung.** Nothing is proven before the dialler confirms the
-  session, so the answerer may only refuse on the *claimed* key (drop the
-  checked claim) or answer it. `answer()` returns a handle that resolves to
-  the `Connection` once the dialler's first record opens under the new keys,
-  or to a never-confirmed error; a server spawns each handle and keeps
-  accepting.
-- **The dial resolves one round trip later**, when the answerer acknowledges
-  the confirmation.
-- **The handshake travels in fragments**: message 1 in 3 (ML-KEM-768) or 5
-  (ML-KEM-1024) datagrams, message 2 in 2 or 3, every one ≤ 1 200 B.
-- **The identity's generator also supplies every handshake's coins**, so on
-  these suites a predictable generator costs authentication, not only
-  confidentiality: seed it from the operating system at every start.
-
-**The full worked example is [`examples/echo_kem.rs`](examples/echo_kem.rs)**
-(`cargo run --example echo_kem`). The KEM-family names (`kem_channel!`,
-`SoftwareKemIdentity`, `check_claim`, `answer` and its handle) are provisional
-until their API review.
-
-## Limits
-
-- **No NAT traversal, no relays.** You supply reachable addresses.
-  `set_persistent_keepalive` holds a NAT binding open; it does not punch one.
-- **A reliable message is at most 262 144 B** (256 KiB); an unreliable datagram
-  payload at most **1 169 B**. Every wire datagram is **≤ 1 200 B**, never
-  IP-fragmented; a post-quantum handshake message is carried in several
-  datagrams of its own.
-- **On a post-quantum suite, a session kept from a crossed simultaneous dial
-  can arrive through `accept()`, not your dial.** When your dial and the
-  peer's initiation cross and the session kept is the peer's, confirming after
-  your dial has ended, it is offered as an ordinary `Intro` whose ladder
-  resolves at once. Dropping it, or anything along its ladder, closes the
-  connection; untaken, it is closed 15 s after its confirmation (a provisional
-  lifetime). Meanwhile `connect()` to that peer answers
-  `ConnectError::AlreadyConnected` (see [`CHANGELOG.md`](CHANGELOG.md)).
-- **A connection carrying no traffic dies in 25 s by default, in silence.**
-  Connecting ahead of need does not keep a path warm. Applications may choose
-  a validated endpoint-wide liveness profile, but the values are not
-  negotiated: peers relying on a custom profile must share it out of band.
-- **One session per peer static** — reconnecting is `close()` then dial; and
-  **messages and streams do not mix on one connection**.
-- **Reliability lives inside a connection**; what a dead connection had not
-  delivered is lost. No pacing, no ECN, no PMTUD; NewReno only.
-
-Each is stated in full, at its call site, under **Before you integrate** on
-[docs.rs](https://docs.rs/slither).
-
-### Liveness profiles
-
-The v1 10 s passive keepalive and 25 s dead-peer timeout remain the exact
-defaults. An application that needs faster failure detection can opt in to a
-coherent pair:
-
-```rust
-use std::time::Duration;
-use slither::config::{Config, TimingProfile};
-
-let timing = TimingProfile::try_new(
-    Duration::from_secs(2),
-    Duration::from_secs(5),
-)
-.expect("the pair preserves the required one-loss margin");
-let config = Config::new().with_timing_profile(timing);
-```
-
-This changes local established-session liveness only. It changes no wire byte
-and does not shorten handshake give-up; cancel a `Connecting` future when the
-application wants a shorter dial deadline. Persistent keepalive remains a
-per-connection setting whose exclusive ceiling follows the effective dead
-timeout.
-
-All timer arithmetic is checked. If a deliberately extreme duration would
-place a logical deadline beyond the platform monotonic clock's representable
-horizon, slither retains the state but announces no invented earlier timeout;
-ordinary/default deadlines are unchanged.
+The psk patterns also require a secret shared out of band. Both peers
+declare the same suite. Trade-offs: [how it works](docs/how-it-works.md),
+[security](docs/security.md#sec-2), [choosing a suite](docs/integrating.md#int-3).
 
 ## How it works
 
@@ -195,37 +138,56 @@ ordinary/default deadlines are unchanged.
   <img src="docs/architecture.svg" alt="slither's architecture" width="900">
 </picture>
 
-slither borrows WireGuard's homework — a keyed-BLAKE2b mac1 DoS gate,
-fresh-ephemeral handshake retransmission, an RFC 6479 replay window, roaming,
-keepalive/liveness timers, and a counter-driven key ratchet — over
-[`hiss`](https://crates.io/crates/hiss)'s Noise **IK** (**P-256 /
-ChaCha20-Poly1305 / BLAKE2b** by reference; an **AES-256-GCM** sibling suite
-is offered where the hardware carries it — 1.63× measured on Apple Silicon;
-other suites declare the same way, over P-384, P-521, X25519 or X448 and any
-of hiss's hashes — BLAKE2s, SHA-256, SHA-512, or SHA-384, which is outside
-the Noise specification and interoperates only with hiss's choices; and the
-post-quantum **pqIK** / **pqIKpsk1** over **ML-KEM-768** or **ML-KEM-1024**
-with either cipher and any of those hashes; no RustCrypto crates). Inside the
-sealed packets
-rides a QUIC-shaped frame layer: streams, messages, datagrams, RFC 9002 loss
-recovery and NewReno.
+- UDP datagrams of at most 1 200 B, never IP-fragmented.
+- A WireGuard-shaped handshake on [hiss](https://crates.io/crates/hiss),
+  with a mac1 gate that drops junk before any public-key work.
+- QUIC-shaped frames inside: streams, messages, datagrams, flow control,
+  RFC 9002 loss recovery, NewReno.
+- Two state machines that never read a clock, driven by one task over a
+  `Wire`. Details: [how it works](docs/how-it-works.md).
 
-## Testability
+**NAT traversal, with a third party** ([details](docs/how-it-works.md#how-6)). A
+third party both peers reach tells each the other's public address and static
+key; both dial from the socket they used to reach it. The crossing handshakes
+open both NAT mappings, the tie-break leaves one connection, and persistent
+keepalive holds it open. This needs NATs that map a socket to one public address
+and port for every destination; there is no discovery or relay.
 
-The socket sits behind a small `Wire` trait, so the suite runs two endpoints
-over an in-memory `FlakyWire` (loss, reorder, duplication, delay, partition,
-send failure) on tokio's **paused clock** — the 5 s / 10 s / 25 s / 90 s timers
-resolve in virtual time. Enable `test-util` to do the same in your own tests.
+## Performance
 
-## Status
+| Measurement (one core, release build) | Median |
+|---|---|
+| One stream over loopback, reference suite (MiB/s) | 99 |
+| One stream over loopback, AES-GCM suite (MiB/s) | 152 |
+| 64 B round trip, p50 (us) | 39.5 |
+| Dial to first echoed byte, p50 (ms) | 1.01 |
+| Handshake in memory, reference suite (ms per connection) | 3.5 |
 
-The wire is **ratified and frozen** (2026/08/14): every constant, header
-layout, frame type and timer lives in [`SPEC.md`](SPEC.md), and the code
-follows the spec, never the reverse. The post-quantum family's packet types
-and fragment layout (§3.6) were added later without moving an existing
-byte; the rest of its spec text is still being reviewed — see
-[`CHANGELOG.md`](CHANGELOG.md). An
-**independent crate**: zero `bubble-*` deps, everything from crates.io.
+These figures are indicative, taken on one machine doing other work; the
+conditions, ranges and commands to reproduce them are in
+[docs/performance.md](docs/performance.md).
+
+## Status and limits
+
+- Wire version 1, [specified](docs/spec/00-overview.md); not independently
+  audited ([SECURITY.md](SECURITY.md)).
+- No discovery and no relay: you supply reachable addresses.
+- A message is at most 256 KiB, a datagram payload at most 1 169 B.
+- Idle connections end after 25 s by default ([liveness](docs/integrating.md#int-5)).
+- One connection per peer key. Messages (`send_message`, `recv_message`) and
+  one-way streams (`open_uni`, `accept_uni`) must not share a connection;
+  bidirectional streams may ([integrating](docs/integrating.md#int-6)).
+- No pacing, ECN or path MTU discovery; NewReno only. What a dead connection
+  had not delivered is lost.
+
+## Documentation
+
+- [docs/README.md](docs/README.md): map and reading paths
+- [Quickstart](docs/quickstart.md), [integrating](docs/integrating.md),
+  [how it works](docs/how-it-works.md), [security](docs/security.md),
+  [performance](docs/performance.md)
+- [Specification](docs/spec/00-overview.md), [API on docs.rs](https://docs.rs/slither),
+  [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 
