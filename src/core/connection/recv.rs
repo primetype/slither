@@ -314,16 +314,21 @@ impl RecvHalf {
     /// Apply a checked RESET_STREAM. Returns the connection-level charge
     /// delta, and whether the reset is newly surfaced.
     ///
-    /// §9.6: *"A RESET_STREAM for an already-FIN-complete receive half is a
-    /// valid no-op if the final sizes agree"* — so a reset that arrives
-    /// after every byte is in hand changes nothing.
+    /// A reset is ignored only by a half that already holds every byte up
+    /// to its final size and the FIN (docs/spec/09-streams.md, ST-4(2)):
+    /// the reader then gets the whole stream and a clean end. "Every byte"
+    /// is the contiguous run from the read offset, not the highest offset
+    /// received: a FIN that arrived beyond a gap leaves the half incomplete,
+    /// and it takes the reset. The sender retransmits nothing after a
+    /// reset, so a half that ignored one there would wait for the missing
+    /// bytes for as long as the connection lives.
     ///
     /// §12.7: the reassembly buffer is discarded when the reset is
     /// **applied**, not when the application observes it. Three distinct
     /// moments; holding the buffer until observation would let a peer pin
     /// 1 MiB behind an application that never reads.
     pub(crate) fn apply_reset(&mut self, final_size: u64, code: u64) -> (u64, bool) {
-        if self.final_size == Some(final_size) && self.high_water == final_size {
+        if self.final_size == Some(final_size) && self.is_complete() {
             return (0, false);
         }
         let delta = final_size.saturating_sub(self.high_water);
