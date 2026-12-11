@@ -206,8 +206,10 @@ tokio = { version = "1", features = ["net"] }
 # requirement for `tests/spec_rekey.rs`'s `REKEY(0³²)` vector pin (ruling
 # 251): today those features reach the build only by unification from hiss's
 # own list, and a hiss feature change would otherwise break the pin with a
-# "configured out" error that reads like a version problem.
-cryptoxide = { version = ">=0.6.9, <0.7", default-features = false, features = ["chacha", "poly1305"] }
+# "configured out" error that reads like a version problem. `x25519` and
+# `mlkem` are explicit for the same reason: `tests/spec_transcripts.rs`
+# re-derives the handshake transcripts with them.
+cryptoxide = { version = ">=0.6.9, <0.7", default-features = false, features = ["chacha", "poly1305", "x25519", "mlkem"] }
 
 # NOT a new crate — `tokio` is already a dependency above. This dev-only entry adds
 # `test-util` (the PAUSED CLOCK the timer tests drive: every timer in SPEC.md
@@ -562,4 +564,12 @@ required-features = ["test-util"]
 # pinned as a regression lock. Needs `test-util` for `Network` and `Tap`.
 [[test]]
 name = "golden_wire_kem"
+required-features = ["test-util"]
+
+# Handshake transcripts: regenerates the two transcripts under
+# docs/spec/vectors/ (docs/spec/15-test-vectors.md, TV-11) and re-derives
+# every message and Data packet with an independent Noise computation. Needs
+# `test-util` for the in-memory network.
+[[test]]
+name = "spec_transcripts"
 required-features = ["test-util"]

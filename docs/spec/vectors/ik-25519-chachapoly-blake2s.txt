@@ -1,0 +1,93 @@
+Handshake transcript: Noise_IK_25519_ChaChaPoly_BLAKE2s
+
+OUTPUT OF THE REFERENCE IMPLEMENTATION, not an independent derivation.
+Defined in docs/spec/15-test-vectors.md, TV-11. Hex is wrapped at 64
+characters. A is the initiator, B the responder. Values are listed in
+the order the handshake consumes them.
+
+prologue (8 bytes)
+  736c697468657201
+
+== Static keys (X25519: private key as the 32-byte scalar string) ==
+
+A static private key (32 bytes)
+  1111111111111111111111111111111111111111111111111111111111111111
+
+A static public key (32 bytes)
+  7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13
+
+B static private key (32 bytes)
+  2222222222222222222222222222222222222222222222222222222222222222
+
+B static public key (32 bytes)
+  0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20
+
+== Random values drawn, in order ==
+
+1. A ephemeral private key (message 1, token e) (32 bytes)
+  f6fe98cebcc7c173aaa66c78e388d0077dd45f3dfd7710c8587c36a7dca245af
+
+2. B ephemeral private key (message 2, token e) (32 bytes)
+  dab331254d0dc02215684114140043713bc0431c4a5ad36440ef1f8ce835769e
+
+A sender_index as it appears on the wire (little-endian) (4 bytes)
+  86c3a7e6
+
+B sender_index as it appears on the wire (little-endian) (4 bytes)
+  58672b87
+
+== Message 1 payload (timestamp: ts_secs u64 BE, ts_nanos u32 BE) ==
+
+timestamp payload (12 bytes)
+  000000006553f100075bcd15
+
+== Transport keys (Split) ==
+
+A -> B key (32 bytes)
+  45dc9eda18ee07524bbef7c85dcb92d149b1e621b3a608b0a41405b4c39342ee
+
+B -> A key (32 bytes)
+  c90b8e358f2cda465bbde7a3248f1f6561c742ca3957fa9bb5a2f485aa0ea63e
+
+== Datagrams, in the order the network carried them ==
+
+datagram 1, A -> B, HandshakeInit (130 bytes)
+  010186c3a7e65dea97835e76e1f35e2457030d40cafad2e35c30037a39d78a8b
+  2cd2894d302546efe1f4d74f70dc3f38897dacd20635855b2b22cceace3be620
+  48aaee02fea222249a1b5274c5716ab7454515fce068654611e9ed0aeb1b5d2c
+  b9fd044e1b6e10e99cd36d8943ed6f711675084d47f034b71aa84f5fcd3e13d8
+  b684
+
+datagram 2, B -> A, HandshakeResp (74 bytes)
+  020158672b8786c3a7e652bf73ac19263d36f4823c3d86fc0a925dfc2bf6c881
+  bc224f981bdb648e4a6dae16c37f03d62484accfd0bb60737aba6db0a6e3c446
+  e0a90b166ea838b963c1
+
+datagram 3, A -> B, Data (48 bytes)
+  030158672b870000000000000000cb595d1c4caebf7d168744cf88d507ae98a5
+  1576f6a5672ff5ecad543c473f08ebb3
+
+datagram 3 plaintext (18 bytes)
+  0b020f7472616e73637269707420612d3e62
+
+datagram 4, B -> A, Data (44 bytes)
+  030186c3a7e60000000000000000a36bf9a9ca287d0858283baa4157dddc2cfe
+  5d622f0892a239650ecedb08
+
+datagram 4 plaintext (14 bytes)
+  02000000001a231c2164c293f4b1
+
+datagram 5, A -> B, Data (44 bytes)
+  030158672b87010000000000000042482359cb1bc2c7c431eca1e741c862f859
+  7e6a01b0dd2c3d8644e13987
+
+datagram 5 plaintext (14 bytes)
+  02000000001b231c2164c293f4b1
+
+datagram 6, B -> A, Data (48 bytes)
+  030186c3a7e60100000000000000fd17df8ddc042d38526e5ee9f64a30f16614
+  ed4bb62515709f42400d9c17269cf98a
+
+datagram 6 plaintext (18 bytes)
+  0b030f7472616e73637269707420622d3e61
+
