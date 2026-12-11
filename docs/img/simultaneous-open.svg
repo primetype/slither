@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="478" viewBox="0 0 900 478" role="img"
+     aria-label="Simultaneous open: a third party tells each peer the other's address and public key; both peers dial; the two message 1s cross; the peer with the smaller static key wins; one connection results, with the winner as initiator.">
+  <title>slither's simultaneous open</title>
+  <desc>A third party outside slither tells peer A the address and public key of peer B and tells B those of A. Both peers dial at once and their message 1s cross. A tie-break on the static keys, the smaller one winning, leaves one connection: B answers A's message 1, A is the initiator.</desc>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="10" markerHeight="8"
+            markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 L10 4 L0 8 Z" fill="#2F8F90"/>
+    </marker>
+  </defs>
+  <g font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+    <g fill="#F6EAD4" stroke="#2F8F90" stroke-width="2">
+      <rect x="24" y="14" width="170" height="52" rx="8"/>
+      <rect x="365" y="14" width="170" height="52" rx="8"/>
+      <rect x="706" y="14" width="170" height="52" rx="8"/>
+      <rect x="365" y="270" width="170" height="44" rx="8"/>
+      <rect x="325" y="392" width="250" height="48" rx="8"/>
+    </g>
+    <g text-anchor="middle" font-size="21" font-weight="600" fill="#10332F">
+      <text x="109" y="48">Peer A</text>
+      <text x="450" y="48">Third party</text>
+      <text x="791" y="48">Peer B</text>
+      <text x="450" y="299">Tie-break</text>
+      <text x="450" y="423">One connection</text>
+    </g>
+    <g stroke="#2F8F90" stroke-width="2" fill="none">
+      <path d="M109 66 L109 262" stroke-dasharray="4 5" stroke-width="1.5"/>
+      <path d="M791 66 L791 262" stroke-dasharray="4 5" stroke-width="1.5"/>
+      <path d="M450 66 L450 110" stroke-dasharray="4 5" stroke-width="1.5"/>
+      <path d="M440 96 L119 96" marker-end="url(#ah)"/>
+      <path d="M460 96 L781 96" marker-end="url(#ah)"/>
+      <path d="M119 200 L781 244" marker-end="url(#ah)"/>
+      <path d="M781 200 L119 244" marker-end="url(#ah)"/>
+      <path d="M781 370 L119 370" marker-end="url(#ah)"/>
+      <path d="M450 376 L450 386" marker-end="url(#ah)"/>
+    </g>
+    <g text-anchor="middle" font-size="15" fill="#5E7A73">
+      <text x="280" y="88">B's address and key</text>
+      <text x="620" y="88">A's address and key</text>
+      <text x="450" y="132">not slither: it does</text>
+      <text x="450" y="151">no discovery</text>
+      <text x="199" y="190">both dial: message 1</text>
+      <text x="701" y="190">both dial: message 1</text>
+      <text x="450" y="260">the two message 1s cross</text>
+      <text x="450" y="332">the smaller static wins</text>
+      <text x="109" y="296">A's static is smaller:</text>
+      <text x="109" y="315">its dial wins.</text>
+      <text x="791" y="296">B's static is larger:</text>
+      <text x="791" y="315">it answers, its own</text>
+      <text x="791" y="334">dial ends.</text>
+      <text x="450" y="362">message 2: B answers A's message 1</text>
+      <text x="450" y="462">A is the initiator, B the responder</text>
+    </g>
+  </g>
+</svg>
