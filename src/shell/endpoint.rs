@@ -764,6 +764,10 @@ mod kem_accept_shell_tests;
 /// written apart from the code they test.
 #[cfg(test)]
 mod kem_dial_shell_tests;
+/// A session kept from a crossed dial, offered through `accept()`:
+/// acceptance tests written apart from the code they test.
+#[cfg(test)]
+mod kem_rd7_accept_tests;
 
 #[cfg(test)]
 mod tests {
