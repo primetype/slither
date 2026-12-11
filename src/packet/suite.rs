@@ -1,19 +1,26 @@
-//! §2 — crypto suites: the [`Channel`] trait, the [`crate::channel!`] macro, and
-//! slither's own reference suite.
+//! §2 — crypto suites: the [`Channel`] trait, the [`crate::channel!`] and
+//! [`crate::kem_channel!`] macros (with their PSK twins), and slither's own
+//! reference suite.
 //!
-//! A suite is declared **once**, by [`crate::channel!`], which stamps the
-//! `hiss::noise!` IK invocation with a caller-chosen `<Curve, Cipher,
-//! Hash>` triple and implements [`Channel`] over it. The IK token block
-//! and msg1's 12-byte payload declaration are hardcoded inside the macro:
-//! **IK is the only pattern** (§2.2), and §5.2's payload is wire, not
-//! policy.
+//! A suite is declared **once**. On the classical (DH) family,
+//! [`crate::channel!`] stamps the `hiss::noise!` IK invocation with a
+//! caller-chosen `<Curve, Cipher, Hash>` triple and implements [`Channel`]
+//! over it; [`crate::channel_psk!`] stamps IKpsk1. On the KEM family,
+//! [`crate::kem_channel!`] and [`crate::kem_channel_psk!`] stamp pqIK and
+//! pqIKpsk1 over `<ParameterSet, Cipher, Hash>`. Each macro hardcodes its
+//! token block and msg1's 12-byte payload declaration: **the four patterns
+//! are the only ones** (§2.2, rulings 280 and 288), and §5.2's payload is
+//! wire, not policy.
 //!
-//! **There is no suite identifier on the wire.** Endpoints are
-//! monomorphic per suite; a mismatched-suite packet dies silently — at
-//! the length gate or at mac1 when the curves differ, at the first AEAD
-//! open for a same-curve sibling suite (§2.2, amended by ruling 279). The
-//! version byte does not encode the suite, and nothing here ever asks
-//! "which suite is this".
+//! **There is no suite identifier on the wire.** Within a family endpoints
+//! are monomorphic per suite, and a mismatched-suite packet dies silently —
+//! at the length gate or at mac1 when the curves differ, at the first AEAD
+//! open for a same-curve sibling suite (§2.2, amended by ruling 279). Across
+//! families the packet type byte differs (the KEM handshake travels as
+//! `INIT_FRAG`/`RESP_FRAG`, §3.6) and dies at §3.1's type gate; a KEM
+//! fragment of the other parameter set dies at its exact length or
+//! `frag_index` check (ruling 289). The version byte does not encode the
+//! suite, and nothing here ever asks "which suite is this".
 //!
 //! **Offered suites (ruling 279).** The reference suite is
 //! `P256 / ChaChaPoly / Blake2b`; `P256 / AesGcm / Blake2b` is offered
@@ -29,10 +36,15 @@
 //! `TAG` = 16), and mismatched deployments fail closed (§2.2).
 //!
 //! Everything the suite varies is listed by §2.3 and is confined to the
-//! four derived sizes below. The three packet headers, `MAX_DATAGRAM`,
-//! `MAX_PLAINTEXT`, mac1's label and length, and the whole frame layer are
-//! suite-independent — mac1 in particular is fixed keyed-BLAKE2b for every
-//! suite (§4.4) and does **not** follow [`Channel::Hash`].
+//! derived sizes below: on a DH suite the four of [`Channel`], on a KEM
+//! suite the two message lengths (its handshake packets are §3.6's
+//! fragments; what [`Channel::INIT_PACKET_LEN`] and
+//! [`Channel::RESP_PACKET_LEN`] mean there is not ruled, and the stamp
+//! makes evaluating either a compile-time error). The packet headers of
+//! each family, `MAX_DATAGRAM`, `MAX_PLAINTEXT`, mac1's label and length,
+//! and the whole frame layer are suite-independent — mac1 in particular is
+//! fixed keyed-BLAKE2b for every suite (§4.4) and does **not** follow
+//! [`Channel::Hash`].
 
 use hiss::noise::{Blake2b, ChaChaPoly, P256};
 
@@ -181,12 +193,15 @@ pub trait Channel {
     /// `Cipher::TAG_SIZE`.
     const AEAD_TAG_LEN: usize;
 
-    /// Bytes in the IK handshake's first Noise message. §2.3:
-    /// `PK + (PK + TAG) + (MSG1_PAYLOAD_LEN + TAG)`.
+    /// Bytes in the handshake's first Noise message. §2.3, on a DH suite:
+    /// `PK + (PK + TAG) + (MSG1_PAYLOAD_LEN + TAG)`. On a KEM suite, §2.3's
+    /// per-parameter-set value (3500 on ML-KEM-768, 4748 on ML-KEM-1024),
+    /// carried as §3.6's `INIT_FRAG`s.
     const MSG1_LEN: usize;
 
-    /// Bytes in the IK handshake's second Noise message. §2.3:
-    /// `PK + TAG`.
+    /// Bytes in the handshake's second Noise message. §2.3, on a DH suite:
+    /// `PK + TAG`. On a KEM suite, §2.3's per-parameter-set value (2208 on
+    /// ML-KEM-768, 3168 on ML-KEM-1024), carried as §3.6's `RESP_FRAG`s.
     const MSG2_LEN: usize;
 
     /// Bytes on the wire for a complete handshake-initiation packet. §2.3:
@@ -194,6 +209,10 @@ pub trait Channel {
     ///
     /// §3.1's gate accepts a `PKT_HANDSHAKE_INIT` of **exactly** this
     /// length and nothing else (ruling 65).
+    ///
+    /// On a KEM suite, which has no single initiation packet, what this
+    /// constant means is not ruled (ruling 307); `kem_channel!` defines it
+    /// as a `const` panic, so evaluating it there fails to compile.
     const INIT_PACKET_LEN: usize;
 
     /// Bytes on the wire for a complete handshake-response packet. §2.3:
@@ -201,6 +220,10 @@ pub trait Channel {
     ///
     /// §3.1's gate accepts a `PKT_HANDSHAKE_RESP` of **exactly** this
     /// length and nothing else (ruling 65).
+    ///
+    /// On a KEM suite, which has no single response packet, what this
+    /// constant means is not ruled (ruling 307); `kem_channel!` defines it
+    /// as a `const` panic, so evaluating it there fails to compile.
     const RESP_PACKET_LEN: usize;
 
     /// The length §3.1's gate admits for a `PKT_HANDSHAKE_INIT` on this
@@ -832,7 +855,8 @@ macro_rules! __channel_impl {
             "slither's §2.3 MSG2_LEN disagrees with hiss's computed MSG2_SIZE"
         );
 
-        // §3.5: neither handshake packet may fragment.
+        // §3.5: neither DH handshake packet may fragment (the KEM family's
+        // handshake is §3.6's fragments, checked in `kem_suite.rs`).
         const _: () = assert!(
             <$name as $crate::packet::Channel>::INIT_PACKET_LEN
                 <= $crate::constants::MAX_DATAGRAM

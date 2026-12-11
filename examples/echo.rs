@@ -3,6 +3,10 @@
 //!
 //! Run it with `cargo run --example echo`.
 //!
+//! This is a classical (Diffie-Hellman) suite. The same program on a
+//! post-quantum ML-KEM suite is `examples/echo_kem.rs`
+//! (`cargo run --example echo_kem`).
+//!
 //! This uses `block_on`, not `#[tokio::main]` — the driver task is
 //! `!Send`, so it needs a current-thread runtime with a `LocalSet`, and
 //! `block_on` sets that up for you.

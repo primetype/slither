@@ -171,7 +171,12 @@ pub(crate) enum KemCommand<I: Identity> {
 /// **Known gap (ruling 294 open point 2, undecided).** When our own dial and
 /// the peer's initiation cross and the peer's session is kept with no dial
 /// of ours left to receive it, that confirmed session is not delivered to
-/// the application through any public verb yet (see
+/// the application through any public verb yet: a `Connection` our dial
+/// already returned can close as
+/// [`ConnectionLost::Replaced`](crate::error::ConnectionLost::Replaced), and
+/// `connect()` to that peer answers
+/// [`ConnectError::AlreadyConnected`](crate::error::ConnectError::AlreadyConnected)
+/// for as long as the peer keeps the undelivered session alive (see
 /// [`Endpoint::connect_with`](super::Endpoint::connect_with)).
 ///
 /// ```no_run

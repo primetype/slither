@@ -3,12 +3,16 @@
 //!
 //! slither seals every datagram with an IK handshake over P-256 /
 //! ChaCha20-Poly1305 / BLAKE2b (driven entirely through
-//! [`hiss`](https://docs.rs/hiss)), gates initiations behind a keyed-BLAKE2b
-//! mac1, and carries streams, messages and unreliable datagrams inside the
-//! sealed plaintext with flow control, RFC 9002 loss recovery and
-//! congestion control. Connections roam across address changes, rekey by
-//! ratchet, and are accepted in *stages*, so an application can inspect a
-//! peer's claimed identity before spending a second DH on it — a ladder
+//! [`hiss`](https://docs.rs/hiss)), or with any other curve, cipher and hash
+//! the suite you declare names; on a post-quantum suite, with a pqIK or
+//! pqIKpsk1 handshake over ML-KEM-768 or ML-KEM-1024 ([the KEM
+//! suites](#post-quantum-suites-ml-kem)). It gates initiations behind a
+//! keyed-BLAKE2b mac1, and carries streams, messages and unreliable
+//! datagrams inside the sealed plaintext with flow control, RFC 9002 loss
+//! recovery and congestion control. Connections roam across address
+//! changes, rekey by ratchet, and are accepted in *stages*, so an
+//! application can inspect a peer's claimed identity before spending a
+//! second DH on it (on a KEM suite, before answering it) — a ladder
 //! climbed **in a loop**, not once per connection: `accept()` is drained
 //! for the lifetime of the endpoint, by diallers and responders alike
 //! (§6.5, documentation obligation #6).
@@ -101,17 +105,86 @@
 //! # }
 //! ```
 //!
+//! # Post-quantum suites (ML-KEM)
+//!
+//! A KEM suite is declared the same way, with [`kem_channel!`] (pattern
+//! pqIK) or [`kem_channel_psk!`] (pqIKpsk1), over an ML-KEM parameter set
+//! and any cipher and hash hiss offers. slither declares no suite for you:
+//! the parameter set, the cipher and the hash are your choice.
+//! `examples/echo_kem.rs` in the repository is the full program; run it
+//! with `cargo run --example echo_kem`.
+//!
+//! What differs from the classical suites, in short:
+//!
+//! - The identity is a
+//!   [`SoftwareKemIdentity`](identity::SoftwareKemIdentity) (or your own
+//!   [`Identity`](identity::Identity) over a hiss `KemProvider`). Its
+//!   generator also supplies every handshake's coins: on these suites a
+//!   predictable one costs authentication, so seed it from the operating
+//!   system at every start (see the type's documentation).
+//! - The accept ladder has no `Proven` rung: nothing is proven before the
+//!   dialler confirms. [`Claimed::check_claim`](shell::Claimed::check_claim)
+//!   (or `check_claim_with` on pqIKpsk1) gives a
+//!   [`CheckedClaim`](shell::CheckedClaim), which you may only refuse (drop
+//!   it) or answer. [`answer`](shell::CheckedClaim::answer) sends message 2
+//!   and returns an [`Answering`](shell::Answering) handle that resolves to
+//!   the [`Connection`](shell::Connection) when the dialler's first record
+//!   confirms the session, or to
+//!   [`UnconfirmedError::NeverConfirmed`](shell::UnconfirmedError::NeverConfirmed).
+//!   Spawn each handle and keep accepting.
+//! - `connect()` and `connect_with()` are unchanged; the dial resolves one
+//!   round trip later, when the answerer acknowledges the confirmation.
+//! - The handshake messages travel as fixed `INIT_FRAG` and `RESP_FRAG`
+//!   fragments (§3.6); nothing else on the wire changes.
+//!
+//! ```no_run
+//! # use slither::prelude::*;
+//! # use rand_chacha::ChaCha20Rng;
+//! # use rand_chacha::rand_core::SeedableRng;
+//! use slither::identity::SoftwareKemIdentity;
+//!
+//! slither::kem_channel! { pub PqSuite<hiss::noise::MlKem768, AesGcm, Sha512>; }
+//! # fn rng() -> ChaCha20Rng {
+//! #     let mut seed = [0u8; 32];
+//! #     getrandom::fill(&mut seed).expect("OS entropy");
+//! #     ChaCha20Rng::from_seed(seed)
+//! # }
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # block_on(async {
+//! let me = SoftwareKemIdentity::<PqSuite>::generate(rng()).expect("ML-KEM key generation");
+//! let sock = tokio::net::UdpSocket::bind("0.0.0.0:51820").await?;
+//! let ep = Endpoint::builder().identity(me).wire(sock).build();
+//! while let Some(intro) = ep.accept().await {
+//!     let claimed = intro.read_identity().await?;   // a claim: nothing is proven yet
+//!     let checked = claimed.check_claim().await?;    // drop `checked` to refuse
+//!     let answering = checked.answer().await?;       // message 2 is sent
+//!     tokio::task::spawn_local(async move {
+//!         if let Ok(conn) = answering.await {         // the dialler confirmed
+//!             let _ = conn.recv_message().await;
+//!         }
+//!     });
+//! }
+//! # Ok(())
+//! # })
+//! # }
+//! ```
+//!
+//! The names of the KEM-family items (the two macros, the identity, the
+//! claim rung, the handle and its error) are provisional until their API
+//! review and may change in a breaking release.
+//!
 //! # Install
 //!
 //! ```toml
 //! [dependencies]
 //! slither = "0.5"
-//! # `slither::channel!` expands to absolute `::hiss::…` paths, so your
-//! # crate must depend on hiss directly, on the same minor line.
+//! # `slither::channel!` and `slither::kem_channel!` expand to absolute
+//! # `::hiss::…` paths, so your crate must depend on hiss directly, on the
+//! # same minor line.
 //! hiss = "0.5.4"
 //! # slither's driver runs on your runtime; these are the features it uses.
 //! tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
-//! rand_chacha = "0.10"   # only for `SoftwareIdentity`: it takes your RNG
+//! rand_chacha = "0.10"   # only for `SoftwareIdentity` / `SoftwareKemIdentity`: they take your RNG
 //! getrandom = "0.4"      # …and something to seed it from
 //! ```
 //!
@@ -295,6 +368,17 @@
 //!      every `RETRANSMIT_BASE` (~5 s) until it gives up at
 //!      `HANDSHAKE_GIVEUP` (90 s). **No error ever prompts the retry**: the first `accept()`
 //!      *succeeded*. Only the next one closes the gap.
+//!    - **On the KEM suites the same loss has another shape.** No
+//!      connection exists before the dialler confirms: `answer()` returns
+//!      an [`Answering`](shell::Answering) handle instead. After a lost
+//!      message 2 the dialler's fresh message 1 (retried from 1 s, given up
+//!      at 127 s) arrives as a new [`Intro`](shell::Intro), and the first
+//!      handle resolves to
+//!      [`UnconfirmedError::NeverConfirmed`](shell::UnconfirmedError::NeverConfirmed)
+//!      when the retry's session confirms, or at the end of its own
+//!      lifetime (4 s, provisional) if nothing confirms. Spawn each handle
+//!      rather than awaiting it inside the loop, or the next `accept()`
+//!      waits behind it.
 //!    - **A restarted peer is the same shape (§6.8).** Its reconnection
 //!      parks as an ordinary `Intro` against our still-live static, the
 //!      now-zombie connection keeps running untouched, and nothing tears
@@ -332,7 +416,8 @@
 //! - [`identity`] — the static-key seam. A consumer implements
 //!   [`Identity`](identity::Identity) to put its key behind hardware;
 //!   [`SoftwareIdentity`](identity::SoftwareIdentity) is the in-memory
-//!   default.
+//!   default, and [`SoftwareKemIdentity`](identity::SoftwareKemIdentity)
+//!   its counterpart on the KEM suites.
 //! - [`shell`] — the I/O shell: [`Endpoint`](shell::Endpoint),
 //!   [`Connection`](shell::Connection), the staged accept ladder, the
 //!   stream handles, and [`shell::wire::Wire`] — the datagram seam an
@@ -343,8 +428,9 @@
 //!   `slither::error::ReadError` and are deliberately not in the prelude —
 //!   bare-minimal code never spells one, since `?` into
 //!   `Box<dyn std::error::Error>` covers the quickstart.
-//! - [`packet`] — §2–§5's wire: the suite declaration, §6.1's handshake
-//!   ladder as a trait, the three headers, mac1 and §3.1's gate.
+//! - [`packet`] — §2–§5's wire: the suite declarations ([`channel!`],
+//!   [`channel_psk!`], [`kem_channel!`], [`kem_channel_psk!`]), §6.1's
+//!   handshake ladder as a trait, the headers, mac1 and §3.1's gate.
 //! - [`constants`] — every named constant the spec fixes, one home, with
 //!   the derived ones re-derived as compile-time assertions.
 //! - [`compat`] — §16.11's composability surface: `AsyncRead`/`AsyncWrite`

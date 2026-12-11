@@ -8,6 +8,10 @@
 //! `SoftwareKemIdentity`, and the accept ladder has no `Proven` rung: the
 //! answerer checks a *claim*, answers it, and gets a handle that resolves to
 //! the `Connection` once the dialler has confirmed the session.
+//!
+//! The KEM-family names used here (`kem_channel!`, `SoftwareKemIdentity`,
+//! `check_claim`, `answer` and the handle it returns) are provisional until
+//! their API review.
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng;
 // The same one line as the classical example: the handles, the traits, and

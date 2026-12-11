@@ -673,7 +673,7 @@ const _: () = assert!(
 const _: () = assert!(IK_MSG2_LEN == STATIC_PUBLIC_LEN + AEAD_TAG_LEN);
 const _: () = assert!(INIT_PACKET_LEN == INIT_HEADER_LEN + IK_MSG1_LEN + MAC1_LEN);
 const _: () = assert!(RESP_PACKET_LEN == RESP_HEADER_LEN + IK_MSG2_LEN + MAC1_LEN);
-const _: () = assert!(INIT_PACKET_LEN <= MAX_DATAGRAM); // must not fragment
+const _: () = assert!(INIT_PACKET_LEN <= MAX_DATAGRAM); // a DH handshake packet must not fragment
 const _: () = assert!(RESP_PACKET_LEN <= MAX_DATAGRAM);
 
 // ── Data-path sizes (§3.5, §11.2) ─────────────────────────────────────

@@ -753,6 +753,8 @@ impl<S: SessionKeys> Connection<S> {
     ///
     ///     // The answerer: one introduction up the ladder, one DH at a
     ///     // time, then the message. A real server loops on `accept()`.
+    ///     // (On a KEM suite the ladder is `check_claim` and `answer`: see
+    ///     // `Answering`.)
     ///     let answering = tokio::task::spawn_local(async move {
     ///         let intro = answer_ep.accept().await.expect("an introduction");
     ///         let claimed = intro.read_identity().await.expect("+1 DH: es");
@@ -1261,7 +1263,11 @@ impl<S: SessionKeys> Connection<S> {
     ///
     /// The type is the suite's [`SessionKeys::RemoteStatic`]: on every DH
     /// suite that is the curve's public key, the type this returned
-    /// before the session half had a trait of its own.
+    /// before the session half had a trait of its own; on a KEM suite it
+    /// is the parameter set's encapsulation key. On a KEM suite a
+    /// `Connection` exists only once the session is confirmed (an
+    /// initiator's message 2 opened; an answerer's handle resolved on the
+    /// initiator's first record), so the key is proven there too.
     pub fn remote_static(&self) -> PublicKeyFor<S> {
         self.remote_static.clone()
     }
