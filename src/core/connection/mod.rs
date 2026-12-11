@@ -169,6 +169,9 @@ mod tests_session_split;
 // file is the integrator's and T1 needs a `path_challenge_frame` builder in
 // it too (`CONTRACT-7b.md` §9).
 
+#[cfg(test)]
+mod tests_reset_gap;
+
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
