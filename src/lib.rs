@@ -210,8 +210,8 @@
 //! not carry — slither would have to invent application framing above its
 //! own frame layer to find one. The correlation slither already has is a
 //! **stream**: `call()` opens one bi stream, `finish()` ends the request,
-//! EOF ends the response. `PLAN.md` §3.4 is the reasoned statement and it
-//! wins; this row and `Cargo.toml`'s comment were manifest text carrying no
+//! EOF ends the response. `docs/integrating.md` (INT-11) states the shape
+//! and it wins; this row and `Cargo.toml`'s comment were manifest text carrying no
 //! argument.
 //!
 //! # Shape
@@ -401,7 +401,7 @@
 //!
 //! # The spec is the authority
 //!
-//! **`SPEC.md` is the authority.** Every constant, header layout, frame
+//! **The specification under `docs/spec/` is the authority.** Every constant, header layout, frame
 //! type and timer in this crate is ratified there, and where the code and
 //! the spec disagree the spec is right. The module layout is deliberately
 //! one-to-one with the spec's sections so a reviewer can find the code for
