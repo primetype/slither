@@ -556,3 +556,10 @@ required-features = ["test-util"]
 [[test]]
 name = "matrix_kem_1024"
 required-features = ["test-util"]
+
+# S11b: KEM golden-wire vectors (the four pattern and parameter-set pairs on
+# AES-256-GCM/SHA-512), framing derived from SPEC.md and the Noise bytes
+# pinned as a regression lock. Needs `test-util` for `Network` and `Tap`.
+[[test]]
+name = "golden_wire_kem"
+required-features = ["test-util"]
