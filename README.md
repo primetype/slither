@@ -17,8 +17,11 @@ certificates, no TLS, no PKI.
 
 - **A peer is its public key.** No CA, no trust store, no certificate plumbing.
 - **A staged accept ladder** — your application inspects a *claimed* identity
-  and authorises it **before** the second Diffie-Hellman is spent; dropping the
-  handle is the silent reject.
+  and authorises it **before** the second Diffie-Hellman is spent (on a
+  post-quantum suite, before it answers); dropping the handle is the silent
+  reject.
+- **Post-quantum suites, your choice of parameters** — pqIK and pqIKpsk1 over
+  ML-KEM-768 or ML-KEM-1024, with the cipher and hash you pick.
 - **Connections roam** — an authenticated packet from a new address moves the
   session there; nothing unauthenticated ever does.
 - **Drivable without a kernel** — two pure state machines behind one `Wire`
@@ -35,12 +38,12 @@ certificates, no TLS, no PKI.
 ```toml
 [dependencies]
 slither = "0.5"
-# `slither::channel!` expands to `::hiss::…`, so your crate needs hiss too,
-# on the same minor line.
+# `slither::channel!` and `slither::kem_channel!` expand to `::hiss::…`, so
+# your crate needs hiss too, on the same minor line.
 hiss = "0.5.4"
 # slither's driver runs on YOUR runtime; these are the features it uses.
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
-rand_chacha = "0.10"   # only for `SoftwareIdentity` — it takes an RNG you own
+rand_chacha = "0.10"   # only for `SoftwareIdentity` / `SoftwareKemIdentity` — they take an RNG you own
 getrandom = "0.4"      # …and something to seed it from
 ```
 
@@ -89,13 +92,59 @@ block_on(async {                                // 2. current-thread + LocalSet
 endpoints on UDP loopback, one message, clean close (`cargo run --example
 echo`). It is compiled by every `cargo test` run.
 
+## Post-quantum suites (ML-KEM)
+
+A post-quantum suite is declared the same way, with `kem_channel!` (pqIK) or
+`kem_channel_psk!` (pqIKpsk1). slither declares no suite for you: the ML-KEM
+parameter set, the cipher and the hash are yours.
+
+```rust
+use slither::prelude::*;
+use slither::identity::SoftwareKemIdentity;     // not in the prelude
+slither::kem_channel! { pub PqSuite<hiss::noise::MlKem1024, AesGcm, Sha512>; }
+// hiss::noise::MlKem768 for the smaller set; kem_channel_psk! for pqIKpsk1;
+// ChaChaPoly; Sha256, Sha384, Blake2s or Blake2b.
+let me = SoftwareKemIdentity::<PqSuite>::generate(rng())?;  // seed from the OS
+// Dial exactly as before: ep.connect(addr, peer_key)?.await?
+// Answer: accept() -> read_identity() -> check_claim() -> answer()
+//         -> the handle resolves to the Connection when the dialler confirms
+```
+
+What differs from a classical suite:
+
+- **No `Proven` rung.** Nothing is proven before the dialler confirms the
+  session, so the answerer may only refuse on the *claimed* key (drop the
+  checked claim) or answer it. `answer()` returns a handle that resolves to
+  the `Connection` once the dialler's first record opens under the new keys,
+  or to a never-confirmed error; a server spawns each handle and keeps
+  accepting.
+- **The dial resolves one round trip later**, when the answerer acknowledges
+  the confirmation.
+- **The handshake travels in fragments**: message 1 in 3 (ML-KEM-768) or 5
+  (ML-KEM-1024) datagrams, message 2 in 2 or 3, every one ≤ 1 200 B.
+- **The identity's generator also supplies every handshake's coins**, so on
+  these suites a predictable generator costs authentication, not only
+  confidentiality: seed it from the operating system at every start.
+
+**The full worked example is [`examples/echo_kem.rs`](examples/echo_kem.rs)**
+(`cargo run --example echo_kem`). The KEM-family names (`kem_channel!`,
+`SoftwareKemIdentity`, `check_claim`, `answer` and its handle) are provisional
+until their API review.
+
 ## Limits
 
 - **No NAT traversal, no relays.** You supply reachable addresses.
   `set_persistent_keepalive` holds a NAT binding open; it does not punch one.
 - **A reliable message is at most 262 144 B** (256 KiB); an unreliable datagram
   payload at most **1 169 B**. Every wire datagram is **≤ 1 200 B**, never
-  fragmented.
+  IP-fragmented; a post-quantum handshake message is carried in several
+  datagrams of its own.
+- **On a post-quantum suite, a session kept from a crossed simultaneous dial
+  is not delivered yet.** When your dial and the peer's initiation cross and
+  the session kept is the peer's, with no dial of yours left to receive it, no
+  public verb hands it over, and `connect()` to that peer answers
+  `ConnectError::AlreadyConnected` while the peer keeps it alive (see
+  [`CHANGELOG.md`](CHANGELOG.md)).
 - **A connection carrying no traffic dies in 25 s by default, in silence.**
   Connecting ahead of need does not keep a path warm. Applications may choose
   a validated endpoint-wide liveness profile, but the values are not
@@ -152,8 +201,10 @@ ChaCha20-Poly1305 / BLAKE2b** by reference; an **AES-256-GCM** sibling suite
 is offered where the hardware carries it — 1.63× measured on Apple Silicon;
 other suites declare the same way, over P-384, P-521, X25519 or X448 and any
 of hiss's hashes — BLAKE2s, SHA-256, SHA-512, or SHA-384, which is outside
-the Noise specification and interoperates only with hiss's choices; no
-RustCrypto crates). Inside the sealed packets
+the Noise specification and interoperates only with hiss's choices; and the
+post-quantum **pqIK** / **pqIKpsk1** over **ML-KEM-768** or **ML-KEM-1024**
+with either cipher and any of those hashes; no RustCrypto crates). Inside the
+sealed packets
 rides a QUIC-shaped frame layer: streams, messages, datagrams, RFC 9002 loss
 recovery and NewReno.
 
@@ -168,7 +219,10 @@ resolve in virtual time. Enable `test-util` to do the same in your own tests.
 
 The wire is **ratified and frozen** (2026/08/14): every constant, header
 layout, frame type and timer lives in [`SPEC.md`](SPEC.md), and the code
-follows the spec, never the reverse — see [`CHANGELOG.md`](CHANGELOG.md). An
+follows the spec, never the reverse. The post-quantum family's packet types
+and fragment layout (§3.6) were added later without moving an existing
+byte; the rest of its spec text is still being reviewed — see
+[`CHANGELOG.md`](CHANGELOG.md). An
 **independent crate**: zero `bubble-*` deps, everything from crates.io.
 
 ## License

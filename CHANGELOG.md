@@ -9,6 +9,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Post-quantum suites: pqIK and pqIKpsk1 over ML-KEM (rulings 288–305).**
+  *Working draft of this entry; every KEM-family name below is provisional
+  until its API review.* `kem_channel!` (pqIK) and `kem_channel_psk!`
+  (pqIKpsk1) declare a suite over `hiss::noise::MlKem768` or `MlKem1024`
+  with either cipher hiss offers (`AesGcm`, `ChaChaPoly`) and any of its five
+  hashes, forty combinations in all, named by the Noise rule
+  (`Noise_pqIK_MLKEM1024_AESGCM_SHA512`, …). slither declares none of them
+  for you: the parameter set, the cipher and the hash are the consumer's
+  choice (ruling 306). Declare one per module, as with `channel!`:
+
+  ```rust
+  use slither::prelude::*;
+  slither::kem_channel! { pub PqSuite<hiss::noise::MlKem1024, AesGcm, Sha512>; }
+  ```
+
+  What becomes public: `identity::{SoftwareKemIdentity, SoftwareKem,
+  SoftwareKemProvider}`; `shell::{CheckedClaim, Answering,
+  UnconfirmedError}` with `Claimed::check_claim` and `check_claim_with`; the
+  constants `PKT_INIT_FRAG` (`0x06`), `PKT_RESP_FRAG` (`0x07`),
+  `INIT_FRAG_HEADER_LEN` (7) and `RESP_FRAG_HEADER_LEN` (11); and
+  `examples/echo_kem.rs`, the classical echo on a KEM suite. The plumbing
+  the macros' expansion names (a trait, four helper macros, the fragment
+  arithmetic) is `#[doc(hidden)]` and not public API.
+
+  A consumer's `Cargo.toml` is the classical one: `slither`, `hiss` on the
+  0.5.4 line (the macros expand to `::hiss::…`), `tokio` with `rt`, `net`,
+  `time`, `sync` and `macros`, and, for `SoftwareKemIdentity`,
+  `rand_chacha = "0.10"` and `getrandom = "0.4"` to seed it.
+
+  What differs from a classical suite:
+  - The accept ladder has no `Proven` rung: `read_identity()`, then
+    `check_claim()` (or `check_claim_with(psk)`), whose `CheckedClaim` you
+    may only refuse (drop it) or `answer()`. `answer()` sends message 2 and
+    returns an `Answering` handle that resolves to the `Connection` when the
+    dialler's first record opens under the new keys and is fresh, or to
+    `UnconfirmedError::NeverConfirmed`. Spawn each handle and keep accepting.
+  - `connect()` and `connect_with()` are unchanged and resolve one round
+    trip later than on a classical suite, when the answerer acknowledges
+    the dialler's confirming PING. The dial retries the whole message 1 at
+    1, 3, 7, 15, 31 and 63 s and gives up at 127 s, each plus §5.5's jitter
+    (ruling 297).
+  - The handshake travels as `INIT_FRAG` and `RESP_FRAG` datagrams (3 and 2
+    on ML-KEM-768, 5 and 3 on ML-KEM-1024, each ≤ 1 200 B); message 1 and
+    message 2 are 3500 / 2208 B and 4748 / 3168 B.
+  - `SoftwareKemIdentity`'s generator also supplies every handshake's
+    coins, so a predictable one costs authentication, not only
+    confidentiality (ruling 303): seed it from the operating system at
+    every start.
+
+  Provisional values, each still to be fixed by measurement or by the
+  maintainer: an answered session that is never confirmed is dropped 4 s
+  after its message 2, and an endpoint holds at most 216 of them (the
+  message 1 bucket's 50/s over 4 s, plus its burst of 16). Not provisional:
+  a parked message 1 may spend three decapsulations on our static, the
+  maintainer's choice (ruling 293).
+
+  **The crate root gains six macro names**, as `#[macro_export]` places
+  them: `kem_channel!`, `kem_channel_psk!` and the four hidden helpers
+  their expansion calls, `__kem_channel_impl!`, `__kem_handshake_impl!`,
+  `__kem_write_msg1!` and `__kem_complete!`. Invoked by path
+  (`slither::kem_channel!`) they meet nothing of yours. Brought in by name
+  or by a glob of the crate root (`use slither::*;`,
+  `#[macro_use] extern crate slither;`), a macro of yours with one of those
+  names can be shadowed by them or shadow them, the edge `channel!`,
+  `channel_psk!` and their helpers already carry. The prelude is unchanged:
+  `MlKem768` and `MlKem1024` are named through `hiss::noise`.
+
+  **Known gap.** When our dial and the peer's initiation cross and the
+  session kept is the peer's, with no dial of ours left to receive it,
+  that confirmed session is not delivered through any public verb yet: a
+  `Connection` our dial returned can close as `ConnectionLost::Replaced`,
+  and `connect()` to that peer answers `ConnectError::AlreadyConnected`
+  for as long as the peer keeps the undelivered session alive. The form of
+  its delivery is an open point (ruling 294).
+
+- **A responder logs a PSK mismatch** (ruling 314). When a message 1 fails
+  its tail tag under the PSK this endpoint supplied for the static it
+  claims, on IKpsk1 and on pqIKpsk1, the responder emits one WARN event,
+  `psk_tag_failure`, on `slither::policy`, with the route (`staged` or
+  `internal`), the source address and a prefix of the claimed static. This
+  is new on the classical IKpsk1 suites too; the verdict returned at every
+  site is unchanged. The level, target, name and fields are provisional.
+
 - **`SoftwareIdentity` holds a static key on P-384, P-521, X25519 or X448 as
   well as P-256.** The curve is the suite's: declare the suite with
   `channel!` (or `channel_psk!`) over
@@ -106,9 +189,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `read_identity` on it again retries, on the entry's newest bytes, and
   dropping it is the silent reject, as for any `Intro`. The handle is there
   exactly when the entry is still parked; every other error carries none.
-  Where the read decapsulates, retries are bounded, and the handle that
-  comes back after the last allowed fault reads again only if a distinct
-  newer message 1 has replaced the entry's bytes. Previously the shell discarded
+  Where the read decapsulates, decapsulation faults are bounded (three
+  attempts on the same bytes), and the handle that comes back after the
+  last allowed decapsulation fault reads again only if a distinct newer
+  message 1 has replaced the entry's bytes; a fault of our own provider
+  before the decapsulation (`Identity::open`, or the responder that would
+  not build) is not counted and is retried without a bound. Previously the shell discarded
   the entry on any error, so a transient fault such as a locked enclave
   lost the initiation. `error()` and `into_error()` give the `IntroError`
   as before. Every use of the result's error as an `IntroError` stops
@@ -156,8 +242,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `channel_psk!` declare implement it for every `DhProvider` of their
   curve. A hand-written `Handshake` impl moves its seven steps into an
   `impl<P: DhProvider<…>> HandshakeSteps<P>` and must provide the
-  per-family items `Handshake` now carries (E0046); those items are not
-  public API and may change until the KEM publication slice.
+  per-family items `Handshake` now carries (E0046); those items are
+  `#[doc(hidden)]` and not public API, and whether they stay so now that
+  the KEM suites are published is not decided.
 
 - **Breaking: `Identity::Suite` is bounded `HandshakeSteps<Self::Provider>`
   and `Identity::Provider` is bounded `CryptoKeyProvider<CurveOf<Self>>`**
@@ -172,8 +259,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `channel!` declares satisfies both. Generic code over the suite that
   takes the handshake's claimed static as the peer's public key states
   `Handshake<ClaimedStatic = PublicKeyOf<I>>` (E0308); that associated
-  type, and the other per-family items the trait now carries, are not
-  public API and may change until the KEM publication slice.
+  type, and the other per-family items the trait now carries, are
+  `#[doc(hidden)]` and not public API, and whether they stay so now that
+  the KEM suites are published is not decided.
 
 - **Breaking: `Channel::Curve` is bounded `hiss::curve::Curve` (it was
   `DhCurve`) and must belong to the suite's family**, which `channel!` and
@@ -253,8 +341,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   types, the `DhProvider` seam), so a consumer that names `hiss` itself
   must move to 0.5 with this release: two hiss minors in one graph are two
   unrelated sets of types. hiss 0.5.0 adds P-384 and P-521
-  as DH curves and the PQNoise handshakes over ML-KEM; slither's software
-  identity uses the curves (under Added above) and nothing of PQNoise yet.
+  as DH curves and the PQNoise handshakes over ML-KEM; slither uses the
+  curves and the pqIK and pqIKpsk1 handshakes (both under Added above).
   None of hiss 0.5.0's six breaking changes reaches slither's own code. One
   of them is observable through the re-export only:
   `DatagramRecv::decrypt_at` now reports a datagram claiming counter
