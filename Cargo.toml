@@ -430,3 +430,9 @@ required-features = ["test-util"]
 [[test]]
 name = "story_reset_gap"
 required-features = ["test-util"]
+
+# An ML-KEM dial resends a lost confirmation within the attempt
+# (docs/spec/05-handshake-kem.md HK-4).
+[[test]]
+name = "kem_confirm_resend"
+required-features = ["test-util"]
