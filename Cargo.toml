@@ -15,31 +15,25 @@ homepage = "https://primetype.co.uk/slither/"
 documentation = "https://docs.rs/slither"
 keywords = ["noise", "udp", "wireguard", "quic", "datagram"]
 categories = ["cryptography", "network-programming"]
-# Repo infrastructure ships nothing to a consumer; SPEC.md ships on purpose —
-# it is the ratified protocol the rustdoc points at.
-exclude = [
-    "/.github", "/CLAUDE.md", "/TODO.md", "/deny.toml", "/.gitignore", "/.serena", "/.claude",
-    # The wire-v2 design record: 80 rulings, their reviews, and the frozen
-    # intermediate drafts. Provenance a maintainer needs and a consumer does
-    # not — SPEC.md is what ships.
-    "/.spec-v2-clean-slate", "/.spec-v2-pipeline", "/.slices",
-    "/PLAN.md", "/STORIES.md",
-    # The browser demo (ruling 277): its own unpublished crate plus a static
-    # page, depending on slither by path. It is not a workspace member and
-    # must never be a `.crate` payload — a path dependency would not resolve
-    # for a consumer, and the vendored WASI shim is not slither's to ship.
-    "/demo",
+# The published crate carries what compiles and what docs.rs and the
+# crates.io README page need: the sources, the README and the licence texts.
+# Relative links and images in the README resolve against the repository; the
+# changelog, the specification and the guide under docs/ are read there.
+include = [
+    "/src/**/*.rs",
+    "/README.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
 ]
 
 # A library only. Two sans-io cores (`core::Endpoint`, `core::Connection` —
 # pure state machines that never read a clock) plus one `!Send` tokio actor
 # shell behind the `Wire` trait. The packet layer holds the packtool wire
-# headers, the mac1 DoS gate, the IK handshake driving (fresh-ephemeral
+# headers, the mac1 DoS gate, the handshake driving (fresh-ephemeral
 # retransmit) and the datagram session (replay window, WireGuard timers,
 # roaming, ratchet rekey); the frame layer rides inside the sealed plaintext
 # with streams, messages, datagrams, flow control and RFC 9002 recovery.
-# An independent crate: every dependency resolves from crates.io, and nothing
-# `bubble-*` appears here.
+# Every dependency resolves from crates.io.
 [lib]
 name = "slither"
 path = "src/lib.rs"
@@ -58,13 +52,13 @@ default = []
 # Exposes the `testutil` module (the `Network` / `FlakyWire` in-memory
 # datagram fabric, the seeded `FlakyPolicy` and the counting identity) in
 # non-test builds, so a downstream crate can drive slither over the same
-# kernel-free network SPEC.md §16.10 requires. Off by default; slither's own
+# kernel-free network slither's own tests use. Off by default; slither's own
 # tests pull the module in implicitly via `cfg(test)`. Dependency-free —
 # `FlakyWire` needs only `tokio/time` and `tokio/sync`, both hard deps.
 test-util = []
 
 # `futures_sink::Sink` / `futures_core::Stream` adapters over a stream and
-# over the datagram path (SPEC.md §3.2 of PLAN.md). Slice 8.
+# over the datagram path.
 sink = ["dep:futures-core", "dep:futures-sink"]
 
 # `tokio_util::codec::Framed` support, i.e. an `Encoder`/`Decoder` driven
@@ -72,21 +66,14 @@ sink = ["dep:futures-core", "dep:futures-sink"]
 # terms of it, so enabling `codec` alone must not be a compile error.
 codec = ["sink", "dep:tokio-util"]
 
-# A `tower_service::Service` shape over §16.2's verbs. Slice 8.
+# A `tower_service::Service` over one bidirectional stream per call: `call()`
+# opens the stream, `finish()` ends the request and EOF ends the response.
+# slither carries no request/response correlation on the wire, so a
+# `Service` over messages would need a request id the transport does not
+# carry; the correlation slither already has is a stream.
 #
-# **[RATIFIED 2026/08/16 — ruling 225]** This comment read *"over the message
-# verb"* and that shape cannot work: slither has **no request/response
-# correlation on the wire**, so a `Service` over §11 messages would need a
-# request id the transport does not carry — slither would have to invent
-# application framing above its own frame layer to find it. The correlation
-# slither already has is a **stream**: one bi stream per call, opened by
-# `call()`, the request ended by `finish()` and the response by EOF.
-# `PLAN.md` §3.4 is the reasoned statement and it wins; this line and
-# `src/lib.rs`'s feature table were manifest comments carrying no argument.
-#
-# Deliberately still `tower-service` only — the cheap dependency. Ruling 230
-# keeps `Rpc<C: Codec>` out of slice 8 rather than gating it on `codec`, so
-# nothing here implies `tokio-util`.
+# Deliberately `tower-service` only — the cheap dependency. Nothing here
+# implies `tokio-util`.
 tower = ["dep:tower-service"]
 
 [dependencies]
@@ -100,7 +87,7 @@ tower = ["dep:tower-service"]
 # slither's duty. Also supplies the curves and private-key types slither's
 # software identity names — P-256, P-384, P-521, X25519 and X448 — the
 # `DhProvider<C>` seam (so a hardware static could drive it — an iOS Secure
-# Enclave key, P-256 only, is the story that forbids `Send` on the actor path),
+# Enclave key, P-256 only, is the case that forbids `Send` on the actor path),
 # the software `EphemeralOnly` provider, and `SessionId`. hiss exports every
 # curve whatever its features. Default features stay ON deliberately: hiss's
 # default `x25519-cryptoxide` picks cryptoxide as X25519's backend, and slither's
@@ -111,23 +98,24 @@ tower = ["dep:tower-service"]
 # build slither is in, whatever a consumer's own `hiss` requirement says.
 hiss = { version = "0.5.4" }
 
-# Keyed BLAKE2b for mac1 ONLY (the day-one DoS gate: the raw primitive that keys a
-# cheap tag off the recipient's public static so a garbage flood is dropped before
-# any curve/DH work). Taken from cryptoxide DIRECTLY per the raw-primitive rule —
-# NOT via `hiss::noise::*` — and pinned to EXACTLY the range hiss uses
-# (`>=0.6.9, <0.7`, verified against hiss 0.5.4's Cargo.toml). `default-features =
-# false, features = ["blake2"]` is the minimal surface: only the
-# `Blake2b`/keyed-`Blake2b` primitive, none of cryptoxide's other ciphers or KDFs.
-# No RustCrypto for any slither cryptography.
+# Keyed BLAKE2b for mac1 ONLY (the DoS gate: the raw primitive that keys a
+# cheap tag off the recipient's public static so a garbage flood is dropped
+# before any curve/DH work; docs/spec/02-mac1.md). Taken from cryptoxide
+# DIRECTLY — NOT via `hiss::noise::*` — and pinned to EXACTLY the range hiss
+# uses (`>=0.6.9, <0.7`, verified against hiss 0.5.4's Cargo.toml).
+# `default-features = false, features = ["blake2"]` is the minimal surface:
+# only the `Blake2b`/keyed-`Blake2b` primitive, none of cryptoxide's other
+# ciphers or KDFs. No RustCrypto for any slither cryptography.
 cryptoxide = { version = ">=0.6.9, <0.7", default-features = false, features = ["blake2"] }
 
 # The fixed-size, const-`SIZE`-pinned wire headers (`InitHeader`/`RespHeader`/
 # `DataHeader`). Each header is a `#[derive(Packed)]` struct whose multi-byte
-# fields are plain `u32`/`u64`: SPEC.md §3.1 makes the header little-endian
-# (ruling 64) and packtool packs raw integers little-endian, so the derive is
-# the encoder and no per-field byte conversion appears anywhere. The frame
-# layer is unaffected — §8.1's varints are RFC 9000's, big-endian, and hand-
-# encoded in `varint.rs`. The maintainer's crate; pinned to 0.6.
+# fields are plain `u32`/`u64`: the header is little-endian
+# (docs/spec/01-packets.md, PKT-2) and packtool packs raw integers
+# little-endian, so the derive is the encoder and no per-field byte
+# conversion appears anywhere. The frame layer is unaffected — its varints
+# are RFC 9000's (docs/spec/08-frames.md, FR-1), big-endian, and
+# hand-encoded in `varint.rs`. Pinned to 0.6.
 packtool = "0.6"
 
 # The async runtime pieces the shell actor needs: `rt` for
@@ -137,24 +125,24 @@ packtool = "0.6"
 # event loop is built on. slither provides no runtime of its own; the actor
 # runs on the consumer's current-thread runtime inside a `LocalSet`.
 # `net` — for the `tokio::net::UdpSocket` behind the `Wire` trait — is
-# target-gated below (ruling 277): tokio's `net` never compiles on wasm, and
-# these five are exactly tokio's supported-on-wasm set minus `io-util`. Cargo
-# unions base and target features, so native builds resolve identically.
+# target-gated below: tokio's `net` never compiles on wasm, and these four
+# are within tokio's supported-on-wasm set. Cargo unions base and target
+# features, so native builds resolve identically.
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 
-# Typed, structured errors for the public surface (SPEC.md §18.1's taxonomy).
-# A library, so `thiserror`, not `anyhow`.
+# Typed, structured errors for the public surface. A library, so
+# `thiserror`, not `anyhow`.
 thiserror = "2"
 
 # CSPRNG plumbing for the handshake ephemerals, the session index and the
 # retransmit jitter: the software identity seeds a fresh `ChaCha20Rng` per
 # handshake attempt (a FRESH ephemeral every retransmit is a WireGuard
 # requirement) and draws the uniform jitter (≤ 333 ms) from the same stream.
-# NOT a crypto crate in the Bubble sense — it carries no key material and
-# performs no slither cryptography; every Noise/curve operation flows through
-# `hiss`. Pinned to the `rand_core` 0.10 line hiss 0.5.4's public bounds name
-# (`hiss::rand_core` re-exports it): an RNG handed to `EphemeralOnly::new` must
-# implement the SAME rand_core's `CryptoRng`.
+# It carries no key material and performs no slither cryptography; every
+# Noise/curve operation flows through `hiss`. Pinned to the `rand_core` 0.10
+# line hiss 0.5.4's public bounds name (`hiss::rand_core` re-exports it): an
+# RNG handed to `EphemeralOnly::new` must implement the SAME rand_core's
+# `CryptoRng`.
 rand_chacha = "0.10"
 rand_core = "0.10"
 
@@ -163,15 +151,11 @@ rand_core = "0.10"
 # `getrandom::fill` is that same syscall surface without the rest of `rand`.
 getrandom = "0.4"
 
-# Structured diagnostics (SPEC.md §18.2's trace targets). §18.2 is a CLOSED
-# list of exactly five — `slither::policy`, `::replay`, `::frames`, `::roam`,
-# `::io` — and it is operator-visible contract: renaming, dropping or *adding*
-# one is a protocol revision. They surface as `tracing` events rather than logs
-# so a host can wire them to its own subscriber. Note what is deliberately NOT
-# here: the pre-AEAD DoS gate (§3.1) emits nothing — it is silent in the trace
-# as well as to the peer (ruling 67). An earlier version of this comment
-# claimed §18.2 carried "the DoS-gate drop counters … and the handshake
-# give-up"; §18.2 contains neither, and the claim was the error.
+# Structured diagnostics on exactly five trace targets — `slither::policy`,
+# `::replay`, `::frames`, `::roam`, `::io` (docs/integrating.md, INT-9). They
+# surface as `tracing` events rather than logs so a host can wire them to its
+# own subscriber. The pre-AEAD DoS gate emits nothing: it is silent in the
+# trace as well as to the peer.
 tracing = "0.1"
 
 # ── Optional: the integration surfaces, all off by default ────────────────
@@ -183,36 +167,32 @@ futures-sink = { version = "0.3", optional = true }
 # deliberately: the default pulls `tokio/io-util` and more than `codec` needs.
 tokio-util = { version = "0.7", default-features = false, features = ["codec"], optional = true }
 
-# `tower_service::Service` over ONE BI STREAM PER CALL (feature `tower`).
-# [corrected 2026/08/18 — ruling 264] This read "`Service` over the message
-# verb", which is the shape ruling 225 *rejected*: slither carries no
-# request/response correlation on the wire, so a message-verb `Service`
-# would need a request id the transport does not have. `call()` opens a bi
-# stream; `finish()` ends the request and EOF the response. No `Rpc`
-# (ruling 230) — see `src/compat/tower.rs`'s module doc.
+# `tower_service::Service` over ONE BI STREAM PER CALL (feature `tower`):
+# `call()` opens a bi stream; `finish()` ends the request and EOF the
+# response. See `src/compat/tower.rs`'s module doc.
 tower-service = { version = "0.3", optional = true }
 
-# Ruling 277: the one target-conditional dependency. On wasm there is no UDP
-# socket for the `Wire` impl to wrap and tokio's `net` feature is a hard
-# compile error, so `net` applies everywhere EXCEPT wasm — which makes the
-# lib (and `test-util`'s in-memory `FlakyWire`) compile for wasm32-wasip1.
-# The CI `wasm` job in check.yml pins this from regressing.
+# The one target-conditional dependency. On wasm there is no UDP socket for
+# the `Wire` impl to wrap and tokio's `net` feature is a hard compile error,
+# so `net` applies everywhere EXCEPT wasm — which makes the lib (and
+# `test-util`'s in-memory `FlakyWire`) compile for wasm32-wasip1. The CI
+# `wasm` job in check.yml keeps this from regressing.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio = { version = "1", features = ["net"] }
 
 [dev-dependencies]
 # NOT a new crate — `cryptoxide` is already a dependency above (mac1's keyed
 # BLAKE2b). This dev-only entry makes `chacha`/`poly1305` an explicit
-# requirement for `tests/spec_rekey.rs`'s `REKEY(0³²)` vector pin (ruling
-# 251): today those features reach the build only by unification from hiss's
-# own list, and a hiss feature change would otherwise break the pin with a
+# requirement for `tests/spec_rekey.rs`'s `REKEY(0³²)` vector pin: today
+# those features reach the build only by unification from hiss's own list,
+# and a hiss feature change would otherwise break the pin with a
 # "configured out" error that reads like a version problem. `x25519` and
 # `mlkem` are explicit for the same reason: `tests/spec_transcripts.rs`
 # re-derives the handshake transcripts with them.
 cryptoxide = { version = ">=0.6.9, <0.7", default-features = false, features = ["chacha", "poly1305", "x25519", "mlkem"] }
 
 # NOT a new crate — `tokio` is already a dependency above. This dev-only entry adds
-# `test-util` (the PAUSED CLOCK the timer tests drive: every timer in SPEC.md
+# `test-util` (the PAUSED CLOCK the timer tests drive: every protocol timer
 # resolves in virtual time), plus `rt`/`macros` for `#[tokio::test]`.
 tokio = { version = "1", features = ["test-util", "rt", "macros", "time", "net", "sync", "io-util"] }
 
@@ -225,40 +205,34 @@ tokio = { version = "1", features = ["test-util", "rt", "macros", "time", "net",
 # default ever changes. The feature does NOT gate a curve: hiss exports X25519
 # (and every other curve) unconditionally, and the feature only selects
 # cryptoxide over eccoxide as X25519's backend — byte-identical output either
-# way. What stays true is the reason for a second suite: SPEC.md §2.3's
-# per-suite size derivation (`MSG1_LEN = PK + (PK + TAG) + …`) is only
-# executed, not just compiled, when the tests declare a suite whose `PK`
-# differs from P-256's, and they do — over X25519, X448, P-384 and P-521. No
+# way. What stays true is the reason for a second suite: the per-suite size
+# derivation (docs/spec/01-packets.md, PKT-7) is only executed, not just
+# compiled, when the tests declare a suite whose public-key size differs
+# from P-256's, and they do — over X25519, X448, P-384 and P-521. No
 # runtime dependency, no wire byte.
 hiss = { version = "0.5.4", features = ["x25519-cryptoxide"] }
 
-# Slice 8, S33 only. NOT the library dependency — that is `tower-service`, the
-# bare trait, and ruling 225 keeps it that way. S33's acceptance asserts that
-# *"`UnsyncBoxService` composes"*, and `UnsyncBoxService` lives in `tower`'s
-# `util` feature, not in `tower-service`. Dev-only, so no consumer inherits it.
-# `util` is deliberately the *only* feature: `tower`'s defaults pull the
-# buffered/spawn-ready layers, which are exactly what §16.11's `!Send`
-# paragraph says does **not** compose with a `!Send` driver.
+# NOT the library dependency — that is `tower-service`, the bare trait. A
+# test asserts that `UnsyncBoxService` composes, and `UnsyncBoxService` lives
+# in `tower`'s `util` feature, not in `tower-service`. Dev-only, so no
+# consumer inherits it. `util` is deliberately the *only* feature: `tower`'s
+# defaults pull the buffered/spawn-ready layers, which do not compose with a
+# `!Send` driver.
 tower = { version = "0.5", default-features = false, features = ["util"] }
 
-# Slice 8, the `Sink` half of the compat suites. **[ruling 235]** NOT a
-# duplicate of the `futures-sink` library dependency: `SinkExt::send` lives in
-# `futures-util`, and its `sink` module is **not in that crate's default
-# features** — a plain `futures-util = "0.3"` yields `stream::Stream` but not
-# `sink::Sink`, and rustc reports it as *"found an item that was configured
-# out"*, which reads like a version problem and is not. Both blind test
-# authors met this and neither could fix it: `Cargo.toml` is the integrator's
-# by working rule 15.
+# NOT a duplicate of the `futures-sink` library dependency: `SinkExt::send`
+# lives in `futures-util`, and its `sink` module is **not in that crate's
+# default features** — a plain `futures-util = "0.3"` yields
+# `stream::Stream` but not `sink::Sink`, and rustc reports it as *"found an
+# item that was configured out"*, which reads like a version problem and is
+# not.
 futures-util = { version = "0.3", features = ["sink"] }
 # ── Integration test targets ──────────────────────────────────────────────
-# The three story/spec suites drive two endpoints over `slither::testutil`,
-# which lives behind `test-util`. Declared here rather than as an inner
-# `#![cfg(feature = "test-util")]` so the requirement is visible in the
-# manifest and a feature-less `cargo test` skips the targets outright
-# instead of compiling three files down to "running 0 tests".
-#
-# Both `cargo test` and `cargo test --all-features` are release gates, so
-# these still run on every gated commit -- S1's acceptance test included.
+# Declared explicitly so each target's feature requirement is visible here:
+# a target that drives endpoints over `slither::testutil` requires
+# `test-util`, and a feature-less `cargo test` skips it outright instead of
+# failing to compile it. Targets that exercise an optional surface also
+# require that feature (`sink`, `codec`, `tower`).
 [[test]]
 name = "story_lifecycle"
 required-features = ["test-util"]
@@ -291,16 +265,6 @@ required-features = ["test-util"]
 name = "story_message"
 required-features = ["test-util"]
 
-# Slice 7. These are the integrator's to add (working rule 15): each names
-# a file written by a blind agent that did not exist when the other agent's
-# worktree was cut, and cargo *refuses to parse* a manifest naming a missing
-# test file — so an implementer landing them early leaves a tree on which no
-# gate can run at all.
-#
-# **[ruling 194]** They are also not cosmetic. There is no `autotests =
-# false` here, so cargo auto-discovers both targets *without* their
-# `required-features`, and the feature-less `cargo test` gate fails on
-# `unresolved import slither::testutil` until these stanzas exist.
 [[test]]
 name = "story_keepalive"
 required-features = ["test-util"]
@@ -309,17 +273,10 @@ required-features = ["test-util"]
 name = "story_mobility"
 required-features = ["test-util"]
 
-# Slice 7b (ruling 208's path validation). Landed by the integrator, not by
-# either blind agent: cargo does not warn about a `[[test]]` whose file is
-# missing, it **refuses to parse the manifest**, so an implementer adding a
-# stanza for its partner's not-yet-written file commits a tree on which no
-# gate can run at all (working rule 15).
 [[test]]
 name = "story_path"
 required-features = ["test-util"]
 
-# Slice R40-C (ruling 251's rekey obligations). Integrator-owned (working
-# rule 15), same reasoning as every stanza above.
 [[test]]
 name = "spec_rekey"
 required-features = ["test-util"]
@@ -328,14 +285,6 @@ required-features = ["test-util"]
 name = "story_rekey"
 required-features = ["test-util"]
 
-# Slice 8 (`compat/`). Integrator-owned (working rule 15): each names a file
-# written by a blind agent that did not exist when the others' worktrees were
-# cut, and cargo **refuses to parse** a manifest naming a missing test file.
-#
-# **[ruling 194]** Not cosmetic. There is no `autotests = false`, so cargo
-# auto-discovers each of these *without* its `required-features`, and the
-# feature-less `cargo test` gate fails outright -- it does not degrade --
-# until every stanza lands. Both test authors flagged this independently.
 [[test]]
 name = "story_compat"
 required-features = ["test-util", "sink"]
@@ -352,60 +301,33 @@ required-features = ["test-util", "tower"]
 name = "spec_compat"
 required-features = ["test-util", "sink"]
 
-# Round 41 (ruling 260). Appendix B's O53a/O53b, re-scoped from
-# pre-ratification gates to measured, pinned obligations: the ACK-loss-burst
-# simulation and the no-stall throughput floor. Same reasoning as every
-# stanza above — cargo auto-discovers the file *without* its
-# `required-features` unless the stanza names them (ruling 194), and the
-# feature-less `cargo test` gate then fails on `unresolved import
-# slither::testutil` rather than skipping the target.
 [[test]]
 name = "spec_ack_burst"
 required-features = ["test-util"]
 
-# ruling 265
 [[test]]
 name = "story_park"
 required-features = ["test-util"]
 
-# Ruling 284's public acceptance path drives the feature-gated in-memory
-# network at the platform clock horizon. Without the explicit stanza, Cargo
-# auto-discovers it in the feature-less gate and fails before it can skip.
 [[test]]
 name = "story_safe_arithmetic"
 required-features = ["test-util"]
 
 # ── Benchmarks ────────────────────────────────────────────────────────────
-# Throughput measurement, not a gate. Three things about this stanza are
-# load-bearing:
-#
-# `harness = false` — there is no `criterion` dependency, deliberately.
-# `cargo deny check` is a release gate and `Cargo.lock` is not committed, so
-# every run re-resolves from the index; criterion's ~40-crate dev tree is
-# that much more surface for a semver-compatible break, and it must hold the
-# 1.97 MSRV under `--all-targets` too. The benchmark reports min/median/max
-# itself. Revisit if these ever become regression gates.
-#
-# `test = false` — a bench target's `test` flag defaults to **true**, and
-# with `harness = false` that means `cargo test` would execute `main()` and
-# spend minutes moving 24 MiB through two endpoints on every gate run. The
-# compile is still checked, because `cargo build --all-features
-# --all-targets` is itself a gate.
-#
-# `required-features` — it drives two endpoints over `testutil::Network`.
-# The same auto-discovery trap ruling 194 recorded for `[[test]]` applies:
-# without the stanza, cargo would discover the file *without* its features
-# and the feature-less build would fail outright rather than skip it.
+# Throughput measurement, not a gate (docs/performance.md).
+# `harness = false`: there is no `criterion` dependency, deliberately —
+# every run re-resolves from the index, so a large dev tree is more surface
+# for a semver-compatible break, and it must hold the MSRV under
+# `--all-targets`. The benchmark reports min/median/max itself.
+# `test = false`: with `harness = false`, `cargo test` would otherwise run
+# `main()` on every test run; `cargo build --all-targets` still compiles it.
+# `required-features`: it drives two endpoints over `testutil::Network`.
 [[bench]]
 name = "throughput"
 harness = false
 test = false
 required-features = ["test-util"]
 
-# Ruling 259(viii) — the flow-control `Config` knob, end to end: the two
-# ratified windows as the observed defaults, the raise measured on both
-# birth paths, and §9.8's message bound held still while they move.
-# Drives two endpoints over `testutil`, so `test-util` like its neighbours.
 [[test]]
 name = "story_reassembly"
 required-features = ["test-util"]
@@ -414,28 +336,10 @@ required-features = ["test-util"]
 name = "story_flow"
 required-features = ["test-util"]
 
-# Gap slice C — G7's traced clauses (S25/ruling 49, S30/ruling 59). Drives
-# two endpoints over `testutil` and installs `testutil::Capture`, so
-# `test-util` like its neighbours.
-#
-# **[ruling 194]** Landed live rather than commented out, and this file is
-# the one exception to that rule's shape: a commented-out stanza is the same
-# thing as no stanza, and *no* stanza is exactly the failure ruling 194
-# records — cargo auto-discovers `tests/story_traced.rs` **without** its
-# `required-features` and the feature-less `cargo test` gate fails on
-# `unresolved import slither::testutil` rather than skipping the target.
-# Measured on this tree before the stanza was added, not assumed. The file
-# it names is committed in the same commit, so the manifest never parses
-# against a missing file.
 [[test]]
 name = "story_traced"
 required-features = ["test-util"]
 
-# Gap slice A (S8/S10/S24) and B (S22 clause 4) — both drive `testutil`
-# endpoints. Stanzas added by the integrator: working rule 15 makes this
-# manifest the integrator's file, and both authors reported the missing
-# stanza as a blocker rather than racing each other into one block
-# (ruling 194's auto-discovery trap, the slice-4b lesson).
 [[test]]
 name = "story_intro"
 required-features = ["test-util"]
@@ -448,60 +352,26 @@ required-features = ["test-util"]
 name = "story_wrong_static"
 required-features = ["test-util"]
 
-# §6.4's re-home walk (re-home walk contract, Part 8.2): the story tests
-# drive `testutil` endpoints. Added by the integrator (contract Part 8.0,
-# working rule 15; ruling 194's auto-discovery trap).
 [[test]]
 name = "story_rehome"
 required-features = ["test-util"]
 
-# Ruling 279's story coverage: the offered AES suite establishes and
-# carries traffic, and the same-curve mismatch dies at the probe, where
-# amended §2.2 says — not at mac1, which the old text claimed.
 [[test]]
 name = "story_suite"
 required-features = ["test-util"]
 
-# Ruling 280's pairing window: `channel_psk!`'s IKpsk1 pattern driven end to
-# end on the paused clock — the ceremony establishes and carries traffic, a
-# wrong key is refused at §6.1's ordinary 2 DH, and a stranger the window
-# holds no key for is dropped at **one** `es`. Needs `test-util` for
-# `Network`/`Tap`: the DH-cost assertions read `CountingIdentity`'s counter,
-# and the wire-length assertions read the fabric's tap.
 [[test]]
 name = "story_pairing"
 required-features = ["test-util"]
 
-# The curve-generic software identity (X25519, X448, P-384, P-521 beside
-# the reference P-256): §2.3's derived sizes and protocol names as literals,
-# §2.4's canonical encodings, RFC 7748 / RFC 5903 known answers, the P-256
-# regression pins, and the cross-curve length gate at 0 DH. Needs
-# `test-util`: the ephemeral pin and the length-gate tests drive endpoints
-# over `testutil::Network` and read `CountingIdentity`'s DH counter.
 [[test]]
 name = "spec_curves"
 required-features = ["test-util"]
 
-# S22 over the new curves on the paused clock: each establishes with
-# §6.1's ladder priced rung by rung, puts its literal INIT/RESP lengths on
-# the wire, carries a multi-datagram stream and datagrams, fails closed at
-# 0 DH against P-256 and against at least one other new curve (every pair's
-# lengths are compared in `spec_curves`), and runs `channel_psk!`'s IKpsk1.
 [[test]]
 name = "story_curves"
 required-features = ["test-util"]
 
-# The suite matrix: every <curve, cipher, hash, pattern> combination hiss
-# lets `channel!` / `channel_psk!` express (5 × 2 × 5 × 2 = 100), from one
-# table in `tests/matrix_support/mod.rs`. `matrix_noise` is tier 1 — name
-# and §2.3 sizes as literals, the Noise exchange through the public
-# `packet::Handshake` trait priced in DH, and every same-curve neighbour
-# differing in exactly one component rejected at 1 DH — over all 100. The
-# five `matrix_shell_<curve>` files are tier 2 — the paused-clock shell
-# story, the IKpsk1 wrong-key refusal, every one-component same-curve
-# sibling dying at the probe and the next curve dying pre-DH — split by
-# curve so the five crates compile in parallel. All need `test-util`
-# (`CountingIdentity`, `Network`, `Tap`; ruling 194).
 [[test]]
 name = "matrix_noise"
 required-features = ["test-util"]
@@ -530,27 +400,14 @@ required-features = ["test-util"]
 name = "story_local"
 required-features = ["test-util"]
 
-# The responder's PSK-mismatch log line through the public API on the
-# paused clock: a rotated PSK refused at `authenticate_with` leaves one WARN
-# line in the responder's log. Needs `test-util` for `Network` and the
-# trace capture (ruling 194's auto-discovery trap).
 [[test]]
 name = "story_psklog"
 required-features = ["test-util"]
 
-# S11: the published KEM surface, from outside the crate, on the paused
-# clock and on loopback UDP. Needs `test-util` for `Network` and
-# `FlakyPolicy` (ruling 194's auto-discovery trap).
 [[test]]
 name = "kem_public"
 required-features = ["test-util"]
 
-# S11b: the KEM suite matrix, every <parameter set, cipher, hash, pattern>
-# combination `kem_channel!` / `kem_channel_psk!` express (2 × 2 × 5 × 2 =
-# 40), from one table in `tests/matrix_kem_support/mod.rs` (which reuses
-# `tests/matrix_support`'s cipher and hash rows unedited). Split by
-# parameter set so the two crates compile in parallel. Both need
-# `test-util` for `Network` and `Tap` (ruling 194's auto-discovery trap).
 [[test]]
 name = "matrix_kem_768"
 required-features = ["test-util"]
@@ -559,17 +416,13 @@ required-features = ["test-util"]
 name = "matrix_kem_1024"
 required-features = ["test-util"]
 
-# S11b: KEM golden-wire vectors (the four pattern and parameter-set pairs on
-# AES-256-GCM/SHA-512), framing derived from SPEC.md and the Noise bytes
-# pinned as a regression lock. Needs `test-util` for `Network` and `Tap`.
 [[test]]
 name = "golden_wire_kem"
 required-features = ["test-util"]
 
-# Handshake transcripts: regenerates the two transcripts under
-# docs/spec/vectors/ (docs/spec/15-test-vectors.md, TV-11) and re-derives
-# every message and Data packet with an independent Noise computation. Needs
-# `test-util` for the in-memory network.
+# Regenerates the two transcripts under docs/spec/vectors/
+# (docs/spec/15-test-vectors.md, TV-11) and re-derives every message and
+# Data packet with an independent Noise computation.
 [[test]]
 name = "spec_transcripts"
 required-features = ["test-util"]

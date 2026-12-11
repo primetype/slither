@@ -100,9 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Via `slither::hiss`, `DatagramRecv::decrypt_at` reports counter `u64::MAX` as
   `DecryptionFailed` (was `NonceOverflow`).
 - A build that also names an older `eccoxide` minor now holds two copies of it.
-- The published crate contains `src/`, `README.md`, `CHANGELOG.md`, the two
-  licence files and `Cargo.toml`; the specification and the guide are read in
-  the repository.
+- The published crate contains `src/`, `README.md`, the two licence files and
+  `Cargo.toml`; the changelog, the specification and the guide are read in the
+  repository.
 
 ### Removed
 
