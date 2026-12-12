@@ -304,6 +304,10 @@ button[aria-pressed="true"] {
   font-weight: 600;
 }
 
+.h-scenario {
+  margin-top: 1rem;
+}
+
 .blurb {
   margin: 0.7rem 0 0;
   color: var(--note);

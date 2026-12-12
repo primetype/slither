@@ -23,26 +23,131 @@ import { argvFor } from "./wasm-run.js";
 
 const WASM_URL = "./slither-demo.wasm";
 
-const BLURBS = {
-  clean:
-    "Dial, handshake, one message each way on a bidirectional stream, " +
-    "clean close. Watch §6.2's staged accept: intro → claimed → proven → " +
-    "connection, with the Diffie–Hellman cost charged one rung at a time.",
-  lossy:
-    "The same application over a wire that drops packets. When msg1 dies, " +
-    "the initiator waits out REKEY_TIMEOUT and retransmits with a fresh " +
-    "ephemeral — so each retry costs two more DH operations, and the gaps " +
-    "on the axis are five seconds of protocol time each.",
-  duplicate:
-    "Every datagram may arrive twice. The session does not care: the " +
-    "second copy fails the replay window and is discarded, which slither " +
-    "reports on its slither::replay trace target. No session state moves.",
-  partition:
-    "Established, exchanging, and then the path disappears. Nothing is " +
-    "signalled, because there is nobody to signal. A keeps sending; every " +
-    "send succeeds and reaches no one; and the connection dies in silence " +
-    "on the liveness bound, twenty-five seconds later.",
+// What each handshake family is, in a sentence or two. Sizes and counts
+// are deliberately absent: the timeline and the counters report them from
+// the run.
+const FAMILY_BLURBS = {
+  classical:
+    "Noise IK on P-256 (ChaCha20-Poly1305, BLAKE2b). Each handshake " +
+    "message is one datagram, and the responder proves the dialler's key " +
+    "before it answers. The counter shows Diffie–Hellman operations.",
+  mlkem768:
+    "pqIK on ML-KEM-768, same cipher and hash. Each handshake message is " +
+    "too big for one datagram and travels as fragments; the responder can " +
+    "only check the key the dialler claims, answer, and wait for the " +
+    "dialler's first encrypted packet, the confirmation, to prove it. The " +
+    "counter shows encapsulations plus decapsulations.",
 };
+
+// One blurb per scenario and family. Where a sentence is true of both
+// families it is written once; where it is not, each family has its own.
+const BLURBS = {
+  clean: {
+    classical:
+      "Dial, handshake, one message each way on a bidirectional stream, " +
+      "clean close. Watch B's staged accept: intro → claimed → proven → " +
+      "connection, each rung a step the application takes, its " +
+      "Diffie–Hellman cost charged only when taken.",
+    mlkem768:
+      "Dial, handshake, one message each way on a bidirectional stream, " +
+      "clean close. Message 1 and message 2 cross as fragments. B's ladder " +
+      "has no proven rung: intro → claimed → checked → answered, and B's " +
+      "connection begins only when A's confirmation arrives.",
+  },
+  lossy: {
+    classical:
+      "The same application over a wire that drops packets. When message 1 " +
+      "dies, the dialler waits five seconds plus up to a third of a second " +
+      "of jitter and starts a new attempt with a fresh ephemeral key, so " +
+      "each retry costs Diffie–Hellman operations again. Message 2 is " +
+      "never repeated: a lost one is repaired by the next attempt.",
+    mlkem768:
+      "The same application over a wire that drops packets. Losing one " +
+      "fragment loses its whole message, and the dialler starts a new " +
+      "attempt with fresh keys 1 s after the first, then 2, 4, 8 … s " +
+      "apart, plus jitter. Once message 2 is through, a lost confirmation " +
+      "is resent 250 ms later, then after 500 ms, 1 s and 2 s.",
+  },
+  duplicate: {
+    classical:
+      "Every datagram may arrive twice. The session does not care: the " +
+      "second copy fails the replay window and is discarded, which slither " +
+      "reports on its slither::replay trace target. No session state moves.",
+    mlkem768:
+      "Every datagram may arrive twice. A repeated handshake fragment is " +
+      "ignored during reassembly, the first copy winning; a repeated " +
+      "encrypted packet fails the replay window and is discarded, which " +
+      "slither reports on its slither::replay trace target. No session " +
+      "state moves.",
+  },
+  partition: {
+    any:
+      "Established, exchanging, and then the path disappears. Nothing is " +
+      "signalled, because there is nobody to signal. A keeps sending; every " +
+      "send succeeds and reaches no one; and the connection dies in silence " +
+      "on the liveness bound, twenty-five seconds later.",
+  },
+  crossed: {
+    classical:
+      "A and B each sit behind a NAT that drops what it has not asked for, " +
+      "and dial each other at the same instant, as they would once a third " +
+      "party had told each the other's address and key. The first message " +
+      "1 into a closed NAT dies; the next crosses its peer's own dial. Both " +
+      "compare the two static keys as byte strings: the smaller side keeps " +
+      "its dial and is the initiator, the larger drops its dial and " +
+      "answers. One connection, and both applications get it.",
+    mlkem768:
+      "A and B each sit behind a NAT that drops what it has not asked for, " +
+      "and dial each other at the same instant, as they would once a third " +
+      "party had told each the other's address and key. The first message " +
+      "1 into a closed NAT dies. Both compare the two static keys as byte " +
+      "strings: the smaller side does not answer a crossing message 1, the " +
+      "larger answers and keeps dialling until the session it answered is " +
+      "confirmed. The first session confirmed is kept: one connection, and " +
+      "both applications get it.",
+  },
+  roaming: {
+    any:
+      "Established and talking, then B's address changes: a new network, " +
+      "or its NAT handing out a new port. B speaks first from the new " +
+      "address, because a connection follows its peer only on " +
+      "authenticated, fresh traffic. A re-homes, checks the new path with " +
+      "a PATH_CHALLENGE (the slither::roam traces), and the conversation " +
+      "carries on without a new handshake.",
+  },
+};
+
+function blurbFor(name, fam) {
+  const b = BLURBS[name] || {};
+  return b[fam] ?? b.any ?? "";
+}
+
+// The badges under each peer: the rungs that side's application climbs.
+// The responder's ladder is where the two families differ.
+function laddersFor(name, fam) {
+  if (name === "crossed") {
+    return { a: ["dial", "established"], b: ["dial", "established"] };
+  }
+  return {
+    a: ["dial", "established"],
+    b:
+      fam === "mlkem768"
+        ? ["intro", "claimed", "checked", "answered", "connection"]
+        : ["intro", "claimed", "proven", "connection"],
+  };
+}
+
+const BADGE_LABEL = { established: "connection" };
+
+function rolesFor(name) {
+  if (name === "crossed") {
+    return { a: "A — dials B, behind a NAT", b: "B — dials A, behind a NAT" };
+  }
+  if (name === "roaming") {
+    return { a: "A — the dialler", b: "B — the responder, on the move" };
+  }
+  return { a: "A — the dialler", b: "B — the responder" };
+}
 
 // ── layout constants ───────────────────────────────────────────────────
 const ROW = 26; // minimum vertical space per event
@@ -72,6 +177,12 @@ const controls = {
 // ── state ──────────────────────────────────────────────────────────────
 let worker = null;
 let scenario = "clean";
+let family = "classical";
+let badgeEls = { a: [], b: [] };
+// What the loaded run was: the page's selection may already have moved on
+// while a run is in flight, and the log must describe the run it shows.
+let runFamily = "classical";
+let runScenario = "clean";
 let events = [];
 let rows = [];
 let contentHeight = 0;
@@ -157,6 +268,7 @@ function run() {
   const id = ++runId;
   const args = argvFor({
     scenario,
+    family,
     seed: Number(controls.seed.value) || 0,
     loss: Number(controls.loss.value) / 100,
     duplicate: Number(controls.duplicate.value) / 100,
@@ -183,6 +295,11 @@ function load(lines, meta) {
     }
   }
   summary = meta;
+  const first = events.find((e) => e.kind === "run");
+  if (first) {
+    runFamily = first.family;
+    runScenario = first.scenario;
+  }
   layout();
   head = 0;
   // -2, not -1: `indexAt(0)` is -1 (nothing has been reached yet), so
@@ -291,7 +408,12 @@ function draw() {
         drawPacket(e, rows[i], y, xa, xb, cssW);
         break;
       case "stage":
-        drawPill(e.stage, e.side === "a" ? xa : xb, y, theme.stroke);
+        drawPill(
+          e.stage,
+          e.side === "a" ? xa : xb,
+          y,
+          /refused/.test(e.stage) ? theme.bad : theme.stroke,
+        );
         break;
       case "app":
         drawApp(e, e.side === "a" ? xa : xb, y);
@@ -307,6 +429,45 @@ function draw() {
         break;
       case "note":
         drawCentred(e.text, y, xa, xb, theme.note);
+        break;
+      case "keys":
+        drawCentred(
+          "static keys A " +
+            e.a.split(" ")[0] +
+            "  B " +
+            e.b.split(" ")[0] +
+            " · " +
+            e.smaller.toUpperCase() +
+            "'s is the smaller",
+          y,
+          xa,
+          xb,
+          theme.note,
+        );
+        break;
+      case "roles":
+        drawCentred(
+          (e.same_session ? "one connection, one session" : "TWO SESSIONS") +
+            " · initiator " +
+            e.initiator.toUpperCase() +
+            " · A via " +
+            e.route_a +
+            ", B via " +
+            e.route_b,
+          y,
+          xa,
+          xb,
+          e.same_session ? theme.good : theme.bad,
+        );
+        break;
+      case "peer_addr":
+        drawCentred(
+          e.side.toUpperCase() + " now sends to " + e.after + " (was " + e.before + ")",
+          y,
+          xa,
+          xb,
+          theme.good,
+        );
         break;
       case "end":
         drawCentred(
@@ -340,21 +501,36 @@ function drawPacket(e, rowY, y, xa, xb, cssW) {
   const from = e.from === "a" ? xa : xb;
   const to = e.from === "a" ? xb : xa;
   const p = clamp((head - rowY) / FLIGHT, 0, 1);
-  const dead = e.fate === "lost" ? 0.5 : e.fate === "blackholed" ? 0.22 : 1;
+  // How far a datagram gets: a lost one dies mid-flight, a blackholed one
+  // barely leaves, one a NAT turns away reaches the far side's edge, and
+  // one sent to an address nobody holds any more goes half way to nowhere.
+  const dead =
+    e.fate === "lost"
+      ? 0.5
+      : e.fate === "blackholed"
+        ? 0.22
+        : e.fate === "filtered"
+          ? 0.86
+          : e.fate === "unrouted"
+            ? 0.5
+            : 1;
   const q = Math.min(p, dead);
   const tip = from + (to - from) * q;
 
+  const handshake = HANDSHAKE_TYPES.has(e.type);
   const colour =
     e.fate === "lost"
       ? theme.bad
-      : e.fate === "blackholed"
+      : e.fate === "blackholed" || e.fate === "unrouted"
         ? theme.note
-        : e.type === "init" || e.type === "resp"
-          ? theme.stroke
-          : theme.data;
+        : e.fate === "filtered"
+          ? theme.warn
+          : handshake || e.type === "confirm"
+            ? theme.stroke
+            : theme.data;
 
   ctx.strokeStyle = colour;
-  ctx.lineWidth = e.type === "init" || e.type === "resp" ? 2 : 1.4;
+  ctx.lineWidth = handshake ? 2 : e.type === "confirm" ? 1.8 : 1.4;
   ctx.setLineDash(e.copy > 0 ? [3, 3] : []);
   ctx.beginPath();
   ctx.moveTo(from, y);
@@ -390,18 +566,37 @@ function drawPacket(e, rowY, y, xa, xb, cssW) {
   }
 
   const name =
-    (e.type === "init"
-      ? "msg1"
-      : e.type === "resp"
-        ? "msg2"
-        : e.type) +
+    packetName(e) +
     " · " +
     e.len +
     "B" +
-    (e.copy > 0 ? " (copy)" : "");
+    (e.copy > 0 ? " (copy)" : "") +
+    (e.fate === "filtered"
+      ? " · NAT drops it"
+      : e.fate === "unrouted"
+        ? " · nobody there"
+        : "");
   ctx.fillStyle = theme.note;
   ctx.textAlign = e.from === "a" ? "left" : "right";
   ctx.fillText(name, from + (e.from === "a" ? 8 : -8), y - 9);
+}
+
+const HANDSHAKE_TYPES = new Set(["init", "resp", "init_frag", "resp_frag"]);
+
+/** The timeline's name for a datagram, from its type byte and header. */
+function packetName(e) {
+  switch (e.type) {
+    case "init":
+      return "msg1";
+    case "resp":
+      return "msg2";
+    case "init_frag":
+      return "msg1 frag " + e.frag;
+    case "resp_frag":
+      return "msg2 frag " + e.frag;
+    default:
+      return e.type;
+  }
 }
 
 function drawPill(text, x, y, colour) {
@@ -433,13 +628,25 @@ function drawTrace(e, y, xa, xb) {
   const colour = short === "replay" ? theme.warn : theme.note;
   ctx.fillStyle = colour;
   ctx.textAlign = "center";
-  ctx.fillText(short + " · " + trunc(e.message, 52), (xa + xb) / 2, y);
+  const line = short + " · " + e.message;
+  ctx.fillText(trunc(line, centredChars()), (xa + xb) / 2, y);
 }
 
 function drawCentred(text, y, xa, xb, colour) {
   ctx.fillStyle = colour;
   ctx.textAlign = "center";
-  ctx.fillText(trunc(text, 78), (xa + xb) / 2, y);
+  ctx.fillText(trunc(text, centredChars()), (xa + xb) / 2, y);
+}
+
+/**
+ * How many characters a centred line may take: the width between the
+ * gutter and the right edge, in the monospace face's advance. A fixed
+ * count cut the tie-break traces, which are the crossed dial's whole
+ * explanation, on any screen wide enough to show them.
+ */
+function centredChars() {
+  const advance = ctx.measureText("m").width || 6.6;
+  return Math.max(24, Math.floor((canvas.clientWidth - GUTTER - 24) / advance));
 }
 
 function drawBand(text, y, x0, x1) {
@@ -453,7 +660,8 @@ function drawBand(text, y, x0, x1) {
   ctx.setLineDash([]);
   ctx.fillStyle = theme.bad;
   ctx.textAlign = "left";
-  ctx.fillText(" " + trunc(text, 60), x0 + 6, y - 9);
+  const room = Math.floor((x1 - x0 - 12) / (ctx.measureText("m").width || 6.6));
+  ctx.fillText(" " + trunc(text, Math.max(24, room)), x0 + 6, y - 9);
 }
 
 function roundRect(x, y, w, h, r) {
@@ -474,53 +682,60 @@ function syncPanels() {
   lastIndex = idx;
 
   const seen = events.slice(0, idx + 1);
-  const badges = {};
+  const badges = { a: {}, b: {} };
   const counters = {
     datagrams: 0,
     lost: 0,
     dup: 0,
-    retx: 0,
-    dha: 0,
-    dhb: 0,
+    hsBytes: 0,
+    opa: 0,
+    opb: 0,
     dead: {},
   };
+  // Attempts per side: an attempt is one message 1, i.e. one `init` or
+  // one fragment 0 of a fragmented message 1.
+  const attempts = { a: 0, b: 0 };
+  // Addresses start where the run's topology puts them, whether or not
+  // the playhead has reached that row yet, and follow moves it has passed.
+  const topology = events.find((e) => e.kind === "topology");
+  const addr = { a: topology?.a ?? null, b: topology?.b ?? null };
   let vt = 0;
-  let inits = 0;
   for (const e of seen) {
     vt = e.t_us;
     if (e.kind === "tx") {
       if (e.copy === 0) counters.datagrams += 1;
       if (e.fate === "lost") counters.lost += 1;
       if (e.copy > 0) counters.dup += 1;
-      if (e.type === "init") inits += 1;
+      if (e.copy === 0 && HANDSHAKE_TYPES.has(e.type)) counters.hsBytes += e.len;
+      if (e.copy === 0 && (e.type === "init" || (e.type === "init_frag" && e.frag === 0))) {
+        attempts[e.from] += 1;
+      }
     } else if (e.kind === "stage") {
-      badges[e.stage] = true;
-      counters.dha = e.dhs.a;
-      counters.dhb = e.dhs.b;
+      if (badges[e.side]) badges[e.side][e.stage] = true;
+      counters.opa = e.ops.a;
+      counters.opb = e.ops.b;
     } else if (e.kind === "lost") {
       counters.dead[e.side] = true;
+    } else if (e.kind === "moved") {
+      addr[e.side] = e.to;
     }
   }
-  counters.retx = Math.max(0, inits - 1);
+  const retx = Math.max(0, attempts.a - 1) + Math.max(0, attempts.b - 1);
 
-  for (const el of document.querySelectorAll(".badge")) {
-    const stage = el.dataset.stage;
-    el.classList.toggle("on", !!badges[stage]);
+  for (const side of ["a", "b"]) {
+    for (const el of badgeEls[side]) {
+      el.classList.toggle("on", !!badges[side][el.dataset.stage]);
+      el.classList.toggle("dead", !!counters.dead[side]);
+    }
+    if (addr[side]) $("addr-" + side).textContent = addr[side];
   }
-  const deadA = counters.dead.a;
-  const deadB = counters.dead.b;
-  document
-    .querySelectorAll("#ladder-a .badge")
-    .forEach((el) => el.classList.toggle("dead", !!deadA));
-  document
-    .querySelectorAll("#ladder-b .badge")
-    .forEach((el) => el.classList.toggle("dead", !!deadB));
 
   $("m-datagrams").textContent = counters.datagrams;
   $("m-lost").textContent = counters.lost;
   $("m-dup").textContent = counters.dup;
-  $("m-dh").textContent = counters.dha + " / " + counters.dhb;
-  $("m-retx").textContent = counters.retx;
+  $("m-dh").textContent = counters.opa + " / " + counters.opb;
+  $("m-hs").textContent = formatBytes(counters.hsBytes);
+  $("m-retx").textContent = retx;
   $("m-virtual").textContent = formatTime(vt);
   $("m-wall").textContent = (summary.wallMs ?? 0) + " ms";
   $("vtime").textContent = formatTime(vt);
@@ -574,13 +789,33 @@ function renderLog(idx) {
 function describe(e) {
   switch (e.kind) {
     case "run":
-      return `run ${e.scenario} seed=${e.seed} loss=${e.loss} dup=${e.duplicate}`;
+      return `run ${e.scenario} on ${e.family} seed=${e.seed} loss=${e.loss} dup=${e.duplicate}`;
     case "topology":
       return `a=${e.a} b=${e.b}`;
     case "stage":
-      return `${e.side}: ${e.stage}   dh a=${e.dhs.a} b=${e.dhs.b}`;
+      return (
+        `${e.side}: ${e.stage}   ${opsLabel(runFamily)} a=${e.ops.a} b=${e.ops.b}` +
+        (e.route ? `   via ${e.route}` : "") +
+        (e.error ? `   ${e.error}` : "")
+      );
     case "tx":
-      return `${e.from}→${e.to}  ${e.type} ${e.len}B  ${e.fate}${e.copy ? " (copy)" : ""}`;
+      return (
+        `${e.from}→${e.to}  ${packetName(e)} ${e.len}B  ${e.fate}${e.copy ? " (copy)" : ""}` +
+        (e.fate === "filtered" || e.fate === "unrouted" || runScenario === "roaming"
+          ? `  ${e.src} → ${e.dst}`
+          : "")
+      );
+    case "keys":
+      return `static keys: a=${e.a} b=${e.b}, smaller: ${e.smaller}`;
+    case "roles":
+      return (
+        `one connection each side, same session: ${e.same_session}; ` +
+        `initiator ${e.initiator}; a via ${e.route_a}, b via ${e.route_b}`
+      );
+    case "moved":
+      return `${e.side}: address ${e.from} → ${e.to}`;
+    case "peer_addr":
+      return `${e.side}: sends to ${e.after} (was ${e.before})`;
     case "trace":
       return `${e.target}  ${e.message}${fieldsOf(e)}`;
     case "app":
@@ -595,7 +830,7 @@ function describe(e) {
       return `stderr: ${e.text}`;
     case "end":
       return e.ok
-        ? `end — ${e.sent} sent, ${e.lost} lost, ${e.duplicated} duplicated, ${e.blackholed} blackholed, ${e.wall_us / 1000} ms wall`
+        ? `end — ${e.sent} sent, ${e.lost} lost, ${e.duplicated} duplicated, ${e.blackholed} blackholed, ${e.dropped} dropped by the topology, ${e.wall_us / 1000} ms wall`
         : `end — FAILED: ${e.error}`;
     case "error":
       return `error: ${e.message}`;
@@ -613,16 +848,21 @@ function fieldsOf(e) {
 // ── controls ───────────────────────────────────────────────────────────
 
 function wireControls() {
-  $("blurb").textContent = BLURBS[scenario];
+  renderSelection();
 
   for (const btn of document.querySelectorAll("#scenarios button")) {
     btn.addEventListener("click", () => {
       scenario = btn.dataset.scenario;
-      for (const other of document.querySelectorAll("#scenarios button")) {
-        other.setAttribute("aria-pressed", String(other === btn));
-      }
-      $("blurb").textContent = BLURBS[scenario];
-      applyPreset(scenario);
+      renderSelection();
+      applyPreset(scenario, family);
+      run();
+    });
+  }
+  for (const btn of document.querySelectorAll("#families button")) {
+    btn.addEventListener("click", () => {
+      family = btn.dataset.family;
+      renderSelection();
+      applyPreset(scenario, family);
       run();
     });
   }
@@ -682,14 +922,60 @@ function wireControls() {
   }
 }
 
-/** Each scenario arrives with the settings that make it show its point. */
-function applyPreset(name) {
-  const preset = {
-    clean: { loss: 0, duplicate: 0, delay: 0, jitter: 0, seed: 6 },
-    lossy: { loss: 35, duplicate: 0, delay: 0, jitter: 0, seed: 6 },
-    duplicate: { loss: 0, duplicate: 60, delay: 0, jitter: 0, seed: 3 },
-    partition: { loss: 0, duplicate: 0, delay: 0, jitter: 0, seed: 5 },
-  }[name];
+/** Pressed buttons, blurbs, peer titles, ladders and counter labels. */
+function renderSelection() {
+  for (const b of document.querySelectorAll("#scenarios button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.scenario === scenario));
+  }
+  for (const b of document.querySelectorAll("#families button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.family === family));
+  }
+  $("blurb").textContent = blurbFor(scenario, family);
+  $("family-blurb").textContent = FAMILY_BLURBS[family];
+  $("k-ops").textContent = opsLabel(family) + " · a / b";
+  const roles = rolesFor(scenario);
+  const ladders = laddersFor(scenario, family);
+  for (const side of ["a", "b"]) {
+    $("who-" + side).textContent = roles[side];
+    const box = $("ladder-" + side);
+    box.textContent = "";
+    badgeEls[side] = ladders[side].map((stage) => {
+      const span = document.createElement("span");
+      span.className = "badge";
+      span.dataset.stage = stage;
+      span.textContent = BADGE_LABEL[stage] ?? stage;
+      box.appendChild(span);
+      return span;
+    });
+  }
+  // A new selection invalidates the panels until its run arrives.
+  lastIndex = -2;
+}
+
+function opsLabel(fam) {
+  return fam === "mlkem768" ? "KEM ops" : "DH ops";
+}
+
+/**
+ * Each scenario arrives with the settings that make it show its point, on
+ * the family selected. The lossy presets differ because the families
+ * differ: an ML-KEM handshake is five datagrams and a confirmation where a
+ * classical one is two, so the same loss rate fails it far more often; at
+ * 25 % on seed 136 it loses a whole first attempt and then two
+ * confirmations, which is the schedule worth watching.
+ */
+function applyPreset(name, fam) {
+  const base = { loss: 0, duplicate: 0, delay: 0, jitter: 0 };
+  const presets = {
+    clean: { seed: 6 },
+    lossy:
+      fam === "mlkem768" ? { loss: 25, seed: 136 } : { loss: 35, seed: 6 },
+    duplicate: { duplicate: 60, seed: 3 },
+    partition: { seed: 5 },
+    crossed: { seed: 6 },
+    roaming: { seed: 6 },
+  };
+  const preset = presets[name] && { ...base, ...presets[name] };
   if (!preset) return;
   controls.loss.value = preset.loss;
   controls.duplicate.value = preset.duplicate;
@@ -700,6 +986,10 @@ function applyPreset(name) {
   $("duplicate-out").textContent = preset.duplicate + "%";
   $("delay-out").textContent = preset.delay + " ms";
   $("jitter-out").textContent = preset.jitter + " ms";
+}
+
+function formatBytes(n) {
+  return n >= 10000 ? (n / 1024).toFixed(1) + " KiB" : n + " B";
 }
 
 // ── helpers ────────────────────────────────────────────────────────────

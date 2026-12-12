@@ -4,8 +4,8 @@
 //!
 //! Three producers write timeline events: the scenario body (stage
 //! transitions, application I/O), [`crate::wire::ObservedWire`] (one event
-//! per datagram copy) and [`crate::trace`]'s `tracing` subscriber (§18.2's
-//! five targets). The UI animates them on one axis, so they have to share
+//! per datagram copy) and [`crate::trace`]'s `tracing` subscriber (slither's
+//! five trace targets). The UI animates them on one axis, so they have to share
 //! one monotonic `seq` and one clock reading. Separate logs merged later
 //! would put the merge — and therefore the ordering bug — in JavaScript.
 //!
@@ -49,6 +49,9 @@ pub struct Counters {
     pub duplicated: u64,
     /// Sends swallowed by a demo-side blackhole (`Ok`, nothing delivered).
     pub blackholed: u64,
+    /// Sends the topology refused: to an address nobody holds, or turned
+    /// away by the receiver's simulated NAT.
+    pub dropped: u64,
 }
 
 impl Log {

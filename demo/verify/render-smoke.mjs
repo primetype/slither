@@ -136,21 +136,26 @@ for (const [id, v] of [
   el(id).value = v;
 }
 
-const scenarioButtons = ["clean", "lossy", "duplicate", "partition"].map((s) => {
+const SCENARIOS = ["clean", "lossy", "duplicate", "partition", "crossed", "roaming"];
+const scenarioButtons = SCENARIOS.map((s) => {
   const b = new El("button", "btn-" + s);
   b.dataset.scenario = s;
   return b;
 });
-const badges = [
-  ...["dial", "established"].map((s) => tagBadge(s, "a")),
-  ...["intro", "claimed", "proven", "connection"].map((s) => tagBadge(s, "b")),
-];
-function tagBadge(stage, side) {
-  const b = new El("span", "badge-" + side + "-" + stage);
-  b.dataset.stage = stage;
-  b._side = side;
+const familyButtons = ["classical", "mlkem768"].map((f) => {
+  const b = new El("button", "fam-" + f);
+  b.dataset.family = f;
   return b;
-}
+});
+const button = (name) => scenarioButtons[SCENARIOS.indexOf(name)];
+
+// The ladder badges are built by app.js itself, into the two ladder
+// boxes, from the scenario and family selected.
+const lit = (side) =>
+  el("ladder-" + side)
+    .children.filter((b) => b.classList.contains("on"))
+    .map((b) => b.dataset.stage);
+const shown = (side) => el("ladder-" + side).children.map((b) => b.dataset.stage);
 
 const document = {
   documentElement: new El("html"),
@@ -163,9 +168,7 @@ const document = {
   },
   querySelectorAll: (sel) => {
     if (sel === "#scenarios button") return scenarioButtons;
-    if (sel === ".badge") return badges;
-    if (sel === "#ladder-a .badge") return badges.filter((b) => b._side === "a");
-    if (sel === "#ladder-b .badge") return badges.filter((b) => b._side === "b");
+    if (sel === "#families button") return familyButtons;
     return [];
   },
 };
@@ -288,43 +291,118 @@ const dh = el("m-dh").textContent;
 if (/^\d+ \/ \d+$/.test(dh) && dh !== "0 / 0") pass(`DH counter reads ${dh}`);
 else fail(`DH counter reads "${dh}"`);
 
-const lit = badges.filter((b) => b.classList.contains("on")).map((b) => b.dataset.stage);
-if (lit.length >= 4) pass(`staged-accept badges lit: ${lit.join(", ")}`);
-else fail(`only ${lit.length} badges lit: ${lit.join(", ")}`);
+const litB = lit("b");
+if (litB.join() === "intro,claimed,proven,connection")
+  pass(`staged-accept badges lit: ${litB.join(", ")}`);
+else fail(`responder badges lit: ${litB.join(", ")} of ${shown("b").join(", ")}`);
 
 if (el("status").textContent.includes("never waited on a real clock"))
   pass(`status line: "${el("status").textContent}"`);
 else fail(`status line is "${el("status").textContent}"`);
 
+/** Let a click's run arrive, then pump `n` frames; returns how many ran. */
+async function pump(n) {
+  for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
+  let ran = 0;
+  for (let i = 0; i < n; i++) {
+    const fn = frameQueue.shift();
+    if (!fn) {
+      await new Promise((r) => setTimeout(r, 1));
+      continue;
+    }
+    clock += 33;
+    try {
+      fn(clock);
+      ran += 1;
+    } catch (e) {
+      fail("a frame threw: " + e.message);
+      break;
+    }
+    await Promise.resolve();
+  }
+  return ran;
+}
+
+/** Jump the playhead to the end of the run, as the scrubber does. */
+async function toEnd() {
+  el("scrub").value = "1000";
+  el("scrub").dispatch("input");
+  return pump(3);
+}
+
 // Switching scenarios must re-run, not wedge. Click "lossy" and pump on.
 console.log("\nswitching scenario to lossy");
-scenarioButtons[1].dispatch("click");
-for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
-let more = 0;
-for (let i = 0; i < 200; i++) {
-  const fn = frameQueue.shift();
-  if (!fn) {
-    await new Promise((r) => setTimeout(r, 1));
-    continue;
-  }
-  clock += 33;
-  try {
-    fn(clock);
-    more += 1;
-  } catch (e) {
-    fail("a frame threw after switching scenario: " + e.message);
-    break;
-  }
-  await Promise.resolve();
-}
+button("lossy").dispatch("click");
+const more = await pump(200);
 // Not `pass(more)`: a wedged page yields zero frames, and a check that
 // reports whatever number it finds passes on exactly the failure it exists
 // to catch.
 if (more > 50) pass(`${more} further frames after the scenario switch`);
 else fail(`only ${more} frames after the scenario switch — the page wedged`);
+await toEnd();
 const retx = Number(el("m-retx").textContent);
 if (retx > 0) pass(`handshake retries counter reached ${retx} on the lossy run`);
 else fail(`handshake retries counter is ${el("m-retx").textContent} on a lossy run`);
+const classicalBytes = parseInt(el("m-hs").textContent, 10);
+
+// The family switch: same scenario, the other handshake.
+console.log("\nswitching family to ML-KEM-768");
+familyButtons[1].dispatch("click");
+if ((await pump(60)) > 30) pass("frames keep coming after the family switch");
+else fail("the page wedged after the family switch");
+await toEnd();
+if (el("k-ops").textContent === "KEM ops · a / b") pass(`counter label reads "${el("k-ops").textContent}"`);
+else fail(`counter label reads "${el("k-ops").textContent}"`);
+if (shown("b").join() === "intro,claimed,checked,answered,connection")
+  pass(`the ML-KEM ladder is shown: ${shown("b").join(", ")}`);
+else fail(`the responder ladder shown is ${shown("b").join(", ")}`);
+if (lit("b").includes("answered") && lit("b").includes("connection"))
+  pass(`ML-KEM badges lit: ${lit("b").join(", ")}`);
+else fail(`ML-KEM badges lit: ${lit("b").join(", ")}`);
+// The counter is summed from the run's datagrams, so the families can only
+// differ here if the two runs did.
+const kemBytes = parseInt(el("m-hs").textContent, 10);
+if (kemBytes > 5 * classicalBytes)
+  pass(`handshake bytes: ${kemBytes} on ML-KEM against ${classicalBytes} on classical`);
+else fail(`handshake bytes: ${kemBytes} on ML-KEM against ${classicalBytes} on classical`);
+const logText = el("log").children.map((c) => c.children.map((k) => k.textContent).join("")).join("\n");
+if (/msg1 frag 0/.test(logText) && /confirm/.test(logText))
+  pass("the event log names fragments and the confirmation");
+else fail("the event log does not name fragments or the confirmation");
+if (/ML-KEM|fragments/.test(el("family-blurb").textContent)) pass("the family blurb follows the switch");
+else fail(`family blurb: "${el("family-blurb").textContent}"`);
+
+// The two new scenarios, on the family now selected.
+console.log("\ncrossed dial on ML-KEM-768");
+button("crossed").dispatch("click");
+await pump(30);
+await toEnd();
+if (shown("a").join() === "dial,established" && lit("a").includes("established") && lit("b").includes("established"))
+  pass(`both sides lit their one connection: a ${lit("a").join(",")} · b ${lit("b").join(",")}`);
+else fail(`crossed badges: a ${lit("a").join(",")} · b ${lit("b").join(",")}`);
+if (/dials A/.test(el("who-b").textContent)) pass(`peer title: "${el("who-b").textContent}"`);
+else fail(`peer title: "${el("who-b").textContent}"`);
+
+console.log("\nroaming on ML-KEM-768");
+button("roaming").dispatch("click");
+await pump(30);
+await toEnd();
+if (el("addr-b").textContent === "10.0.0.3:4002") pass(`B's address panel moved to ${el("addr-b").textContent}`);
+else fail(`B's address panel reads ${el("addr-b").textContent}`);
+
+// And back to the classical family on the roaming scenario: the panel
+// must not keep the moved address from a previous run when replayed from
+// the start.
+console.log("\nroaming on classical, replayed from the start");
+familyButtons[0].dispatch("click");
+await pump(3);
+el("scrub").value = "0";
+el("scrub").dispatch("input");
+await pump(3);
+if (el("addr-b").textContent === "10.0.0.2:4002") pass("B's address panel is back at 10.0.0.2:4002 at the start of the run");
+else fail(`at the start of the run B's address panel reads ${el("addr-b").textContent}`);
+if (el("k-ops").textContent === "DH ops · a / b") pass("counter label is back to DH ops");
+else fail(`counter label reads "${el("k-ops").textContent}"`);
 
 console.log(failures === 0 ? "\nALL CHECKS PASSED" : `\n${failures} CHECK(S) FAILED`);
 exit(failures === 0 ? 0 : 1);

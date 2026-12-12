@@ -8,10 +8,10 @@
 //! # The browser cannot send UDP, and this does not pretend otherwise
 //!
 //! Both endpoints are in one process, talking over slither's own in-memory
-//! datagram fabric (`testutil::Network`, SPEC.md §16.10). That is not a
-//! workaround invented for the demo — it is how every one of slither's
-//! flow tests runs, on the same paused clock, and it is the reason the
-//! protocol is testable without a kernel at all.
+//! datagram fabric (`testutil::Network`). That is not a workaround invented
+//! for the demo — it is how every one of slither's flow tests runs, on the
+//! same paused clock, and it is the reason the protocol is testable without
+//! a kernel at all (docs/how-it-works.md, HOW-9).
 //!
 //! # Virtual time
 //!
@@ -22,6 +22,7 @@
 //! parks on a real timer**, so the WASI shim's `poll_oneoff` (a busy-wait
 //! spin loop in `browser_wasi_shim`) is never called.
 
+mod family;
 mod log;
 mod scenarios;
 mod sim;
@@ -31,7 +32,7 @@ mod wire;
 use std::time::Duration;
 
 use crate::log::{Log, jstr};
-use crate::scenarios::Params;
+use crate::scenarios::{FAMILIES, Params, SCENARIOS};
 
 fn main() {
     let params = match parse(std::env::args().skip(1)) {
@@ -56,7 +57,7 @@ fn main() {
         .build()
         .expect("a current-thread tokio runtime");
 
-    // The shell is a `!Send` actor spawned with `spawn_local` (§16.3), so
+    // The shell is a `!Send` actor spawned with `spawn_local`, so
     // everything runs inside a `LocalSet`.
     let local = tokio::task::LocalSet::new();
     let wall = std::time::Instant::now();
@@ -75,8 +76,9 @@ fn main() {
         log.emit(
             "run",
             &format!(
-                r#""scenario":{},"seed":{},"loss":{},"duplicate":{},"delay_us":{},"jitter_us":{},"message":{}"#,
+                r#""scenario":{},"family":{},"seed":{},"loss":{},"duplicate":{},"delay_us":{},"jitter_us":{},"message":{}"#,
                 jstr(&params.scenario),
+                jstr(&params.family),
                 params.seed,
                 params.loss,
                 params.duplicate,
@@ -89,8 +91,8 @@ fn main() {
         let c = log.counters();
         let wall_us = wall.elapsed().as_micros();
         let totals = format!(
-            r#""wall_us":{wall_us},"sent":{},"delivered":{},"lost":{},"duplicated":{},"blackholed":{}"#,
-            c.sent, c.delivered, c.lost, c.duplicated, c.blackholed
+            r#""wall_us":{wall_us},"sent":{},"delivered":{},"lost":{},"duplicated":{},"blackholed":{},"dropped":{}"#,
+            c.sent, c.delivered, c.lost, c.duplicated, c.blackholed, c.dropped
         );
         match result {
             Ok(()) => {
@@ -114,11 +116,12 @@ fn main() {
 
 /// `--key value` pairs, all optional.
 ///
-/// Hand-rolled rather than `clap`: six flags, and every kilobyte of this
+/// Hand-rolled rather than `clap`: eight flags, and every kilobyte of this
 /// binary is downloaded by a visitor.
 fn parse(args: impl Iterator<Item = String>) -> Result<Params, String> {
     let mut p = Params {
         scenario: "clean".to_owned(),
+        family: "classical".to_owned(),
         seed: 0xC0FFEE,
         loss: 0.0,
         duplicate: 0.0,
@@ -134,7 +137,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Params, String> {
             .get(i + 1)
             .ok_or_else(|| format!("{key} needs a value"))?;
         match key {
-            "--scenario" => p.scenario = value.clone(),
+            "--scenario" => p.scenario = one_of(value, SCENARIOS, "scenario")?,
+            "--family" => p.family = one_of(value, FAMILIES, "family")?,
             "--seed" => p.seed = value.parse().map_err(|_| format!("bad seed: {value}"))?,
             "--loss" => p.loss = unit(value, "loss")?,
             "--duplicate" => p.duplicate = unit(value, "duplicate")?,
@@ -151,6 +155,18 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Params, String> {
         i += 2;
     }
     Ok(p)
+}
+
+/// A value from a fixed list, rejected with the list when it is not one.
+fn one_of(value: &str, allowed: &[&str], what: &str) -> Result<String, String> {
+    if allowed.contains(&value) {
+        Ok(value.to_owned())
+    } else {
+        Err(format!(
+            "no such {what}: {value} (one of {})",
+            allowed.join(", ")
+        ))
+    }
 }
 
 /// A probability. Rejected outside `[0, 1]` rather than clamped: a clamp
@@ -192,6 +208,18 @@ mod tests {
             .expect("valid flags");
         assert_eq!(p.scenario, "lossy");
         assert_eq!(p.loss, 0.25);
+        assert_eq!(p.family, "classical");
+        let p = parse(args(&["--family", "mlkem768", "--scenario", "crossed"]).into_iter())
+            .expect("valid flags");
+        assert_eq!(p.family, "mlkem768");
+        assert_eq!(p.scenario, "crossed");
+    }
+
+    #[test]
+    fn an_unknown_family_or_scenario_is_refused_at_the_door() {
+        assert!(parse(args(&["--family", "mlkem512"]).into_iter()).is_err());
+        assert!(parse(args(&["--scenario", "teleport"]).into_iter()).is_err());
+        assert!(parse(args(&["--scenario", "roaming"]).into_iter()).is_ok());
     }
 
     #[test]

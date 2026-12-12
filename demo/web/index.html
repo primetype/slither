@@ -95,7 +95,7 @@
           Two <strong>slither</strong> endpoints — the real protocol,
           compiled to WebAssembly — handshaking and talking to each other
           inside a Web&nbsp;Worker, over slither's own in-memory test
-          network. <strong>Browsers cannot send UDP</strong>, so nothing
+          network, on the classical handshake or the post-quantum one. <strong>Browsers cannot send UDP</strong>, so nothing
           here touches a socket; the fabric underneath is the same
           kernel-free one every slither flow test runs on, which is rather
           the point. Timers run on a paused clock, so a
@@ -106,8 +106,18 @@
 
       <section class="controls">
         <div class="panel">
-          <h2>Scenario</h2>
-          <div class="scenarios" id="scenarios" role="group">
+          <h2>Handshake</h2>
+          <div class="scenarios" id="families" role="group" aria-label="Handshake family">
+            <button data-family="classical" aria-pressed="true">
+              Classical &middot; P-256
+            </button>
+            <button data-family="mlkem768" aria-pressed="false">
+              Post-quantum &middot; ML-KEM-768
+            </button>
+          </div>
+          <p class="blurb" id="family-blurb"></p>
+          <h2 class="h-scenario">Scenario</h2>
+          <div class="scenarios" id="scenarios" role="group" aria-label="Scenario">
             <button data-scenario="clean" aria-pressed="true">Clean run</button>
             <button data-scenario="lossy" aria-pressed="false">
               Lossy handshake
@@ -117,6 +127,12 @@
             </button>
             <button data-scenario="partition" aria-pressed="false">
               Partition
+            </button>
+            <button data-scenario="crossed" aria-pressed="false">
+              Crossed dial
+            </button>
+            <button data-scenario="roaming" aria-pressed="false">
+              Roaming
             </button>
           </div>
           <p class="blurb" id="blurb"></p>
@@ -190,22 +206,14 @@
       <section class="stage">
         <div class="peers">
           <div class="peer">
-            <div class="who">A — the dialler</div>
+            <div class="who" id="who-a">A — the dialler</div>
             <div class="addr" id="addr-a">10.0.0.1:4001</div>
-            <div class="ladder" id="ladder-a">
-              <span class="badge" data-stage="dial">dial</span>
-              <span class="badge" data-stage="established">connection</span>
-            </div>
+            <div class="ladder" id="ladder-a"></div>
           </div>
           <div class="peer">
-            <div class="who">B — the responder</div>
+            <div class="who" id="who-b">B — the responder</div>
             <div class="addr" id="addr-b">10.0.0.2:4002</div>
-            <div class="ladder" id="ladder-b">
-              <span class="badge" data-stage="intro">intro</span>
-              <span class="badge" data-stage="claimed">claimed</span>
-              <span class="badge" data-stage="proven">proven</span>
-              <span class="badge" data-stage="connection">connection</span>
-            </div>
+            <div class="ladder" id="ladder-b"></div>
           </div>
         </div>
 
@@ -251,7 +259,11 @@
         </div>
         <div class="metric">
           <div class="v" id="m-dh">0 / 0</div>
-          <div class="k">DH ops · a / b</div>
+          <div class="k" id="k-ops">DH ops · a / b</div>
+        </div>
+        <div class="metric">
+          <div class="v" id="m-hs">0 B</div>
+          <div class="k">handshake bytes</div>
         </div>
         <div class="metric">
           <div class="v" id="m-retx">0</div>
@@ -274,17 +286,21 @@
 
       <footer>
         <p>
-          <b>What is real:</b> the handshake, the packet layer, the replay
-          window, the retransmission ladder, the frame layer, the timers,
-          and both endpoints' state machines. All of it is the published
-          crate, compiled unchanged for <code>wasm32-wasip1</code>.
+          <b>What is real:</b> both handshakes, the packet layer, the
+          replay window, the retransmission schedules, the frame layer,
+          roaming, the timers, and both endpoints' state machines. All of it
+          is the crate, compiled unchanged for <code>wasm32-wasip1</code>;
+          the two suites are declared exactly as an application declares
+          them, and the classical one is the crate's reference suite.
         </p>
         <p>
           <b>What is not:</b> the network. A browser tab has no UDP socket,
           so the two endpoints exchange datagrams through slither's
           in-memory fabric, and this page's loss, duplication and delay
-          controls are a simulator sitting behind the crate's public
-          <code>Wire</code> trait. Positions and flight times in the
+          controls, the crossed dial's NATs and the roaming peer's new
+          address are a simulator sitting behind the crate's public
+          <code>Wire</code> trait. There is no third party in this tab: the
+          crossed dial starts where an introducer's job ends. Positions and flight times in the
           diagram are a drawing convention — the axis is where time is
           reported, and it is the paused clock's <em>virtual</em> time, not
           your browser's.

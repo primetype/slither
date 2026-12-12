@@ -23,18 +23,23 @@ path = "src/main.rs"
 
 [dependencies]
 # `test-util` is what exposes `slither::testutil` — the in-memory
-# `Network`/`FlakyWire` fabric §16.10 requires. Ruling 277 is what makes
-# this path dependency compile for wasm at all.
+# `Network`/`FlakyWire` fabric every slither flow test runs on. The library
+# compiles for wasm32-wasip1, `test-util` included, which is what makes
+# this demo possible at all.
 slither = { path = "../..", features = ["test-util"] }
+
+# `kem_channel!` expands to `::hiss::...`, so a crate declaring an ML-KEM
+# suite depends on hiss itself, on the line slither uses. The ML-KEM
+# family's counting provider also names hiss's provider traits.
+hiss = "0.5.4"
 
 # `test-util` here is TOKIO's, for `start_paused(true)`. It is a different
 # feature from slither's identically-named one, and both are needed.
 # `rt` + `macros` for `LocalSet` / `spawn_local` / `select!`, `time` for
-# the virtual clock. Deliberately no `net`: it does not compile on wasm,
-# which is the entire point of ruling 277.
+# the virtual clock. Deliberately no `net`: it does not compile on wasm.
 tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }
 
-# §18.2's five trace targets are read by the subscriber in `trace.rs`.
+# slither's five trace targets are read by the subscriber in `trace.rs`.
 tracing = "0.1"
 
 # No serde, and no rand: the event log is a few hand-written JSON writers

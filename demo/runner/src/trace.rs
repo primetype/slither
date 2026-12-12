@@ -1,4 +1,4 @@
-//! §18.2's five trace targets, turned into timeline events.
+//! slither's five trace targets, turned into timeline events.
 //!
 //! # Why not `testutil::Capture`
 //!
@@ -6,7 +6,7 @@
 //! most of this, and it was the obvious choice. It is not used here for
 //! one reason: a `CapturedEvent` carries `target`, `level`, `message` and
 //! `fields`, and **no timestamp**. Draining it at await boundaries would
-//! stamp every §18.2 event with the drain instant rather than the emission
+//! stamp every slither event with the drain instant rather than the emission
 //! instant, and would order all of them after whatever the scenario and
 //! the wire logged in between — on a timeline whose entire job is showing
 //! when things happened. This subscriber stamps
@@ -27,12 +27,13 @@
 //! # The targets
 //!
 //! `slither::policy`, `slither::io`, `slither::frames`, `slither::roam`,
-//! `slither::replay` — counted from `src/`, not from memory. The demo
-//! forwards all five and lets the page decide what to show; the one that
-//! earns its place in the MVP is `slither::replay`, whose single site
-//! (`src/core/connection/session.rs:612`) is *"a received packet was
-//! rejected by the replay window"* — the payoff of the duplication
-//! scenario, available as data with no new slither code.
+//! `slither::replay` (docs/integrating.md, INT-9). The demo forwards all
+//! five and lets the page decide what to show. Two earn their place:
+//! `slither::replay`, *"a received packet was rejected by the replay
+//! window"*, the payoff of the duplication scenario; and `slither::roam`,
+//! which reports a connection re-homing to a new peer address and the
+//! PATH_CHALLENGE / PATH_RESPONSE exchange that validates it, the payoff
+//! of the roaming scenario. Both are data slither already emits.
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -60,7 +61,7 @@ impl Subscriber for TraceToLog {
     }
 
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        // Only slither's own §18.2 targets. Anything tokio or a
+        // Only slither's own trace targets. Anything tokio or a
         // dependency emits is noise on a protocol timeline.
         metadata.target().starts_with("slither::")
     }
@@ -87,7 +88,7 @@ impl Subscriber for TraceToLog {
         );
     }
 
-    // Spans are not part of §18.2's contract and slither emits events, not
+    // Spans are not part of slither's trace contract and slither emits events, not
     // spans. These are the no-ops the trait requires.
     fn new_span(&self, _: &Attributes<'_>) -> Id {
         Id::from_u64(1)

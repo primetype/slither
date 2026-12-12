@@ -81,6 +81,7 @@ export function runScenario(module, args, onLine, opts = {}) {
  */
 export function argvFor({
   scenario,
+  family,
   seed,
   loss,
   duplicate,
@@ -89,6 +90,7 @@ export function argvFor({
   message,
 }) {
   const args = ["--scenario", String(scenario), "--seed", String(seed >>> 0)];
+  if (family) args.push("--family", String(family));
   const push = (flag, value) => {
     if (value !== undefined && value !== null) args.push(flag, String(value));
   };
