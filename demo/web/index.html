@@ -6,7 +6,7 @@
     <title>Slither — encrypted UDP transport</title>
     <meta
       name="description"
-      content="The slither encrypted UDP transport, compiled to WebAssembly and run against itself over its own in-memory test network."
+      content="The slither encrypted UDP transport, on a classical or a post-quantum handshake, compiled to WebAssembly and run against itself over its own in-memory test network."
     />
     <!-- Social cards. Absolute URLs on purpose: crawlers do not resolve
          relative og:image paths reliably, and the host is where GitHub
@@ -45,16 +45,26 @@
           <h1>Slither</h1>
           <p class="tagline">Sealed on dispatch, delivered in order &mdash; and it finds you when you move.</p>
           <p class="lede">
-            Two peers exchange encrypted, reliable, unordered messages over
-            UDP &mdash; plus streams and datagrams &mdash; authenticated by raw public
-            keys. No certificates, no TLS, no PKI. A Noise&nbsp;IK handshake
-            on the way in, QUIC-shaped streams once you are through, and a
-            connection that keeps working when your address changes.
+            An encrypted, authenticated connection between two peers over
+            UDP, where a peer is its raw public key: no certificates, no TLS,
+            no PKI. One connection carries reliable messages, ordered streams
+            and unreliable datagrams, and keeps working when a peer's address
+            changes. The handshake is chosen at compile time, by the suite
+            you declare: Noise&nbsp;IK on an elliptic curve, or a
+            post-quantum handshake on ML-KEM.
+          </p>
+          <p class="lede">
+            Two peers behind NATs can connect once a third party they both
+            reach has told each the other's address and key: both dial at
+            once and the crossing handshakes become one connection. slither
+            itself does no discovery and no relaying.
           </p>
           <p class="chips">
             <span>a peer is its public key</span>
-            <span>reject an identity before the DH is spent</span>
+            <span>classical or post-quantum</span>
+            <span>refuse a peer before you answer</span>
             <span>connections roam</span>
+            <span>hole punching with an introducer</span>
             <span>drivable without a kernel</span>
           </p>
           <p class="cta">
@@ -63,6 +73,14 @@
             <a class="src" href="https://docs.rs/slither">Docs</a>
             <a class="src" href="https://crates.io/crates/slither">Crate</a>
           </p>
+          <nav class="start" aria-label="Documentation">
+            <span class="start-k">Start here</span>
+            <a href="https://github.com/primetype/slither/blob/main/docs/quickstart.md">Quick start</a>
+            <a href="https://github.com/primetype/slither/blob/main/docs/integrating.md">Integrating</a>
+            <a href="https://github.com/primetype/slither/blob/main/docs/how-it-works.md">How it works</a>
+            <a href="https://github.com/primetype/slither/blob/main/docs/spec/00-overview.md">Specification</a>
+            <a href="https://github.com/primetype/slither/blob/main/docs/security.md">Security</a>
+          </nav>
           <p class="hero-caveat">unaudited &middot; pre-1.0</p>
         </div>
         <div class="hero-art">

@@ -1,8 +1,9 @@
 name: Pages
 
-# The browser demo (ruling 277). Builds `demo/runner` for wasm32-wasip1,
-# assembles `demo/_site/` from the static page plus that one `.wasm`, and
-# publishes it to GitHub Pages.
+# The browser demo and landing page. Builds `demo/runner` for
+# wasm32-wasip1 (the library compiles for that target, `test-util`
+# included), assembles `demo/_site/` from the static page plus that one
+# `.wasm`, and publishes it to GitHub Pages.
 #
 # Deliberately NOT part of the `Check` → `Test` pipeline and deliberately
 # not a release gate: nothing here is published to crates.io (`/demo` is in
@@ -71,7 +72,7 @@ jobs:
       - name: static checks on the page
         run: node demo/verify/check-web.mjs
 
-      - name: every scenario, through the vendored shim
+      - name: every scenario on both handshake families, through the vendored shim
         run: node demo/verify/run-vendored-shim.mjs
 
       - name: the page's own logic, against a stub DOM

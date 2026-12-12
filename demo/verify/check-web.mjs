@@ -7,8 +7,9 @@
 // 2. Every local asset `index.html` and the modules reference exists.
 // 3. **Nothing reaches a third-party host.** GitHub Pages serves this
 //    page, and a CDN import would make the demo depend on somebody else's
-//    uptime and integrity. The only permitted absolute URL is the repo
-//    link in the page's prose.
+//    uptime and integrity. The only permitted absolute URLs are links in
+//    the page's prose, to the repository, docs.rs and crates.io; the
+//    links into the repository's `docs/` must name files that exist.
 // 4. The vendored shim's licence files are present, because redistributing
 //    it without them is a licence violation.
 
@@ -59,6 +60,7 @@ for (const file of jsFiles) sources.set(rel(file), await readFile(file, "utf8"))
 sources.set("style.css", await readFile(join(web, "style.css"), "utf8"));
 
 const localRefs = new Set();
+const docLinks = new Set();
 for (const [name, text] of sources) {
   // href/src/url() and bare module specifiers starting with ./ or ../
   for (const m of text.matchAll(/(?:href|src)="([^"]+)"/g)) collect(name, m[1]);
@@ -70,9 +72,10 @@ for (const [name, text] of sources) {
 function collect(where, ref) {
   if (/^(https?:)?\/\//.test(ref)) {
     // The allowed absolute URLs are the page's prose links to the repo,
-    // the rendered docs and the crate — widened from github.com-only on
-    // publish day (the hero's Docs/Crate links, previously deferred).
+    // the rendered docs and the crate. They are links a visitor follows,
+    // never fetches the page makes.
     if (where === "index.html" && /github\.com|docs\.rs|crates\.io/.test(ref)) {
+      if (ref.includes("/blob/main/")) docLinks.add(ref);
       return;
     }
     fail(`${where} reaches an external host: ${ref}`);
@@ -102,6 +105,23 @@ for (const ref of localRefs) {
   if (!found && ref !== "slither-demo.wasm") fail(`missing asset: ${ref}`);
 }
 pass(`${localRefs.size} local references, no external hosts`);
+
+// ── 3b. documentation links ────────────────────────────────────────────
+// The "Start here" row points into this repository's `docs/` on GitHub.
+// A renamed or removed file would be a dead link on the landing page, so
+// each link must name a file that exists in this checkout.
+console.log("\ndocumentation links");
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+for (const link of docLinks) {
+  const path = link.replace(/^https:\/\/github\.com\/primetype\/slither\/blob\/main\//, "").replace(/#.*$/, "");
+  try {
+    await access(join(repo, path));
+    pass(path);
+  } catch {
+    fail(`index.html links to ${path}, which is not in this repository`);
+  }
+}
+if (docLinks.size < 5) fail(`only ${docLinks.size} documentation links on the page`);
 
 // ── 4. vendored licences ───────────────────────────────────────────────
 console.log("\nvendored shim");
