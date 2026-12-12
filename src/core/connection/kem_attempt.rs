@@ -1,14 +1,13 @@
-//! A KEM dial's attempt session in the connection core (slice S6; ruling
-//! 297 items 1 to 3, ruling 300).
+//! A KEM dial's attempt session in the connection core.
 //!
 //! The connection a KEM `connect()` returns holds, between message 2 and
 //! the acknowledgement, the **current attempt's** session:
 //!
-//! - its install pins §7.4's death clock exactly as a classical install
-//!   does, but emits **no** `Established` (ruling 297 RD1: the dial
-//!   resolves at the acknowledgement, not at message 2), and seals the one
-//!   bare PING the initiator owes (ruling 300: a `PING` frame alone, sealed
-//!   quiet, ack-eliciting). It is sealed through §13.4's probe path, and the
+//! - its install pins the death clock exactly as a classical install does,
+//!   but emits **no** `Established` (the dial resolves at the
+//!   acknowledgement, not at message 2), and seals the one bare PING the
+//!   initiator owes (a `PING` frame alone, sealed quiet, ack-eliciting). It
+//!   is sealed through the probe path, and the
 //!   probe timeout resends it: while the attempt awaits establishment the
 //!   timer's base interval is `CONFIRM_RESEND_MS` instead of the no-sample
 //!   1 024 ms, so the confirmation goes at 0, 250, 750, 1 750 and 3 750 ms
@@ -23,12 +22,11 @@
 //!   clock (install + `D_eff`): no `Closed`, no `Retired`, so the dial
 //!   stays pending at the endpoint until its next retry or its end;
 //! - the endpoint's abandon signal drops the session the same silent way
-//!   (ruling 297 RD3: "neither a CLOSE nor a further probe");
-//! - a **loud** death of an unacknowledged attempt (a seal failure, §7.9)
-//!   is treated as the silent one: the core is rebuilt, its `Closed` and
-//!   `Retired` are discarded, and the dial stays pending. Ruling 297 item 1
-//!   lists exactly four ways a dial ends, and an attempt session's death is
-//!   none of them.
+//!   (neither a CLOSE nor a further probe);
+//! - a **loud** death of an unacknowledged attempt (a seal failure) is
+//!   treated as the silent one: the core is rebuilt, its `Closed` and
+//!   `Retired` are discarded, and the dial stays pending. A dial ends in
+//!   exactly four ways, and an attempt session's death is none of them.
 //!
 //! Dropping a session here rebuilds the core from the dial's `ConnSeed`
 //! (keeping its RNG), so the attempt's recovery state, timers, queued
@@ -101,9 +99,8 @@ impl<C: SessionKeys> Connection<C> {
     /// without resolving the dial, and seal the one bare PING.
     ///
     /// Only a dial's own attempt reaches here (`Role::Initiator`). A
-    /// confirmed inbound session that completes the dial (ruling 294's RD6
-    /// on §6.6's internal route, slice S7) is not an `Install`: the
-    /// endpoint builds it as a born connection and hands it out under the
+    /// confirmed inbound session that completes the dial (a simultaneous
+    /// open resolved on the internal route) is not an `Install`: the
     /// dial's id, because only the endpoint holds the confirming record
     /// that connection's window must mark.
     pub(super) fn install_kem_attempt(&mut self, now: Instant, ev: Install<C>) {
@@ -134,8 +131,8 @@ impl<C: SessionKeys> Connection<C> {
         if let Some(dial) = self.kem_dial.as_mut() {
             dial.awaiting_ack = Some(our_index);
         }
-        // Ruling 300: the one bare PING, sealed quiet and ack-eliciting,
-        // through §13.4's probe path, so no one-shot flag outlives this
+        // The one bare PING, sealed quiet and ack-eliciting,
+        // through the probe path, so no one-shot flag outlives this
         // call.
         self.pump_inner(now, true);
         self.kem_unacknowledged_death();
@@ -151,7 +148,7 @@ impl<C: SessionKeys> Connection<C> {
         self.kem_dial = dial;
         // The classical body armed the ordinary probe timeout; an attempt
         // still awaiting establishment re-arms it on the resend base below.
-        // §7.2: a counter is marked only after the AEAD opened and the
+        // A counter is marked only after the AEAD opened and the
         // window admitted it, so "the window holds a counter" is "a record
         // opened under these keys". A Liveness flag is not: a marking send
         // in the same call clears it.
@@ -223,7 +220,7 @@ impl<C: SessionKeys> Connection<C> {
         }
     }
 
-    /// The acknowledged attempt's index, once (slice S10's driver forwards
+    /// The acknowledged attempt's index, once (the driver forwards
     /// it to `Endpoint::kem_acknowledged`; the tests do it by hand).
     ///
     /// The connection has already emitted `Established` when this returns
@@ -236,7 +233,7 @@ impl<C: SessionKeys> Connection<C> {
     /// before its next datagram (in practice: drain
     /// `Endpoint::take_kem_dial_signal` right after every endpoint call). A
     /// timer served first would seal a PTO probe on the abandoned session,
-    /// and ruling 297 RD3 sends nothing more on one, "because any sealed
+    /// and nothing more is sent on one, "because any sealed
     /// record sent on it could still confirm it at the responder".
     pub(crate) fn take_kem_acknowledged(&mut self) -> Option<u32> {
         self.kem_dial

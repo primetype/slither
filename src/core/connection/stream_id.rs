@@ -1,4 +1,4 @@
-//! §9.1 — stream identifiers and the four ID spaces.
+//! Stream identifiers and the four ID spaces (`docs/spec/09-streams.md` ST-1).
 //!
 //! A stream ID is a varint whose two low bits tag the stream and whose
 //! remaining 60 bits are a per-space index allocated from 0:
@@ -10,58 +10,58 @@
 //!
 //! # The two ceilings are different numbers
 //!
-//! §8.1's varint holds 62 bits and 2 + 60 = 62, so `index = id >> 2` can
+//! The varint holds 62 bits and 2 + 60 = 62, so `index = id >> 2` can
 //! never exceed 2⁶⁰ − 1 for any *decodable* `stream_id`: [`from_u64`] is
 //! total and there is no reachable "index too large" case on the STREAM
-//! path. The ceiling is reachable only on MAX_STREAMS, where §8.4 states it
-//! as a structural error (`max` > 2⁶⁰) — and the boundary is `>`, not `≥`,
-//! because §10.4's *"opening stream index `i` requires cumulative limit >
-//! `i`"* makes `max = 2⁶⁰` exactly the limit that admits the largest
-//! representable index.
+//! path. The ceiling is reachable only on MAX_STREAMS, where `max` > 2⁶⁰ is
+//! a structural error (`docs/spec/08-frames.md` FR-4) — and the boundary is
+//! `>`, not `≥`, because opening stream index `i` requires a cumulative
+//! limit > `i` (`docs/spec/10-flow-control.md` FC-4), which makes
+//! `max = 2⁶⁰` exactly the limit that admits the largest representable
+//! index.
 //!
 //! [`from_u64`]: StreamId::from_u64
 //!
 //! # Parity is read, never re-derived
 //!
-//! **[ruling 106]** The opener bit refers to the roles of the connection's
-//! *establishment*, and §6.6 step 4 admits a peer that **dialled** as the
-//! responder. [`Opener::of_role`] is the only conversion, and its input is
+//! The opener bit refers to the roles of the connection's *establishment*,
+//! and a peer that **dialled** can end up as the responder (after a
+//! simultaneous open). [`Opener::of_role`] is the only conversion, and its input is
 //! the [`Role`] the `Install` carried — never "I was created by
 //! `connect()`".
 
 use crate::core::Role;
 
-/// The opener bit: 0 = the connection initiator, 1 = the acceptor. §9.1.
+/// The opener bit: 0 = the connection initiator, 1 = the acceptor.
 const OPENER_BIT: u64 = 0x01;
 
-/// The direction bit: 0 = bidirectional, 1 = unidirectional. §9.1.
+/// The direction bit: 0 = bidirectional, 1 = unidirectional.
 const DIR_BIT: u64 = 0x02;
 
-/// The largest §9.1 index: 60 bits.
+/// The largest stream index: 60 bits.
 pub(crate) const INDEX_MAX: u64 = (1u64 << 60) - 1;
 
 /// The cumulative stream limit that admits every representable index.
 ///
-/// §8.4: *"Structural error: `max` > 2⁶⁰"* — so `2⁶⁰` itself is legal.
+/// A MAX_STREAMS `max` above 2⁶⁰ is a structural error, so `2⁶⁰` itself is
+/// legal.
 pub(crate) const MAX_STREAMS_CEILING: u64 = 1u64 << 60;
 
-/// §9.1's wire stream identifier.
+/// A wire stream identifier.
 ///
-/// **[RATIFIED 2026/08/15 — ruling 101]** Public: §16.2's
-/// `SendStream::id(&self) -> Option<StreamId>` makes it reachable whether
-/// or not §9.1 mints the type. There is deliberately **no public
-/// constructor** — an application must not be able to mint an id for a
-/// stream it does not own.
+/// Public because `SendStream::id` returns it. There is deliberately **no
+/// public constructor** — an application must not be able to mint an id for
+/// a stream it does not own.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct StreamId(u64);
 
 impl StreamId {
-    /// The per-space index — `id >> 2`. §9.1.
+    /// The per-space index — `id >> 2`.
     pub fn index(self) -> u64 {
         self.0 >> 2
     }
 
-    /// Which of §9.1's two directions this stream is.
+    /// Which direction this stream has.
     pub fn dir(self) -> Dir {
         if self.0 & DIR_BIT == 0 {
             Dir::Bi
@@ -70,7 +70,7 @@ impl StreamId {
         }
     }
 
-    /// Whether the **connection initiator** opened this stream. §9.1.
+    /// Whether the **connection initiator** opened this stream.
     ///
     /// Not "whether *we* opened it": the answer is a property of the id and
     /// the same on both ends.
@@ -93,7 +93,7 @@ impl StreamId {
 
     /// Mint the id for a stream this connection is allocating.
     ///
-    /// `index` is bounded by §10.4's cumulative limit, which is itself
+    /// `index` is bounded by the cumulative stream limit, which is itself
     /// bounded by [`MAX_STREAMS_CEILING`], so the shift cannot lose bits on
     /// any reachable path.
     pub(crate) fn new(index: u64, dir: Dir, opener: Opener) -> Self {
@@ -128,10 +128,9 @@ impl ::core::fmt::Display for StreamId {
     }
 }
 
-/// §9.1's direction.
+/// A stream's direction.
 ///
-/// **[RATIFIED 2026/08/15 — ruling 101]** Public, and deliberately **not**
-/// `#[non_exhaustive]`: two variants, closed by the protocol, and a wildcard
+/// Public, and deliberately **not** `#[non_exhaustive]`: two variants, closed by the protocol, and a wildcard
 /// arm forced on every user forever for a set that cannot grow is the wrong
 /// trade.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -155,22 +154,22 @@ impl Dir {
     pub(crate) const ALL: [Dir; 2] = [Dir::Bi, Dir::Uni];
 }
 
-/// Which end of the *connection* opened a stream. §9.1.
+/// Which end of the *connection* opened a stream.
 ///
-/// Crate-internal: it is [`Role`] seen from §9.1's angle, and the public
+/// Crate-internal: it is [`Role`] seen from the stream-ID angle, and the public
 /// surface asks the question as
 /// [`StreamId::initiated_by_connection_initiator`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Opener {
-    /// The connection initiator — the dialler, or §6.7's tie-break winner.
+    /// The connection initiator — the dialler, or the winner of a simultaneous-open tie-break.
     Initiator,
     /// The acceptor.
     Responder,
 }
 
 impl Opener {
-    /// **[ruling 106]** The only conversion, and its input is the role the
-    /// `Install` carried.
+    /// The only conversion, and its input is the role the `Install`
+    /// carried.
     pub(crate) fn of_role(role: Role) -> Self {
         match role {
             Role::Initiator => Opener::Initiator,
@@ -191,7 +190,7 @@ impl Opener {
 mod tests {
     use super::*;
 
-    /// §9.1's table, as bit masks on the *encoded* value.
+    /// The ID table, as bit masks on the *encoded* value.
     #[test]
     fn the_two_low_bits_are_the_tag_and_the_rest_is_the_index() {
         let cases = [
@@ -233,7 +232,7 @@ mod tests {
         );
     }
 
-    /// **[ruling 106]** The role is the only input to parity.
+    /// The role is the only input to parity.
     #[test]
     fn opener_comes_from_the_installed_role() {
         assert_eq!(Opener::of_role(Role::Initiator), Opener::Initiator);

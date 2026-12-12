@@ -1,103 +1,96 @@
-//! §17.1 — the per-remote-static greatest-initiation-timestamp guard.
+//! The per-remote-static greatest-initiation-timestamp guard
+//! (`docs/spec/06-admission.md` AD-4).
 //!
-//! One entry per peer static, holding the greatest initiation timestamp
-//! (§5.3) we have ever **recorded** for it. An initiation strictly greater
-//! than the entry passes; anything else is a replay. Where we have recorded
-//! nothing the check passes vacuously.
+//! One entry per peer static, holding the greatest initiation timestamp we
+//! have ever **recorded** for it. An initiation strictly greater than the
+//! entry passes; anything else is a replay. Where we have recorded nothing
+//! the check passes vacuously.
 //!
 //! # Every write site is post-`ss`, or a KEM confirmation
 //!
 //! On the KEM suites (pqIK, pqIKpsk1) there is no `ss`, and the one write
 //! site is the responder's **confirmation**: the first record from the
 //! initiator that opens under the session's receive half and is
-//! window-fresh (rulings 290, 298; `kem_responder.rs`, slice S5). Nothing
-//! is recorded at `complete()` or at message 2, and the write records and
-//! commits in one step, so the next section's provisional record does not
-//! arise there. The rest of this section is the classical suites'.
+//! window-fresh (`kem_responder.rs`). Nothing is recorded at `complete()`
+//! or at message 2, and the write records and commits in one step, so the
+//! provisional record described below does not arise there. The rest of
+//! this section is the classical suites'.
 //!
-//! §17.1 has four write sites and all four sit **after** the proving `ss`,
-//! so **only a key-holder can write a guard entry**, and all four are now
-//! implemented: `authenticate()` on the staged path — §6.4's **re-homed**
-//! candidate is not checked there: `accept()`'s re-home walk
-//! (`staged.rs`) checks and records it itself, after the candidate's own
-//! `ss`, through the same `prove()` `authenticate()` uses — §6.6 step 4's
-//! tie-break admit, and §6.7's winner-side record (by either of §6.6's two
-//! routes).
-//! `[corrected 2026/08/18 — ruling 264]`
-//! [`GuardEntry::exempt_until`] was shaped for the last two from the start,
-//! and ruling 91 spent it as predicted — one added call
-//! ([`TimestampGuard::extend_exemption`]), no migration.
+//! The classical suites have four write sites and all four sit **after**
+//! the proving `ss`, so **only a key-holder can write a guard entry**:
+//! `authenticate()` on the staged path; the re-home walk in `accept()`
+//! (`staged.rs`), which checks and records its candidate itself, after the
+//! candidate's own `ss`, through the same `prove()` `authenticate()` uses;
+//! the tie-break admit of a simultaneous open; and the winner-side record
+//! (by either route). [`GuardEntry::exempt_until`] serves the last two
+//! ([`TimestampGuard::extend_exemption`]).
 //!
-//! **The initiator path never touches this.** §17.1: for a static we only
-//! ever dialled "we hold no entry at all — every §17.1 write site is a
-//! post-`ss` read of an *inbound* msg1, and a `connect()` completed by msg2
-//! writes nothing".
+//! **The initiator path never touches this.** For a static we only ever
+//! dialled we hold no entry at all: every write site is a post-`ss` read of
+//! an *inbound* msg1, and a `connect()` completed by msg2 writes nothing.
 //!
 //! # The write is provisional until `accept()`
 //!
-//! Mitigation **(i) no-orphan-on-reject**: *"a static authenticated and
-//! then rejected without ever being accepted writes no orphan (its record
-//! drops with the chain; a pre-existing entry reverts)"*, and the revert
-//! applies "whether the rejection is a dropped chain or an `accept()` that
-//! returns `AcceptError::Stale`". So `authenticate()` hands the chain a
-//! [`ProvisionalRecord`], and every path that ends the chain without
-//! accepting reverts it. This is the single most consequential line in the
-//! guard: the failure is silent, permanent, and blocks a real peer's next
-//! genuine initiation.
+//! No-orphan-on-reject: a static authenticated and then rejected without
+//! ever being accepted writes no orphan (its record drops with the chain;
+//! a pre-existing entry reverts), whether the rejection is a dropped chain
+//! or an `accept()` that returns `AcceptError::Stale`. So `authenticate()`
+//! hands the chain a [`ProvisionalRecord`], and every path that ends the
+//! chain without accepting reverts it. This is the single most
+//! consequential line in the guard: the failure is silent, permanent, and
+//! blocks a real peer's next genuine initiation.
 //!
-//! # Several chains for one static (**PROVISIONAL Q12(a)**)
+//! # Several chains for one static
 //!
-//! The revert used to restore the **absolute** previous value. With one
-//! chain in flight per static that is the same thing as removing the
-//! chain's own record; with two it is not — rejecting the older chain wrote
-//! back a value from before the newer chain's record, **erasing** a record
-//! still held by a live chain, and rejecting the newer one could restore
-//! the record of a chain already rejected. The guard now keeps, per static,
-//! the greatest **committed** record and the set of **outstanding**
-//! provisional ones, and answers
+//! Reverting by restoring the **absolute** previous value is wrong with
+//! two chains in flight: rejecting the older chain would write back a value
+//! from before the newer chain's record, **erasing** a record still held by
+//! a live chain, and rejecting the newer one could restore the record of a
+//! chain already rejected. The guard instead keeps, per static, the
+//! greatest **committed** record and the set of **outstanding** provisional
+//! ones, and answers
 //!
 //! > `greatest(key) = max(committed ∪ outstanding)`
 //!
 //! A provisional record is outstanding from [`record`](TimestampGuard::record)
 //! until its [`commit`](TimestampGuard::commit) or
 //! [`revert`](TimestampGuard::revert); a committed one leaves only by
-//! orphan aging or LRU eviction, as before. With one chain per static this
-//! is exactly the old behaviour. (The re-home walk's contract, Part 3, G1.
-//! The rejected alternative — "revert only if the current value is still
-//! mine" — restores a reverted chain's record in the two-chain case.)
+//! orphan aging or LRU eviction. With one chain per static this is the
+//! plain restore-the-previous-value behaviour. ("Revert only if the current
+//! value is still mine" would restore a reverted chain's record in the
+//! two-chain case.)
 //!
 //! # Pinning
 //!
 //! An entry is pinned — never evicted, never aged — while a live
 //! connection, an in-flight outbound pending, **or a staged mid-state**
 //! exists for its static. A mid-state exists from `read_identity()`, when
-//! the static is still merely *claimed*, which §17.1 addresses directly: a
-//! pin **never creates an entry**, it only "flips a bit on an entry a
-//! key-holder already wrote". So [`TimestampGuard::pin`] on an absent key
-//! is a no-op, not an insert — that is what keeps the bounded exception to
-//! §6.1's nothing-durable rule bounded.
+//! the static is still merely *claimed*: a pin **never creates an entry**,
+//! it only flips a bit on an entry a key-holder already wrote. So
+//! [`TimestampGuard::pin`] on an absent key is a no-op, not an insert —
+//! that is what keeps the guard's bounded exception to the
+//! nothing-durable-keyed-on-the-claimed-static rule bounded.
 //!
 //! `pins` is a **count**, not a flag: a static can hold a mid-state and an
-//! outbound pending at once (that is §5.4's PENDING row), and a flag would
-//! lose the second pin on the first release, unpinning a live entry.
+//! outbound pending at once, and a flag would lose the second pin on the
+//! first release, unpinning a live entry.
 //!
-//! **[RATIFIED 2026/08/15 — ruling 77]** Pins come in two kinds
-//! ([`PinKind`]). Both bar eviction; only a **key-holder** release starts
-//! the aging clock below. A pin taken at `read_identity()` is a *claimed*
-//! static's and proves nothing — so an unauthenticated party naming a
-//! static that already holds an entry must not be able to move that
-//! entry's timer.
+//! Pins come in two kinds ([`PinKind`]). Both bar eviction; only a
+//! **key-holder** release starts the aging clock below. A pin taken at
+//! `read_identity()` is a *claimed* static's and proves nothing — so an
+//! unauthenticated party naming a static that already holds an entry must
+//! not be able to move that entry's timer.
 //!
-//! # The orphan clock starts at release (**ruling 73**)
+//! # The orphan clock starts at release
 //!
 //! An entry ages from the instant its **last pin is released**, never from
-//! its last admission: §17.1 defines an orphan as a *dead-connection*
-//! entry, and an entry cannot age as an orphan before it is one. The two
-//! clocks are kept apart on the entry — [`GuardEntry::last_admitted`] is
-//! mitigation (iii)'s LRU recency and stays admission-only,
-//! [`GuardEntry::orphaned_at`] is the aging clock — because collapsing them
-//! deletes the guard for the longest-lived connections at exactly the
-//! moment a captured initiation becomes replayable.
+//! its last admission: an orphan is a *dead-connection* entry, and an entry
+//! cannot age as an orphan before it is one. The two clocks are kept apart
+//! on the entry — [`GuardEntry::last_admitted`] is the LRU recency and
+//! stays admission-only, [`GuardEntry::orphaned_at`] is the aging clock —
+//! because collapsing them deletes the guard for the longest-lived
+//! connections at exactly the moment a captured initiation becomes
+//! replayable.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -105,22 +98,20 @@ use std::time::Instant;
 use crate::constants;
 use crate::core::{Deadline, Timestamp};
 
-/// What a §17.1 pin proves about whoever holds it. **Ruling 77.**
+/// What a pin proves about whoever holds it.
 ///
-/// Both kinds bar eviction — §17.1's bullet is unchanged — but only a
-/// [`KeyHolder`](PinKind::KeyHolder) release starts ruling 73's orphan
-/// clock. Reaching [`Claimed`](PinKind::Claimed) costs 1 DH and proves
-/// **nothing**: §6.1 is explicit that the claimed static is
+/// Both kinds bar eviction, but only a [`KeyHolder`](PinKind::KeyHolder)
+/// release starts the orphan clock. Reaching [`Claimed`](PinKind::Claimed)
+/// costs 1 DH and proves **nothing**: the claimed static is
 /// attacker-choosable. So without this split anyone able to send a
 /// mac1-valid msg1 naming a static that already holds an entry could
-/// restart that entry's clock at will and defer mitigation (ii)
-/// indefinitely. §17.1 states the principle: this is §6.1's "nothing
-/// durable may be keyed on the claimed static" reaching one step further —
-/// not merely no new durable state, but **no control over the lifetime of
-/// existing state**.
+/// restart that entry's clock at will and defer orphan aging indefinitely.
+/// This is the nothing-durable-keyed-on-the-claimed-static rule reaching
+/// one step further: not merely no new durable state, but **no control
+/// over the lifetime of existing state**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PinKind {
-    /// A staged chain at §6.1's stage 1. Attacker-choosable.
+    /// A staged chain at stage 1. Attacker-choosable.
     Claimed,
     /// A live connection, an in-flight outbound pending, or a `Proven`
     /// chain — every one of which took the peer's key to reach.
@@ -128,7 +119,6 @@ pub(crate) enum PinKind {
 }
 
 /// One provisional record still outstanding on a [`GuardEntry`].
-/// **PROVISIONAL Q12(a).**
 #[derive(Debug, Clone)]
 pub(crate) struct Outstanding {
     /// The [`ProvisionalRecord`] this belongs to.
@@ -150,26 +140,25 @@ pub(crate) struct GuardEntry {
     ///
     /// `None` together with an empty [`outstanding`](GuardEntry::outstanding)
     /// means **an entry that exists only to hold a pin** (or an
-    /// exemption): its record was reverted by mitigation (i) while
+    /// exemption): its record was reverted by no-orphan-on-reject while
     /// something else still pinned it, so the entry cannot be removed but
-    /// must not keep the value. §17.1 says the record "drops with the
-    /// chain", not merely that an unpinned entry is deleted — so this case
-    /// has to be representable, or a second pin turns
-    /// authenticate-then-drop back into an orphan mint.
+    /// must not keep the value. The record drops with the chain, not
+    /// merely when an unpinned entry is deleted — so this case has to be
+    /// representable, or a second pin turns authenticate-then-drop back into
+    /// an orphan mint.
     pub(crate) committed: Option<Timestamp>,
     /// The provisional records still outstanding — one per chain that has
     /// authenticated this static and been neither accepted nor ended.
-    /// **PROVISIONAL Q12(a).** At most one element in every flow but
-    /// several handles for one peer.
+    ///
+    /// At most one element in every flow but several handles for one peer.
     pub(crate) outstanding: Vec<Outstanding>,
     /// Live connections + in-flight pendings + staged mid-states.
     ///
-    /// **All** pins, of either [`PinKind`]: this is the count §17.1's
-    /// "never evicted, never aged while pinned" rests on, and ruling 77
-    /// left it alone.
+    /// **All** pins, of either [`PinKind`]: this is the count "never evicted,
+    /// never aged while pinned" rests on.
     pub(crate) pins: u32,
     /// The subset of [`pins`](GuardEntry::pins) that are
-    /// [`PinKind::KeyHolder`]. **Ruling 77.**
+    /// [`PinKind::KeyHolder`].
     ///
     /// The orphan clock is stamped when *this* reaches zero, not when
     /// `pins` does. A lingering `Claimed` pin therefore still suspends
@@ -177,41 +166,34 @@ pub(crate) struct GuardEntry {
     /// but the instant the window will be measured from is already fixed,
     /// and the `Claimed` holder cannot move it.
     pub(crate) keyholder_pins: u32,
-    /// §6.6/§6.7's `HANDSHAKE_GIVEUP` extension past the connection's
-    /// death, written by [`extend_exemption`](TimestampGuard::extend_exemption)
-    /// at the instant the entry's last §17.1 pin is released — which is the
-    /// instant §17.1 dates the window from, for both of the cases it names.
+    /// The give-up extension past the connection's death, written by
+    /// [`extend_exemption`](TimestampGuard::extend_exemption) at the
+    /// instant the entry's last pin is released, which is the instant the
+    /// window is dated from.
     /// The outer `Option` distinguishes no exemption from an enabled one;
     /// [`Deadline::Unreachable`] distinguishes an enabled exemption beyond
-    /// the platform clock's representable horizon (ruling 284).
+    /// the platform clock's representable horizon.
     pub(crate) exempt_until: Option<Deadline>,
-    /// LRU recency. **Admission only** (mitigation (iii)): it refreshes on
-    /// a successful post-`ss` record and never on a failed check, which is
-    /// what keeps the write path key-holder-only.
-    ///
-    /// **[RATIFIED 2026/08/15 — ruling 73]** This is the *recency* key and
-    /// nothing else. It used to double as the aging clock; it no longer
-    /// does. Mitigation (iii) is untouched — only
-    /// [`orphaned_at`](GuardEntry::orphaned_at) moved.
+    /// LRU recency. **Admission only**: it refreshes on a successful
+    /// post-`ss` record and never on a failed check, which is what keeps the
+    /// write path key-holder-only. It is the *recency* key and nothing else;
+    /// the aging clock is [`orphaned_at`](GuardEntry::orphaned_at).
     pub(crate) last_admitted: Instant,
     /// The record whose [`record`](TimestampGuard::record) last wrote
     /// [`last_admitted`](GuardEntry::last_admitted), so a revert can tell
     /// whether the recency it would restore is still its own to restore.
     ///
-    /// Contract G4: **a revert never moves `last_admitted` later**, and in
-    /// the single-chain case restores the pre-record recency exactly as
-    /// before. A revert of a record that is no longer the latest writer
-    /// leaves the recency where it is (PROVISIONAL Q22 — Appendix B's
-    /// "byte-identical" is not met in that multi-chain case).
+    /// A revert never moves `last_admitted` later, and in the single-chain
+    /// case restores the pre-record recency exactly. A revert of a record
+    /// that is no longer the latest writer leaves the recency where it is.
     pub(crate) recency_writer: Option<u64>,
     /// When this entry became an **orphan** — the instant its last
-    /// **key-holder** pin was released ([`PinKind`], ruling 77). `None`
-    /// while a key-holder pin is held.
-    /// **[RATIFIED 2026/08/15 — rulings 73 and 77]**
+    /// **key-holder** pin was released ([`PinKind`]). `None` while a
+    /// key-holder pin is held.
     ///
-    /// §17.1 defines an orphan as a *dead-connection* entry, so an entry
-    /// cannot age **as an orphan** before it is one. Aging from
-    /// [`last_admitted`](GuardEntry::last_admitted) instead deleted the
+    /// An orphan is a *dead-connection* entry, so an entry cannot age
+    /// **as an orphan** before it is one. Aging from
+    /// [`last_admitted`](GuardEntry::last_admitted) instead would delete the
     /// guard for exactly the connections that held it longest: a session
     /// outliving `TS_GUARD_ORPHAN_TTL` carries `last_admitted` frozen at
     /// accept time, so at retirement the entry is *already* past its
@@ -220,29 +202,22 @@ pub(crate) struct GuardEntry {
     ///
     /// # It is the real instant
     ///
-    /// **[RATIFIED 2026/08/15 — ruling 80]** §16.4 now passes `now` to
-    /// `handle_connection_event` and `reject`, the two verbs that release a
-    /// pin. Both are *mutating* calls, so the invariant §16.4 states — a
-    /// `now` on every mutating call, and the cores never read a clock —
-    /// always required it; the block was ratified carrying an invariant it
-    /// did not satisfy, and the two verbs that had to know the time were
-    /// the two not given it. So this stamp is the release instant, with no
+    /// The two verbs that release a pin (`handle_connection_event` and
+    /// `reject`) take `now`, so this stamp is the release instant, with no
     /// watermark, no approximation and no floor to correct one.
     pub(crate) orphaned_at: Option<Instant>,
 }
 
 impl GuardEntry {
-    /// The greatest record for this static: **contract G1**,
-    /// `max(committed ∪ outstanding)`. `None` for a pin-only entry.
+    /// The greatest record for this static: `max(committed ∪ outstanding)`.
+    /// `None` for a pin-only entry.
     fn greatest(&self) -> Option<Timestamp> {
         let outstanding = self.outstanding.iter().map(|o| o.timestamp).max();
         self.committed.max(outstanding)
     }
 
-    /// Contract G3: an entry with no committed record, no outstanding
-    /// provisional record, no pin and no exemption protects nothing and is
-    /// removed — the generalisation of the two removal rules that used to
-    /// live separately in `revert` and `unpin`.
+    /// An entry with no committed record, no outstanding provisional
+    /// record, no pin and no exemption protects nothing and is removed.
     fn is_empty(&self) -> bool {
         self.pins == 0 && self.greatest().is_none() && self.exempt_until.is_none()
     }
@@ -254,24 +229,21 @@ impl GuardEntry {
     /// When this entry becomes eligible for aging out, or `None` while a
     /// live pin holds it.
     ///
-    /// The test is on **`pins`, of either [`PinKind`]** — ruling 77 narrowed
-    /// which release *starts* the clock, not which pin suspends it. §17.1's
-    /// "never evicted, never aged" bullet, which a staged mid-state is
-    /// named in, is unchanged.
+    /// The test is on **`pins`, of either [`PinKind`]**: the kind decides
+    /// which release *starts* the clock, not which pin suspends it.
     ///
     /// The `?` on `orphaned_at` is a belt-and-braces `None`: an entry with
     /// no key-holder pin always carries a stamp. Answering `None` — never
     /// swept, never announced — is the safe direction if that invariant is
     /// ever broken, where a fabricated instant would not be.
     ///
-    /// Computed without a `now`, so §16.5's min-deadline scan needs no
-    /// clock: a `HANDSHAKE_GIVEUP` exemption (§6.6/§6.7, slice 7) simply
-    /// pushes the instant out rather than being tested against the present.
-    /// A sum beyond the clock horizon remains `Unreachable`, so it is
-    /// retained but neither announced nor swept (ruling 284).
+    /// Computed without a `now`, so the min-deadline scan needs no clock: a
+    /// give-up exemption simply pushes the instant out rather than being
+    /// tested against the present. A sum beyond the clock horizon remains
+    /// `Unreachable`, so it is retained but neither announced nor swept.
     ///
-    /// **The clock runs from `orphaned_at`, not `last_admitted`** (ruling
-    /// 73). This is the single source of truth for the aging decision —
+    /// **The clock runs from `orphaned_at`, not `last_admitted`.** This is
+    /// the single source of truth for the aging decision —
     /// [`age_orphans`](TimestampGuard::age_orphans) sweeps by it too, so the
     /// announced deadline and the sweep that honours it cannot drift.
     fn age_deadline(&self) -> Option<Deadline> {
@@ -286,7 +258,7 @@ impl GuardEntry {
     }
 }
 
-/// The §17.1 pin a staged chain holds, and what it proves. **Ruling 77.**
+/// The pin a staged chain holds, and what it proves.
 ///
 /// The kind is carried rather than re-derived at release, because a chain
 /// that failed mid-verb is [`Poisoned`](super::staged::ChainState::Poisoned)
@@ -304,12 +276,11 @@ pub(crate) struct ChainPin {
     pub(crate) kind: PinKind,
 }
 
-/// A provisional §17.1 record, outstanding until it is
+/// A provisional record, outstanding until it is
 /// [committed](TimestampGuard::commit) or
-/// [reverted](TimestampGuard::revert). §17.1 mitigation (i);
-/// **PROVISIONAL Q12(a)** for its shape.
+/// [reverted](TimestampGuard::revert).
 ///
-/// Not `Clone`, and `#[must_use]`: under contract G1 a handle dropped
+/// Not `Clone`, and `#[must_use]`: a handle dropped
 /// without either call would leave its record outstanding — counted in
 /// [`greatest`](TimestampGuard::greatest) — for the entry's whole life.
 /// Every site that ends a chain says which of the two it means. (The lint
@@ -325,7 +296,7 @@ pub(crate) struct ProvisionalRecord {
     id: u64,
 }
 
-/// §17.1's guard.
+/// The timestamp guard.
 #[derive(Debug, Default)]
 pub(crate) struct TimestampGuard {
     entries: HashMap<Vec<u8>, GuardEntry>,
@@ -335,13 +306,13 @@ pub(crate) struct TimestampGuard {
 
 impl TimestampGuard {
     /// The recorded greatest timestamp for a static, if any — committed or
-    /// still provisional (contract G1).
+    /// still provisional.
     pub(crate) fn greatest(&self, key: &[u8]) -> Option<Timestamp> {
         self.entries.get(key).and_then(GuardEntry::greatest)
     }
 
     /// How many provisional records are outstanding for a static. `0` for
-    /// an absent entry. Test-only reading (contract G7).
+    /// an absent entry. Test-only reading.
     pub(crate) fn outstanding(&self, key: &[u8]) -> usize {
         self.entries.get(key).map_or(0, |e| e.outstanding.len())
     }
@@ -369,7 +340,7 @@ impl TimestampGuard {
     ///
     /// A candidate below the current greatest (the tie-break's re-record of
     /// a timestamp a chain already holds provisionally) cannot lower it:
-    /// [`greatest`](Self::greatest) is a maximum (contract G1).
+    /// [`greatest`](Self::greatest) is a maximum.
     pub(crate) fn record(
         &mut self,
         key: &[u8],
@@ -409,7 +380,7 @@ impl TimestampGuard {
                         last_admitted: now,
                         recency_writer: Some(id),
                         // Born unpinned, so it is an orphan from this
-                        // instant (ruling 73).
+                        // instant.
                         orphaned_at: Some(now),
                     },
                 );
@@ -422,13 +393,13 @@ impl TimestampGuard {
         }
     }
 
-    /// Make a provisional record permanent: `accept()`'s install, §6.7's
+    /// Make a provisional record permanent: `accept()`'s install, the
     /// winner-side record, or a tie-break write that is permanent on the
     /// spot.
     ///
     /// A handle whose entry has since been aged or evicted is a no-op — the
-    /// same outcome as the old "drop the undo", which made nothing
-    /// permanent that the entry no longer held.
+    /// same outcome as dropping the undo, which made nothing permanent that
+    /// the entry no longer held.
     pub(crate) fn commit(&mut self, record: ProvisionalRecord) {
         let Some(entry) = self.entries.get_mut(&record.key) else {
             return;
@@ -440,19 +411,17 @@ impl TimestampGuard {
         entry.committed = entry.committed.max(Some(o.timestamp));
     }
 
-    /// Undo a provisional record. §17.1 mitigation (i).
+    /// Undo a provisional record.
     ///
-    /// **Only this record goes** (contract G1): every committed record and
-    /// every other outstanding one stays, so rejecting one of several
-    /// handles for a peer cannot erase another's record nor resurrect a
-    /// reverted one. Recency is restored when this record is still the last
-    /// to have written it, which is the single-chain case exactly (contract
-    /// G4). The entry is removed when nothing is left in it (contract G3);
-    /// otherwise — something else still pins it — it stays, with this
-    /// record's value gone. Without that, a second pin (another chain for
-    /// the same static, or a concurrent dial) makes the
-    /// authenticate-then-drop flood mint orphans after all, which is the
-    /// exact attack mitigation (i) forbids.
+    /// **Only this record goes**: every committed record and every other
+    /// outstanding one stays, so rejecting one of several handles for a peer
+    /// cannot erase another's record nor resurrect a reverted one. Recency
+    /// is restored when this record is still the last to have written it,
+    /// which is the single-chain case exactly. The entry is removed when
+    /// nothing is left in it; otherwise — something else still pins it — it
+    /// stays, with this record's value gone. Without that, a second pin
+    /// (another chain for the same static, or a concurrent dial) makes the
+    /// authenticate-then-drop flood mint orphans after all.
     pub(crate) fn revert(&mut self, record: ProvisionalRecord) {
         let Some(entry) = self.entries.get_mut(&record.key) else {
             return;
@@ -470,16 +439,15 @@ impl TimestampGuard {
         }
     }
 
-    /// Take a pin. **Never creates an entry** (§17.1).
+    /// Take a pin. **Never creates an entry**.
     ///
-    /// A [`PinKind::KeyHolder`] pin **clears the orphan clock** (ruling
-    /// 73): the entry is not an orphan while a key-holder holds it, so the
-    /// window will be measured from the release still to come.
+    /// A [`PinKind::KeyHolder`] pin **clears the orphan clock**: the entry
+    /// is not an orphan while a key-holder holds it, so the window will be
+    /// measured from the release still to come.
     ///
-    /// A [`PinKind::Claimed`] pin leaves the stamp exactly where it was
-    /// (ruling 77). It still suspends aging, because
-    /// [`GuardEntry::age_deadline`] tests the total; what it cannot do is
-    /// move the instant the window runs from.
+    /// A [`PinKind::Claimed`] pin leaves the stamp exactly where it was. It
+    /// still suspends aging, because [`GuardEntry::age_deadline`] tests the
+    /// total; what it cannot do is move the instant the window runs from.
     pub(crate) fn pin(&mut self, key: &[u8], kind: PinKind) -> bool {
         match self.entries.get_mut(key) {
             Some(entry) => {
@@ -495,12 +463,11 @@ impl TimestampGuard {
     }
 
     /// Upgrade a [`PinKind::Claimed`] pin to [`PinKind::KeyHolder`], where
-    /// the chain holding it has since proven possession. **Ruling 77.**
+    /// the chain holding it has since proven possession.
     ///
     /// `read_identity()` pins at stage 1, when the static is merely
     /// *claimed*. When `authenticate()`'s `ss` lands the chain becomes
-    /// `Proven` and that same pin is a key-holder's — §17.1 names a
-    /// `Proven` chain alongside a live connection. Without this the entry
+    /// `Proven` and that same pin is a key-holder's, like a live connection's. Without this the entry
     /// would keep a stamp the key-holder has superseded.
     ///
     /// Guarded against over-counting: a chain proves once, and
@@ -520,17 +487,15 @@ impl TimestampGuard {
 
     /// Release a pin taken by [`pin`](Self::pin).
     ///
-    /// **Rulings 73 and 77: this is where the orphan clock starts** — but
-    /// only when the pin being released is a
-    /// [`KeyHolder`](PinKind::KeyHolder) one and it was the last of them. A
-    /// [`Claimed`](PinKind::Claimed) release leaves the stamp untouched, so
-    /// an unauthenticated party naming someone else's static cannot move
-    /// the timer.
+    /// This is where the orphan clock starts — but only when the pin being
+    /// released is a [`KeyHolder`](PinKind::KeyHolder) one and it was the
+    /// last of them. A [`Claimed`](PinKind::Claimed) release leaves the stamp
+    /// untouched, so an unauthenticated party naming someone else's static
+    /// cannot move the timer.
     ///
-    /// **[RATIFIED 2026/08/15 — ruling 80]** `now` is the release instant
-    /// itself. Every verb that reaches this one carries a `now`, including
-    /// `handle_connection_event` and `reject`, which §16.4 now passes it to
-    /// precisely because ruling 73 made them stamp this field.
+    /// `now` is the release instant itself. Every verb that reaches this one
+    /// carries a `now`, including `handle_connection_event` and `reject`,
+    /// because they stamp this field.
     pub(crate) fn unpin(&mut self, key: &[u8], kind: PinKind, now: Instant) {
         let Some(entry) = self.entries.get_mut(key) else {
             return;
@@ -542,8 +507,8 @@ impl TimestampGuard {
         // A pin-only entry (record already reverted) has nothing left to
         // protect once its last pin goes, and leaving it would be an orphan
         // with no record — pure bookkeeping the LRU would then have to age.
-        // Contract G3: "no record" means no committed record and no
-        // outstanding provisional one.
+        // "No record" means no committed record and no outstanding
+        // provisional one.
         if entry.is_empty() {
             self.entries.remove(key);
             return;
@@ -556,36 +521,33 @@ impl TimestampGuard {
         }
     }
 
-    /// §17.1's `HANDSHAKE_GIVEUP` extension, dated by the caller.
+    /// The give-up extension, dated by the caller.
     ///
-    /// *"An entry written by the internal tie-break's admit step (§6.6 step
-    /// 4) or by a **winner-side record** (§6.7, including §6.4's PENDING
-    /// branch when we are the tie-break winner) stays exempt from orphan
-    /// aging **and** LRU eviction for `HANDSHAKE_GIVEUP` (90 s) after the
-    /// connection it belongs to dies."*
+    /// An entry written by the internal tie-break's admit step or by a
+    /// **winner-side record** (including the PENDING branch when we are the
+    /// tie-break winner) stays exempt from orphan aging **and** LRU
+    /// eviction for `HANDSHAKE_GIVEUP` (90 s) after the connection it
+    /// belongs to dies.
     ///
-    /// Both halves of that come for free from
-    /// [`exempt_until`](GuardEntry::exempt_until), which was shaped for
-    /// this and is read by [`GuardEntry::age_deadline`] (aging) and by
-    /// [`GuardEntry::pinned`] (the LRU). This is the call the module docs
-    /// promised in place of a migration.
+    /// Both halves come from [`exempt_until`](GuardEntry::exempt_until),
+    /// which is read by [`GuardEntry::age_deadline`] (aging) and by
+    /// [`GuardEntry::pinned`] (the LRU).
     ///
     /// # The instant is the caller's, and it is a floor
     ///
     /// The endpoint knows when the connection died; the guard does not,
-    /// and §17.1 dates the window from that death. An existing exemption
+    /// and the window is dated from that death. An existing exemption
     /// is extended, never shortened — a second tie-break write against a
     /// static whose first connection has already died must not pull the
     /// first one's window in. An unreachable extension consequently wins
-    /// over every representable extension — and **latches** (ruling 285):
+    /// over every representable extension — and **latches**:
     /// nothing ever lowers or clears `exempt_until`, so an unreachable
     /// extension pins its entry for the table's life, outside the unpinned
     /// cap, retained by aging and eviction alike, and no bound in code
     /// limits how many entries do this. Priced and accepted: it is
     /// reachable only while `now` sits within `HANDSHAKE_GIVEUP` (90 s) of
     /// the platform clock horizon — where the clock cannot represent the
-    /// window's end at all — and before ruling 284 the same input
-    /// panicked.
+    /// window's end at all.
     ///
     /// Absent entries are a no-op: like [`pin`](Self::pin), this **never
     /// creates an entry**. An extension exists to protect a record, and
@@ -599,15 +561,15 @@ impl TimestampGuard {
         }
     }
 
-    /// Mitigation (ii): age unpinned orphans out at
+    /// Age unpinned orphans out at
     /// [`TS_GUARD_ORPHAN_TTL`](constants::TS_GUARD_ORPHAN_TTL).
     ///
-    /// The constant is ruling 70's — an alias of `INTRO_TTL`, so there is
-    /// no second place for 15 s to be written down.
+    /// The constant is an alias of `INTRO_TTL`, so there is no second place
+    /// for 15 s to be written down.
     ///
     /// Sweeps by [`age_deadline`](GuardEntry::age_deadline) — the same
-    /// function §16.5's min-deadline scan announces, so the two cannot
-    /// disagree. That shared reader is also what makes ruling 76's order
+    /// function the min-deadline scan announces, so the two cannot
+    /// disagree. That shared reader is also what makes the step order
     /// benign: a give-up at step (1) releases a pin and stamps it at this
     /// same `now`, so the aging at step (3) reads a **fresh** window rather
     /// than an expired one.
@@ -619,8 +581,7 @@ impl TimestampGuard {
         });
     }
 
-    /// When the next orphan ages out, if any is unpinned. §16.5's third
-    /// deadline family.
+    /// When the next orphan ages out, if any is unpinned.
     pub(crate) fn next_orphan_deadline(&self) -> Option<Instant> {
         self.entries
             .values()
@@ -662,11 +623,10 @@ impl TimestampGuard {
     }
 }
 
-/// The implementer's own unit tests for the guard-undo fix (contract Part 3,
-/// **PROVISIONAL Q12(a)**). The story- and core-level tests of the fix
-/// (C-G1, C-G1(b), C-G2) are the blind test author's; these pin the
-/// primitive's invariant G1, its removal rule G3 and its recency rule G4
-/// directly, where the endpoint cannot reach (recency is private).
+/// Unit tests for the provisional-record bookkeeping: the primitive's
+/// `max(committed ∪ outstanding)` invariant, its removal rule and its
+/// recency rule, directly, where the endpoint cannot reach (recency is
+/// private).
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -684,7 +644,7 @@ mod tests {
         guard.entries[P].last_admitted
     }
 
-    /// G1, two outstanding records, older reverted first. The absolute undo
+    /// Two outstanding records, older reverted first. The absolute undo
     /// wrote back `None` here (the older record's "no entry before"), erasing
     /// the newer chain's record while that chain still pinned the entry.
     #[test]
@@ -708,7 +668,7 @@ mod tests {
         assert!(g.entries.is_empty(), "G3: nothing left, entry removed");
     }
 
-    /// G1 with a committed record beneath (the live-connection case): no
+    /// The same with a committed record beneath (the live-connection case): no
     /// order of reverts may leave a reverted chain's value behind, nor lose
     /// the committed one.
     #[test]
@@ -768,7 +728,7 @@ mod tests {
         // `_r2` deliberately left outstanding: this test ends with it.
     }
 
-    /// G4: in the single-chain case a revert restores the pre-record
+    /// In the single-chain case a revert restores the pre-record
     /// recency exactly; in the multi-chain case it never moves it later.
     #[test]
     fn a_revert_restores_recency_exactly_alone_and_never_later_otherwise() {
@@ -795,7 +755,7 @@ mod tests {
 
         // Older first: the older record no longer owns the recency, so it
         // leaves it; the newer then restores to the older's instant, which
-        // is not later than it was (PROVISIONAL Q22).
+        // is not later than it was.
         let r1 = g.record(P, ts(1), n1);
         let r2 = g.record(P, ts(2), n2);
         g.revert(r1);

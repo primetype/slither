@@ -1,38 +1,32 @@
-//! The connection core — §7's session, §8's frames, §15's teardown.
+//! The connection core: the session, the frame codec and teardown.
 //!
 //! `core::Connection` is a pure state machine: **`now: Instant` is an
 //! argument on every mutating call and nothing here reads a clock**, and
 //! every mutating call is followed by draining
 //! [`poll_output`](Connection::poll_output) to the terminal
-//! [`ConnOutput::Timeout`] (§16.4).
+//! [`ConnOutput::Timeout`].
 //!
-//! # What this slice builds
+//! # What this module holds
 //!
-//! §7.1's counter (hiss's, never ours), §7.2's replay window, §7.4's two
-//! seal paths and death clock, §7.7's ratchet (hiss's — the obligation is
-//! *not* to chase epochs), §7.8's one-session rule, §7.9's exhaustion,
-//! §8's codec for PADDING/PING/ACK/CLOSE, §15's three post-mortem states,
-//! §16.5's timer table and §16.7's plan-seal-commit.
+//! The packet counter (the suite's, never ours), the replay window, the two
+//! seal paths and the death clock, the key ratchet (the suite's; the core
+//! does not chase epochs), the one-session rule, counter exhaustion, the
+//! frame codec, the three post-mortem states, the timer table and
+//! plan-seal-commit. Streams, flow control, datagrams, ACK semantics,
+//! recovery, congestion control, keepalives, the contested probe and
+//! roaming live in the submodules.
 //!
-//! Not here: §9's streams, §10's flow control, §11's datagrams, §12's ACK
-//! *semantics* (the frame is codec-only), §13's recovery, §14's congestion
-//! control, §7.5's keepalives and contested probe, §6.4/§6.5's roaming.
-//! **This is a boundary, not a regression**, and it is stated so a reviewer
-//! does not read the absence as one. As in slice 2a, the `ConnEvent`
-//! variants those sections define are **absent rather than stubbed**: an
-//! uninhabited variant is a claim about the protocol.
+//! # The receive path, in the one order that is safe
 //!
-//! # The receive path, in the one order §7.2 admits
+//! The packet gate, then AEAD open, then the **replay check**, then the
+//! **replay mark**, then the empty-plaintext keepalive short-circuit, then
+//! parsing the *whole* plaintext, then applying it. A window check before
+//! the AEAD would let an off-path forger who observed a cleartext counter
+//! poison the window; a parse-and-apply loop would apply a valid frame that
+//! a later frame in the same packet invalidates.
 //!
-//! §3.1's gate → AEAD open → **replay check** → **replay mark** → the
-//! §3.4 empty-plaintext keepalive short-circuit → parse the *whole*
-//! plaintext → apply. A window check before the AEAD would let an off-path
-//! forger who observed a cleartext counter poison the window; a
-//! parse-and-apply loop would apply a valid frame that a later frame in the
-//! same packet invalidates (§8.2).
-//!
-//! §8.2's structural failure keeps "the already-performed replay mark" and
-//! applies nothing else — so the mark happens before the parse, and stays.
+//! A structural failure keeps the already-performed replay mark and applies
+//! nothing else, so the mark happens before the parse and stays.
 
 pub(crate) mod ack;
 pub(crate) mod close;
@@ -50,124 +44,58 @@ pub(crate) mod stream_id;
 pub(crate) mod streams;
 pub(crate) mod timers;
 
-// Slice 3a's acceptance tests, written independently from `SPEC.md` and
-// `STORIES.md` by an author who never read this directory (working rule 6).
-// Declared here at integration rather than by the implementer, so that
-// neither agent could reach the other's file.
 #[cfg(test)]
 mod tests;
 
-// Ruling 284's clock-horizon acceptance tests. This declaration first
-// claimed the file was "authored separately from the deadline
-// implementation (working rule 6)" — it was not: both arrived in one
-// commit from one external author (PR #1, `fcc182a`), with no blind
-// split. Corrected by ruling 286.
 #[cfg(test)]
 mod tests_safe_arithmetic;
 
-// Slice 4a's §9/§10 tests, written from `SPEC.md` and `CONTRACT-4a.md` in
-// an isolated worktree by an author who never saw this slice's code — and
-// whose 73 tests found three defects in the contract itself (Round 18).
-// Declared here at integration, for the same reason as `tests` above.
 #[cfg(test)]
 pub(crate) mod testfix;
 #[cfg(test)]
 mod tests_streams;
 
-// Slice 5a's §12 and §13/§14 tests, written from `SPEC.md` and
-// `CONTRACT-5a.md` by two authors who never saw this slice's code and never
-// saw each other's file (working rule 6). Declared here rather than by
-// either of them, so that no agent could reach another's path — the race
-// that destroyed 68 tests in slice 2a.
 #[cfg(test)]
 mod tests_ack;
+
 #[cfg(test)]
 mod tests_recovery;
 
-// Slice 7's own unit tests — the **implementer's**, and deliberately named
-// so that no story file could ever collide with them (`CONTRACT-7.md` §11).
-// The slice's acceptance tests are two blind authors' and live in `tests/`.
 #[cfg(test)]
 mod tests_roam;
 
-// **[ruling 193(b)]** The `Contested::Pending` gap, written by a **third**
-// blind author after both story-test authors proved — independently, one by
-// arithmetic and one by construction — that the state is unreachable from an
-// integration test. The declaration is the integrator's (working rule 15):
-// it is valid only once the file and the implementation both exist, and a
-// `mod` for a missing file reds every gate at once.
 #[cfg(test)]
 mod tests_contested;
 
-// **[ruling 203/207]** The budget-shaped sizing of `pump_packets`, written by
-// an author blind to this pass's implementation. The file is **theirs
-// alone**: this implementer declared the module and created nothing at the
-// path (working rule 6 — slice 2a's placeholder stub destroyed 68
-// independently-written tests because both briefs named one file).
 #[cfg(test)]
 mod tests_sizing;
 
-// ── slice 6's core tests: NEVER WRITTEN, block retired ───────────────────
-//
-// **[ruling 216]** These two declarations sat commented here since slice 6
-// waiting for files that do not exist and never did — `git log --all`
-// knows no `tests_datagram.rs` or `tests_message.rs`. Slice 6's authors
-// wrote *integration* tests instead (`tests/story_datagram.rs`, 11 tests;
-// `tests/story_message.rs`, 15), which have passed every gate since.
-// Nothing was lost.
-//
-// Retired rather than left, because **a commented `mod` for a file that
-// was never written is indistinguishable from one whose file was lost**,
-// and the comment asserted the second (*"the files land with them"*). That
-// is the standing hazard of ruling 211's mechanism, found on its first use
-// — the integrator's uncomment step is the only thing that ever
-// distinguishes the two, and nothing fails if it is skipped.
-
-// ── slice 7b's core tests, at integration ────────────────────────────────
-//
-// Same discipline, now ruled rather than inferred: **[ruling 211]** amends
-// working rule 6 so an implementer lands the declaration **commented out**
-// and creates nothing at those paths — a `mod` naming a missing file is a
-// compile error, which is `Cargo.toml`'s `[[test]]` failure one layer down.
-// The integrator uncomments these when the authors' files arrive.
-//
-// Uncommented by the integrator, 2026/08/16, all three files present.
 #[cfg(test)]
 mod tests_livelock;
+
 #[cfg(test)]
 mod tests_path;
-// Slice R40-A's blind-author module (rulings 249/254) — declared by the
-// integrator, 2026/08/17, per working rules 6/15 and ruling 211.
+
 #[cfg(test)]
 mod tests_pto_gate;
+
 #[cfg(test)]
 mod tests_reassembly;
+
 #[cfg(test)]
 mod tests_reassembly_credit;
-// Ruling 265's core regression — the vetoed keepalive and the death clock.
+
 #[cfg(test)]
 mod tests_ack_cadence;
+
 #[cfg(test)]
 mod tests_park;
+
 #[cfg(test)]
 mod tests_suite_amplification;
-// Slice SG1's blind-author module (CONTRACT-SG1 1(c)): uncommented by the
-// integrator, 2026/12/08, when the test author's file landed.
+
 #[cfg(test)]
 mod tests_session_split;
-//
-// **Integrator — `testfix.rs` has aged out again, and it is the reason 13
-// lib tests are red on this commit.** `parse_frames`' fallback arm panics
-// on frame type `0x1a`, exactly as it did for ACK at slice 5 and for
-// DATAGRAM at slice 6, and its own doc comment says the arm belongs there
-// rather than in the caller (working rule 15). The core now emits
-// `PATH_CHALLENGE`/`PATH_RESPONSE`, so every test that decodes a packet
-// built while an address is unvalidated hits it. Two `Wire` variants and
-// one `parse_frames` arm — eight fixed bytes each, no length prefix — take
-// the suite from 662/675 to 675/675; that was verified here against a
-// temporary patch, which was reverted rather than committed because the
-// file is the integrator's and T1 needs a `path_challenge_frame` builder in
-// it too (`CONTRACT-7b.md` §9).
 
 #[cfg(test)]
 mod tests_reset_gap;
@@ -197,106 +125,102 @@ use self::recovery::{AckOutcome, Recovery, SentFrame, SentPacket};
 use self::session::Session;
 use self::timers::{TimerKind, Timers};
 
-// §9.1's two public types (ruling 101). Fully `pub` so `core::mod.rs` can
-// re-export them out of the `pub(crate)` core — a `pub(crate) use` here
-// would make the outer re-export E0365.
+// The two public stream types. Fully `pub` so `core::mod.rs` can re-export
+// them out of the `pub(crate)` core: a `pub(crate) use` here would make the
+// outer re-export E0365.
 pub use self::stream_id::{Dir, StreamId};
 pub(crate) use self::streams::{StreamRef, Streams, StreamsExhausted};
 
 use super::{ConnSeed, Deadline, EstablishedSession, Install, Role, ToEndpoint, Transmit};
 
-/// A connection's core state machine. §16.4.
+/// A connection's core state machine.
 pub(crate) struct Connection<C: SessionKeys> {
     session: Option<Session<C>>,
     sub_seed: [u8; 32],
-    /// Ruling 282's endpoint-wide liveness policy, fixed for this connection.
+    /// The endpoint-wide liveness policy, fixed for this connection.
     timing_profile: TimingProfile,
-    /// §16.6's connection-side CSPRNG, seeded from [`sub_seed`](Self::sub_seed).
+    /// The connection-side CSPRNG, seeded from [`sub_seed`](Self::sub_seed).
     ///
-    /// **[rulings 208, 210(b)]** Its one consumer is §7.3's address-validation
-    /// challenge. Ruling 208 as written said *"drawn from the endpoint
-    /// RNG"*, naming a path that does not exist: both arming sites are
-    /// inside this core and `Connection` cannot reach `Endpoint::rng`.
-    /// §16.6 draws the sub-seed **unconditionally** — *"so connection-side
-    /// randomness can never perturb the endpoint's draw order"* — which is
-    /// what makes the correction free: every seeded test still sees the same
-    /// endpoint-side sequence, and *"one root seed reproduces the whole
-    /// system"* still holds.
+    /// Its one consumer is the address-validation challenge. Both arming
+    /// sites are inside this core and `Connection` cannot reach
+    /// `Endpoint::rng`. The sub-seed is drawn unconditionally, so
+    /// connection-side randomness can never perturb the endpoint's draw
+    /// order: every seeded test sees the same endpoint-side sequence, and
+    /// one root seed reproduces the whole system.
     rng: ChaCha20Rng,
     outputs: VecDeque<ConnOutput>,
     installed: bool,
     lifecycle: Lifecycle,
     timers: Timers,
-    /// §16.4's `Closed` is emitted **once** per connection: it is the value
-    /// behind `closed()`'s latch, and a second one would be a contradictory
+    /// `Closed` is emitted **once** per connection: it is the value behind
+    /// `closed()`'s latch, and a second one would be a contradictory
     /// `ConnectionLost` nobody can observe.
     closed_emitted: bool,
     /// The receive-path plaintext buffer, owned here so the session can be
     /// borrowed again while the frames are being applied.
     scratch: Vec<u8>,
-    /// **[ruling 106]** `None` until the install; §9.1's stream-ID parity
-    /// reads it, and the core cannot derive it (§6.6 step 4).
+    /// `None` until the install; the stream-ID parity reads it, and the core
+    /// cannot derive it.
     role: Option<Role>,
-    /// §9's four ID spaces and both halves of every open stream.
+    /// The four stream-ID spaces and both halves of every open stream.
     streams: Streams,
-    /// §11.3's two bounded queues and §11.5's counters. **Core state**, not
-    /// shell state — §11.3 says so in terms.
+    /// The two bounded datagram queues and their counters. **Core state**,
+    /// not shell state.
     datagrams: Datagrams,
-    /// §10's two credit ledgers and the cumulative stream limits.
+    /// The two credit ledgers and the cumulative stream limits.
     flow: Flow,
     /// Events generated while a packet is being applied, drained into
-    /// `outputs` before the transmits they cause (§16.4's generation order).
+    /// `outputs` before the transmits they cause (generation order).
     events: Vec<ConnEvent>,
-    /// §18.1's cause, retained so the stream verbs can surface
+    /// The close cause, retained so the stream verbs can surface
     /// `ConnectionLost` after the one `Closed` event has gone out.
     lost: Option<ConnectionLost>,
-    /// §12.4's delayed-ACK policy — four scalars **alongside** §7.2's
-    /// window, never a second received-packet record (§12.2).
+    /// The delayed-ACK policy: four scalars **alongside** the replay window,
+    /// never a second received-packet record.
     ack: AckState,
-    /// §13's sent-packet map, RTT estimator, and loss/PTO state.
+    /// The sent-packet map, RTT estimator, and loss/PTO state.
     recovery: Recovery,
-    /// §14's controller. NewReno is v1's one implementation (§14.1);
-    /// CUBIC and BBR are §19's, behind the same trait.
+    /// The congestion controller. NewReno is the one implementation; others
+    /// would sit behind the same trait.
     congestion: NewReno,
-    /// §7.3's anti-amplification budget, **per session** (ruling 170).
+    /// The anti-amplification budget, **per session**.
     amplification: Amplification,
-    /// §7.5's contested mark (rulings 36, 41, 45/46, 175–177, 179).
+    /// The contested mark.
     contested: Contested,
-    /// **[ruling 208]** The eight bytes a received `PATH_CHALLENGE` obliges
-    /// us to echo, if one is outstanding.
+    /// The eight bytes a received `PATH_CHALLENGE` obliges us to echo, if
+    /// one is outstanding.
     ///
-    /// **At most one, overwritten rather than queued** (§8.4, §17.5, ruling
-    /// 212(d)): the newest challenge is the only one whose answer can still
-    /// validate anything, and a list here would turn a challenge flood into
-    /// a response flood. Kept across a roam (§13.6): it answers the peer's
-    /// question about *its* path, which our endpoint moving does not change.
+    /// **At most one, overwritten rather than queued**: the newest challenge
+    /// is the only one whose answer can still validate anything, and a list
+    /// here would turn a challenge flood into a response flood. Kept across
+    /// a roam: it answers the peer's question about *its* path, which our
+    /// endpoint moving does not change.
     owed_path_response: Option<[u8; 8]>,
-    /// §7.5's beacon interval. `None` disables it, which is the default:
-    /// the *passive* keepalive dance needs no opt-in (ruling 39), and this
-    /// knob is only for a link that is mutually idle.
+    /// The beacon interval. `None` disables it, which is the default: the
+    /// *passive* keepalive dance needs no opt-in, and this knob is only for
+    /// a link that is mutually idle.
     persistent_keepalive: Option<Duration>,
-    /// A KEM dial's attempt state (slice S6; ruling 297 RD1/RD3, ruling
-    /// 300). `None` on every connection but one minted by a KEM
-    /// `connect()`: see [`kem_attempt`].
+    /// A KEM dial's attempt state. `None` on every connection but one minted
+    /// by a KEM `connect()`: see [`kem_attempt`].
     kem_dial: Option<self::kem_attempt::KemDialConn>,
 }
 
 /// What a received, authenticated, window-fresh packet turned out to be.
 enum Received {
-    /// §3.4's empty plaintext: the keepalive. It never reaches §8's layer.
+    /// The empty plaintext: the keepalive. It never reaches the frame layer.
     Keepalive,
-    /// A parsed frame stream, applying nothing yet (§8.2).
+    /// A parsed frame stream, applying nothing yet.
     Frames(Vec<Frame>),
-    /// §8.2's structural failure class.
+    /// The structural failure class.
     Structural(Structural),
 }
 
-/// Which of §7.3's two path frames one packet plan carries.
+/// Which of the two path frames one packet plan carries.
 ///
-/// **[ruling 208]** Both obligations are discharged on the **send**, not on
-/// the plan, so the planner reports what it packed and the sender acts on
-/// it — the same shape the datagram queue's `sent_datagram` uses, and for
-/// the same reason: a refused packet must leave both of them owed.
+/// Both obligations are discharged on the **send**, not on the plan, so the
+/// planner reports what it packed and the sender acts on it. This is the
+/// same shape the datagram queue's `sent_datagram` uses, for the same
+/// reason: a refused packet must leave both of them owed.
 #[derive(Default)]
 struct PathPacked {
     /// The response this plan echoes, if the connection owed one.
@@ -305,44 +229,37 @@ struct PathPacked {
     challenge: bool,
 }
 
-/// §7.3's anchoring credit, passed **into** the
-/// connection core instead of read off the suite's `Channel`.
+/// The anchoring credit, passed **into** the connection core instead of
+/// read off the suite's `Channel`.
 ///
 /// `init` is what an accepted initiation's anchor credits to the received
 /// counter; `resp` is the msg2 the endpoint has already sent to that anchor
 /// before the connection existed. On a DH suite they are exactly
 /// `C::INIT_PACKET_LEN` / `C::RESP_PACKET_LEN` (see [`Self::dh`]).
 ///
-/// **One KEM constructor, [`Self::kem`], with one caller** (slice S5,
-/// [`Connection::established_kem`]). Ruling 301 decides the KEM amounts:
-/// on confirmation from message 1's source, message 1's canonical bytes
-/// plus the confirming datagram are credited and message 2 is charged (its
-/// item 2); on confirmation from another source, the confirming datagram
-/// alone is credited and nothing is charged (its item 4). The constructor
-/// carries message 1 and message 2 only: the confirming datagram is
-/// credited by the born connection's ordinary receive of it, so it is
-/// never counted twice. Every classical suite keeps today's arming through
+/// **One KEM constructor, [`Self::kem`], with one caller**
+/// ([`Connection::established_kem`]). On confirmation from message 1's
+/// source, message 1's canonical bytes plus the confirming datagram are
+/// credited and message 2 is charged; on confirmation from another source,
+/// the confirming datagram alone is credited and nothing is charged. The
+/// constructor carries message 1 and message 2 only: the confirming
+/// datagram is credited by the born connection's ordinary receive of it, so
+/// it is never counted twice. Every classical suite arms through
 /// [`Self::dh`].
 ///
-/// Since the session split, the core's type admits a KEM suite,
-/// and since seam part two a KEM suite implements `Channel`, so
-/// the two DH entry points below compile for one as well and
-/// would arm it with [`Self::dh`]'s zero KEM credit. Neither the
-/// type nor those entry points keep a KEM session out of the
-/// core any longer (ruling 292 item 2). What does is the
-/// endpoint at run time: its packet gate drops a classical Init
-/// or Resp on a KEM suite; it builds a KEM responder's
-/// connection only through [`Connection::established_kem`],
-/// with [`Self::kem`]'s credit; and the one KEM `Install` it
-/// emits, a dial attempt's, goes to a connection minted by
+/// The core's type admits a KEM suite, and a KEM suite implements
+/// `Channel`, so the two DH entry points below compile for one as well and
+/// would arm it with [`Self::dh`]'s zero KEM credit. Neither the type nor
+/// those entry points keep a KEM session out of the core. What does is the
+/// endpoint at run time: its packet gate drops a classical Init or Resp on
+/// a KEM suite; it builds a KEM responder's connection only through
+/// [`Connection::established_kem`], with [`Self::kem`]'s credit; and the one
+/// KEM `Install` it emits, a dial attempt's, goes to a connection minted by
 /// `connecting_kem`, whose `handle_endpoint_event` hands it to
-/// `kem_attempt.rs` before any credit is armed (a dialled
-/// anchor starts validated and needs no credit). A
-/// source fence in `tests_session_split.rs` pins that the
-/// `*_with_credit` entry points have the two DH callers and the
-/// one KEM caller, [`Connection::established_kem`], and that `dh`
-/// and `kem` are the only constructors; it does not imply the
-/// conclusion above on its own.
+/// `kem_attempt.rs` before any credit is armed (a dialled anchor starts
+/// validated and needs no credit). A source fence in `tests_session_split.rs`
+/// pins that the `*_with_credit` entry points have the two DH callers and
+/// the one KEM caller, and that `dh` and `kem` are the only constructors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnchorCredit {
     /// Bytes credited as received from the anchor (the accepted msg1).
@@ -357,8 +274,8 @@ impl AnchorCredit {
     /// [`Connection::established_with_credit`].
     ///
     /// On a KEM-family suite it returns zero credit, fail-closed, without
-    /// reading either length: the KEM amounts are ruling 301's, built by
-    /// slice S5. A DH-family suite reads the optional one-datagram lengths
+    /// reading either length: the KEM amounts come from [`Self::kem`]. A
+    /// DH-family suite reads the optional one-datagram lengths
     /// `C::INIT_DATAGRAM_LEN` / `C::RESP_DATAGRAM_LEN`, which equal
     /// `C::INIT_PACKET_LEN` / `C::RESP_PACKET_LEN` unless a hand-written
     /// suite overrides them; an override to `None` arms the connection
@@ -380,17 +297,17 @@ impl AnchorCredit {
         }
     }
 
-    /// Ruling 301's KEM credit, computed by the endpoint at confirmation:
+    /// The KEM credit, computed by the endpoint at confirmation:
     /// `init` is message 1's canonical first copies' wire bytes when the
     /// confirming datagram came from message 1's source, else 0; `resp` is
     /// message 2's wire bytes in the same case, else 0 (no retroactive
-    /// credit and no debit, its item 4).
+    /// credit and no debit).
     pub(crate) fn kem(init: u64, resp: u64) -> Self {
         Self { init, resp }
     }
 }
 
-/// The DH-suite entry points, with today's signatures. They read the
+/// The DH-suite entry points. They read the
 /// suite's `Channel` lengths and pass them into the Channel-free core below;
 /// every classical production caller (the endpoint's staged accept, the
 /// shell driver's `Install` delivery) reaches the core through them. The
@@ -398,7 +315,7 @@ impl AnchorCredit {
 /// [`established_kem`](Connection::established_kem) with
 /// [`AnchorCredit::kem`], so the credit has one source per family.
 ///
-/// Since seam part two they also compile for a KEM suite. The one
+/// They also compile for a KEM suite. The one
 /// production path that reaches them with one is a KEM dial's attempt
 /// `Install` (a KEM `connect()`), which [`handle_endpoint_event`]
 /// hands to `kem_attempt.rs` before any credit is armed; no production
@@ -418,10 +335,10 @@ impl<C: SessionKeys + crate::packet::Channel> Connection<C> {
         Self::established_with_credit(now, seed, session, role, AnchorCredit::dh::<C>())
     }
 
-    /// §16.4's endpoint→connection event on a DH suite: see
+    /// The endpoint-to-connection event on a DH suite: see
     /// [`handle_endpoint_event_with_credit`](Self::handle_endpoint_event_with_credit).
     pub(crate) fn handle_endpoint_event(&mut self, now: Instant, ev: Install<C>) {
-        // Slice S6: a KEM dial's attempt installs without resolving it.
+        // A KEM dial's attempt installs without resolving it.
         if self.kem_dial.is_some() {
             return self.install_kem_attempt(now, ev);
         }
@@ -433,12 +350,12 @@ impl<C: SessionKeys> Connection<C> {
     /// A connection `connect()` created: no session until its `Install`
     /// arrives.
     ///
-    /// **[ruling 259(viii)]** `seed` carries §10.2's advertised windows and
-    /// §7.5's liveness profile beside §16.6's sub-seed. In production the
-    /// one caller is the endpoint, and it passes the `ConnSeed` its
-    /// `mint_conn_seed` built from `Config`; the bare-`[u8; 32]` conversion
-    /// that fills in the ratified defaults is `#[cfg(test)]` (ruling 286),
-    /// so no production path can mint policy by omission.
+    /// `seed` carries the advertised flow-control windows and the liveness
+    /// profile beside the CSPRNG sub-seed. In production the one caller is
+    /// the endpoint, and it passes the `ConnSeed` its `mint_conn_seed` built
+    /// from `Config`; the bare-`[u8; 32]` conversion that fills in the
+    /// default windows is `#[cfg(test)]`, so no production path can mint
+    /// policy by omission.
     pub(crate) fn connecting(seed: impl Into<ConnSeed>) -> Self {
         let ConnSeed {
             sub_seed,
@@ -447,7 +364,7 @@ impl<C: SessionKeys> Connection<C> {
         } = seed.into();
         let mut streams = Streams::with_window(windows.stream);
         let mut flow = Flow::with_window(windows.connection);
-        // §10.2's initial windows are never sent, so a peer assumes the
+        // The initial windows are never sent, so a peer assumes the
         // **constants** until a credit frame says otherwise. A configured
         // connection-level raise therefore has to be said, and the first
         // packet this connection sends is the earliest it can be: MAX_DATA
@@ -476,9 +393,9 @@ impl<C: SessionKeys> Connection<C> {
             ack: AckState::new(),
             recovery: Recovery::new(),
             congestion: NewReno::new(),
-            // §7.3: a `connect()`-supplied address is **not** armed — a
-            // dialled connection starts validated. The budget arms at
-            // exactly two events and this is neither.
+            // A `connect()`-supplied address is **not** armed: a dialled
+            // connection starts validated. The budget arms at exactly two
+            // events and this is neither.
             amplification: Amplification::validated(),
             contested: Contested::No,
             owed_path_response: None,
@@ -487,9 +404,8 @@ impl<C: SessionKeys> Connection<C> {
         }
     }
 
-    /// **[rulings 208, 210(b)]** Eight fresh bytes for one arming of §7.3's
-    /// budget, from §16.6's per-connection sub-seed.
-    ///
+    /// Eight fresh bytes for one arming of the amplification budget, from
+    /// the per-connection sub-seed.
     /// Drawn at the instant [`Amplification::arm`] is called and at no other
     /// instant — one challenge per arming, never reused across armings. A
     /// roam back to a previously-challenged address draws a new value:
@@ -501,11 +417,10 @@ impl<C: SessionKeys> Connection<C> {
         challenge
     }
 
-    /// The KEM responder's connection, born at confirmation (rulings 291,
-    /// 296 item 7, 301; slice S5): installed at `now`, the confirmation
-    /// instant, at the confirming source, armed with ruling 301's credit.
-    /// The endpoint delivers the confirming datagram to it next, as an
-    /// ordinary receive (ruling 300).
+    /// The KEM responder's connection, born at confirmation: installed at
+    /// `now`, the confirmation instant, at the confirming source, armed with
+    /// the KEM credit. The endpoint delivers the confirming datagram to it
+    /// next, as an ordinary receive.
     pub(crate) fn established_kem(
         now: Instant,
         seed: impl Into<ConnSeed>,
@@ -523,9 +438,9 @@ impl<C: SessionKeys> Connection<C> {
     }
 
     /// A connection `accept()` returned: established on arrival, and
-    /// **never** followed by an `Install` (§16.4).
+    /// **never** followed by an `Install`.
     ///
-    /// `now` is the install instant. §7.4 pins both liveness clocks to it
+    /// `now` is the install instant. It pins both liveness clocks
     /// and starts the death deadline **already armed** — the accept path
     /// has no later event to read that instant from, and the core may not
     /// read a clock, so the instant has to arrive here.
@@ -537,82 +452,76 @@ impl<C: SessionKeys> Connection<C> {
         credit: AnchorCredit,
     ) -> Self {
         let mut conn = Self::connecting(seed);
-        // §7.3's second arming event: an **accepted initiation's msg1
-        // anchor**. The msg1 qualifies as authenticated — *"its handshake
-        // tail tags having verified at admission"* — so it credits the
-        // received counter, and it is window-fresh by construction (nothing
-        // has been received on this session yet), which is what ruling 169
-        // requires of anything that funds the budget.
+        // The second arming event: an **accepted initiation's msg1
+        // anchor**. The msg1 qualifies as authenticated (its handshake tail
+        // tags verified at admission), so it credits the received counter,
+        // and it is window-fresh by construction (nothing has been received
+        // on this session yet), which is what anything that funds the budget
+        // must be.
         //
         // The credit is the **suite's** `C::INIT_PACKET_LEN` rather than a
-        // length threaded down from the endpoint because §3.1's gate admits
-        // initiations at **exactly** that size: there is no other length an
-        // accepted msg1 can have had on this suite. It is not the flat
-        // `constants::INIT_PACKET_LEN`, which is the reference suite's 196:
-        // §2.3 makes the length per-suite, and crediting 196 to a suite
-        // whose initiation is shorter let it send past 3× what it received.
+        // length threaded down from the endpoint because the packet gate
+        // admits initiations at **exactly** that size: there is no other
+        // length an accepted msg1 can have had on this suite. It is not the
+        // flat `constants::INIT_PACKET_LEN`, which is the reference suite's
+        // 196: the length is per-suite, and crediting 196 to a suite whose
+        // initiation is shorter would let it send past 3x what it received.
         //
         // The value arrives as `credit`, built by `AnchorCredit::dh::<C>()`
         // from exactly that suite constant, so the reasoning above holds for
-        // every DH suite; what moved is where the read happens (the DH-only
-        // entry points, not this Channel-free body). A KEM suite's credit is
-        // ruling 301's, built by slice S5.
+        // every DH suite. A KEM suite's credit is built by
+        // `AnchorCredit::kem`.
         //
         // Armed **before** the install so the pump inside it cannot slip a
-        // datagram past an unarmed budget. **[rulings 208, 210(b)]** The
-        // challenge comes from the connection's own RNG, which exists from
-        // `connecting()` — so unlike ruling 168's floor it needs nothing the
-        // session install provides, and the two-phase arming that
-        // `Amplification::set_floor` existed for is gone.
+        // datagram past an unarmed budget. The challenge comes from the
+        // connection's own RNG, which exists from `connecting()`, so arming
+        // needs nothing the session install provides.
         let challenge = conn.draw_challenge();
         conn.amplification = Amplification::arm(challenge, credit.init);
-        // §18.2's `slither::roam` row carries "the challenge drawn and
-        // sent at **each** arming". There are two armings: this one, on
-        // the accept path, and §7.3's roam re-home — and only the second
-        // was visible, so the budget an operator most often wants to
-        // reason about was armed silently.
+        // The `slither::roam` event carries "the challenge drawn and sent at
+        // **each** arming". There are two armings: this one, on the accept
+        // path, and the roam re-home.
         //
         // **The value is deliberately not logged**, here or at the send
-        // below. It is the secret an unvalidated peer must echo to lift
-        // §7.3's 3× cap; a challenge in a log file is a validation anyone
-        // with read access can forge. §18.2 asks for the event, and the
-        // event is what an operator needs — a rate, not a value.
+        // below. It is the secret an unvalidated peer must echo to lift the
+        // 3x cap; a challenge in a log file is a validation anyone with read
+        // access can forge. An operator needs the event, a rate, not a
+        // value.
         tracing::debug!(
             target: "slither::roam",
             event = "path_challenge_armed",
             arming = "accept",
             "the amplification budget is armed and a PATH_CHALLENGE is drawn"
         );
-        // **[A2]** The msg2 that provoked this arming has **already gone**
-        // to this address: the endpoint emitted `RESP_PACKET_LEN` bytes to
-        // it (`endpoint/staged.rs`, `endpoint/routing.rs`) before this
-        // connection existed, and `arm` starts `sent` at 0. §7.3 caps
-        // *total bytes sent* to an unvalidated address, so leaving those
-        // 107 uncounted measured 3.55× against a normative MUST of 3.
-        // Ruling 170 forbids an endpoint-side per-address table, so the
-        // charge lands here, where the connection first exists.
+        // The msg2 that provoked this arming has **already gone** to this
+        // address: the endpoint emitted `RESP_PACKET_LEN` bytes to it
+        // (`endpoint/staged.rs`, `endpoint/routing.rs`) before this
+        // connection existed, and `arm` starts `sent` at 0. The cap counts
+        // *total bytes sent* to an unvalidated address, so leaving those 107
+        // uncounted would measure 3.55x against a limit of 3. There is no
+        // endpoint-side per-address table, so the charge lands here, where
+        // the connection first exists.
         //
         // **Once, because msg2 is emitted once per arming.** `frame_resp`
-        // has exactly two call sites — the staged accept and §6.6's
-        // tie-break admission — each of which emits one msg2 and creates
-        // one connection; there is no responder-side msg2 retransmission,
-        // and a repeated msg1 against a live static goes through §6.4's
+        // has exactly two call sites, the staged accept and the tie-break
+        // admission, each of which emits one msg2 and creates one
+        // connection; there is no responder-side msg2 retransmission, and a
+        // repeated msg1 against a live static goes through session
         // replacement to a *new* connection with its own arming.
         //
         // The budget still admits a challenge with room to spare. On the
-        // reference suite 3 × 196 = 588, less 107, leaves 481 against the
-        // 39 bytes a challenge datagram costs; on any suite the room is
-        // 3 × INIT − RESP = 5·PK + 156 by §2.3, which no curve brings
-        // below 39.
+        // reference suite 3 x 196 = 588, less 107, leaves 481 against the 39
+        // bytes a challenge datagram costs; on any suite the room is
+        // 3 x INIT - RESP = 5*PK + 156, which no curve brings below 39.
         conn.amplification.on_sent(credit.resp);
-        // `true`: this constructor **is** §6.4's accept path, so the anchor
+        // `true`: this constructor **is** the accept path, so the anchor
         // is the msg1 source by construction. The budget is already armed
         // above; passing it here keeps `install`'s rule single-sourced.
         conn.install(now, session, role, true, credit);
         conn
     }
 
-    /// The §16.6 sub-seed. Unused until slice 4; see [`super`]'s docs.
+    /// The connection-side CSPRNG sub-seed.
     pub(crate) fn sub_seed(&self) -> &[u8; 32] {
         &self.sub_seed
     }
@@ -627,27 +536,26 @@ impl<C: SessionKeys> Connection<C> {
         self.session.as_ref().map(Session::established)
     }
 
-    /// §7.4's liveness clocks.
+    /// The liveness clocks.
     pub(crate) fn liveness(&self) -> Option<&session::Liveness> {
         self.session.as_ref().map(Session::liveness)
     }
 
-    /// The counter the next successful seal will use (§7.1).
+    /// The counter the next successful seal will use.
     ///
     /// Reading this after a mutating call and **before** any `poll_output`
-    /// is how §16.7's synchronous sealing is observable at all: an
-    /// implementation that sealed lazily inside the drain has not moved it.
+    /// is how synchronous sealing is observable at all: an
     pub(crate) fn next_counter(&self) -> Option<u64> {
         self.session.as_ref().map(Session::next_counter)
     }
 
-    /// The armed deadline for one of §16.5's named timers.
+    /// The armed deadline for one of the named timers.
     pub(crate) fn timer(&self, kind: TimerKind) -> Option<Instant> {
         self.timers.get(kind)
     }
 
-    /// The address this connection's datagrams go to — §5.6's anchor, moved
-    /// by §7.3's roaming.
+    /// The address this connection's datagrams go to: the anchor, moved by
+    /// roaming.
     ///
     /// `None` before a session is installed; **total after the install**, and
     /// the shell's `remote_address()` mirrors it.
@@ -655,14 +563,14 @@ impl<C: SessionKeys> Connection<C> {
         self.session().map(|session| session.anchor)
     }
 
-    /// **[ruling 137]** §14.6's path-generation stamp. `0` at construction;
+    /// The path-generation stamp. `0` at construction;
     /// `+= 1` at each **committed** roam, never at a rejected one.
     #[cfg(test)]
     pub(crate) fn path_generation(&self) -> u32 {
         self.recovery.path_gen()
     }
 
-    /// §7.3's budget, for tests. `None` when the address is **validated**
+    /// The amplification budget, for tests. `None` when the address is **validated**
     /// (no budget armed); `Some((sent, received))` in **datagram bytes**
     /// when it is unvalidated.
     #[cfg(test)]
@@ -670,23 +578,20 @@ impl<C: SessionKeys> Connection<C> {
         self.amplification.counters()
     }
 
-    /// §7.3's outstanding challenge (**[ruling 208]**), for tests. `None`
+    /// The outstanding challenge, for tests. `None`
     /// once the address has validated and nothing is owed to it.
-    ///
-    /// Replaces `validation_floor()`, which went with ruling 168's
-    /// predicate.
     #[cfg(test)]
     pub(crate) fn outstanding_challenge(&self) -> Option<[u8; 8]> {
         self.amplification.outstanding_challenge()
     }
 
-    /// §7.5's contested mark, for tests.
+    /// The contested mark, for tests.
     #[cfg(test)]
     pub(crate) fn contested(&self) -> Contested {
         self.contested
     }
 
-    /// §7.5's beacon interval, or `None` if disabled.
+    /// The beacon interval, or `None` if disabled.
     pub(crate) fn persistent_keepalive(&self) -> Option<Duration> {
         self.persistent_keepalive
     }
@@ -696,7 +601,7 @@ impl<C: SessionKeys> Connection<C> {
         self.timing_profile
     }
 
-    /// §7.5's beacon. `None` disables it.
+    /// Sets the beacon. `None` disables it.
     ///
     /// Returns `Err(ConfigError::KeepaliveTooShort)` for an interval
     /// **strictly below** `PERSISTENT_KEEPALIVE_MIN` (1 s), and
@@ -704,9 +609,9 @@ impl<C: SessionKeys> Connection<C> {
     /// connection's effective dead timeout (25 s under the v1 profile).
     ///
     /// On `Err` the current interval is **unchanged**: no clamp, no panic
-    /// (ruling 44 — a panic is undefined behaviour across bubble-ffi to iOS,
-    /// and a clamp reports success while giving a beacon that does not do
-    /// what was asked).
+    /// (a panic is undefined behaviour across an FFI boundary, and a clamp
+    /// reports success while giving a beacon that does not do what was
+    /// asked).
     ///
     /// `None` is accepted at all times, including on a dead connection.
     pub(crate) fn set_persistent_keepalive(
@@ -714,10 +619,9 @@ impl<C: SessionKeys> Connection<C> {
         now: Instant,
         interval: Option<Duration>,
     ) -> Result<(), ConfigError> {
-        // The beacon arms from §7.4's `last_send`, not from the call, so
-        // `now` names no instant this verb uses. It is an argument because
-        // §16.4 puts one on every mutating call and a signature that omits
-        // it is one the next slice has to widen.
+        // The beacon arms from `last_send`, not from the call, so `now`
+        // names no instant this verb uses. It is an argument because every
+        // mutating call takes one.
         let _ = now;
         validate_persistent_keepalive(interval, self.timing_profile.dead_timeout())?;
         self.persistent_keepalive = interval;
@@ -725,9 +629,9 @@ impl<C: SessionKeys> Connection<C> {
         Ok(())
     }
 
-    /// §16.4's endpoint→connection event. `Install` only, **exactly
+    /// The endpoint-to-connection event. `Install` only, **exactly
     /// once**: a second one is a driver bug and is ignored rather than
-    /// replacing a live session (§7.8 — no transport state ever crosses a
+    /// replacing a live session (no transport state ever crosses a
     /// handshake, and there is no re-install path).
     pub(crate) fn handle_endpoint_event_with_credit(
         &mut self,
@@ -740,38 +644,37 @@ impl<C: SessionKeys> Connection<C> {
             return;
         }
         if !self.lifecycle.is_live() {
-            // Closed before its `Install` landed (§16.9's pre-establishment
+            // Closed before its `Install` landed (a pre-establishment
             // `close()`). The shell drops such a core, but installing a
             // session into a connection that has already surfaced `Closed`
-            // would resurrect it, and §16.4 emits `Closed` once.
+            // would resurrect it, and `Closed` is emitted once.
             return;
         }
         self.install(now, ev.session, ev.role, ev.anchor_from_msg1, credit);
     }
 
-    /// §16.4's `handle_datagram`.
+    /// Handles one received datagram.
     ///
-    /// `src` is the datagram's source address, and §7.3's roaming is what
-    /// reads it.
-    ///
+    /// `src` is the datagram's source address, and roaming is what reads
+    /// it.
     /// # The roam predicate, exhaustively
     ///
     /// A roam is committed **iff all four hold**, and **iff** the
     /// connection's [`Lifecycle`] is `Live`:
     ///
     /// 1. the packet is a **Data** packet — handshake packets never reach
-    ///    this core, and §7.3 forbids them roaming a live session anyway;
+    ///    this core, and handshake packets may not roam a live session anyway;
     /// 2. `session.open(..)` returned `Some` — the **AEAD tag verified**;
     /// 3. the replay window **marked** it: a duplicate, or a counter more
     ///    than `REPLAY_WINDOW` behind, is **not** fresh;
     /// 4. `src` differs from the current anchor.
     ///
-    /// §15.2 is explicit that a **closing or draining** connection *"does
-    /// not roam; never to the triggering packet's source"*, which is the
-    /// fifth conjunct and the one that is not about the packet.
+    /// A **closing or draining** connection does not roam, and never to the
+    /// triggering packet's source; that is the fifth conjunct and the one
+    /// that is not about the packet.
     pub(crate) fn handle_datagram(&mut self, now: Instant, src: SocketAddr, datagram: &[u8]) {
-        // Slice S6: an unacknowledged KEM attempt watches for its first
-        // opened record (ruling 297 RD1).
+        // An unacknowledged KEM attempt watches for its first opened
+        // record.
         if self.kem_awaits_ack() {
             return self.handle_datagram_kem(now, src, datagram);
         }
@@ -780,8 +683,8 @@ impl<C: SessionKeys> Connection<C> {
         }
 
         // A `connect()`-created connection has no session and no
-        // `receiver_index`, so nothing can be routed to it. Silent, per
-        // §3.1's tier — this is not an error and never reaches anyone.
+        // `receiver_index`, so nothing can be routed to it. Silent: this is
+        // not an error and never reaches anyone.
         if self.session.is_none() {
             return;
         }
@@ -802,29 +705,30 @@ impl<C: SessionKeys> Connection<C> {
                 .as_mut()
                 .expect("checked immediately above, and nothing between takes it");
 
-            // §12.4's out-of-order trigger compares this counter against the
+            // The out-of-order ACK trigger compares this counter against the
             // window's greatest **before** the mark. Read after `open`, the
             // greatest already includes this packet, the test
             // `counter != prev_greatest + 1` is false for every packet, and
-            // the only surviving §12.4 trigger is the every-2nd counter —
-            // which no completion test can distinguish.
+            // the only surviving trigger is the every-2nd counter, which no
+            // completion test can distinguish.
             let prev_greatest = session.replay().greatest();
             let counter = header.counter;
 
-            // AEAD, then the window check, then the mark, then liveness —
-            // all inside `open`, because the order is the whole of §7.2.
+            // AEAD, then the window check, then the mark, then liveness,
+            // all inside `open`, because that order is the whole of the
+            // replay rule.
             let Some(plaintext) =
                 session.open(now, header.counter, ad, ciphertext, &mut self.scratch)
             else {
                 return;
             };
 
-            // §7.3's roam, taken **here** and nowhere else: `open` is the one
+            // The roam is taken **here** and nowhere else: `open` is the one
             // place that has authenticated the packet *and* marked it
-            // window-fresh, and §7.2 gives those two together — *"no replayed
-            // packet ever moves the endpoint or refreshes liveness"*. The
-            // roam and the liveness refresh are the same predicate, so they
-            // are taken at the same point.
+            // window-fresh, and no replayed packet may ever move the
+            // endpoint or refresh liveness. The roam and the liveness
+            // refresh are the same predicate, so they are taken at the same
+            // point.
             let roamed = if live && src != session.established().anchor {
                 Some(session.roam_to(src))
             } else {
@@ -832,10 +736,10 @@ impl<C: SessionKeys> Connection<C> {
             };
 
             let received = if plaintext.is_empty() {
-                // §3.4: "An empty plaintext … is the keepalive — it
-                // bypasses the frame layer entirely and is the only
-                // non-frame plaintext." Parsing it as zero frames would be
-                // indistinguishable here and wrong in slice 7.
+                // An empty plaintext is the keepalive: it bypasses the
+                // frame layer entirely and is the only non-frame
+                // plaintext. Parsing it as zero frames would be
+                // indistinguishable here and wrong for keepalive handling.
                 Received::Keepalive
             } else {
                 match frame::parse(plaintext) {
@@ -849,23 +753,21 @@ impl<C: SessionKeys> Connection<C> {
         // The packet is authenticated and window-fresh; the borrow of the
         // plaintext is over, so state may move now.
         match roamed {
-            // §13.6's roam seam, in §16.4's generation order.
+            // The roam seam, in generation order.
             Some(from) => self.commit_roam(now, from, src, datagram.len() as u64),
-            // **[ruling 169]** Only **authenticated and window-fresh** bytes
-            // fund the budget. §7.3's exclusion list said only
-            // "unauthenticated or undecryptable", which on the literal text
-            // let a *replayed* packet replenish a security counter — this is
-            // credited at exactly the point §7.2's window marks the packet,
-            // and nowhere else.
+            // Only **authenticated and window-fresh** bytes fund the budget.
+            // Excluding only "unauthenticated or undecryptable" bytes would
+            // let a *replayed* packet replenish a security counter; this is
+            // credited at exactly the point the window marks the packet, and
+            // nowhere else.
             //
-            // **[A3]** …and only bytes **received from the address being
-            // funded**. `roamed` is `None` under *two* conditions: the
-            // source already **is** the anchor, or the connection is not
-            // live. §15.2 forbids a closing or draining connection from
-            // roaming, so on one every source yields `None` — and the
-            // unguarded form credited an unvalidated anchor for a datagram
-            // that did not come from it, where §7.3 funds the budget from
-            // *"total bytes **received from it**"*.
+            // And only bytes **received from the address being funded**.
+            // `roamed` is `None` under *two* conditions: the source already
+            // **is** the anchor, or the connection is not live. A closing or
+            // draining connection never roams, so on one every source yields
+            // `None`, and an unguarded form would credit an unvalidated
+            // anchor for a datagram that did not come from it; the budget is
+            // funded from the total bytes **received from it**.
             //
             // The predicate is tested **here**, inside the arm, and
             // `from_anchor` below is deliberately not hoisted above the
@@ -882,9 +784,9 @@ impl<C: SessionKeys> Connection<C> {
 
         if self.lifecycle.is_live() {
             // A roam commits only on a live connection, so `src` is the
-            // anchor here whenever the packet reached one — but ruling 168's
-            // proof is stated *"from that address"*, and a closing connection
-            // that does not roam can still receive from elsewhere.
+            // anchor here whenever the packet reached one, but validation
+            // is proved *from that address*, and a closing connection that
+            // does not roam can still receive from elsewhere.
             let from_anchor = self.remote_address() == Some(src);
             self.apply_live(now, received, from_anchor);
         } else {
@@ -892,12 +794,12 @@ impl<C: SessionKeys> Connection<C> {
         }
     }
 
-    /// §16.4's `handle_timeout`. **Idempotent** — every due deadline is
-    /// stopped before its logic runs (§16.5), so a repeated call at one
+    /// Handles a timer expiry. **Idempotent**: every due deadline is
+    /// stopped before its logic runs, so a repeated call at one
     /// instant finds an empty due set.
     pub(crate) fn handle_timeout(&mut self, now: Instant) {
-        // Slice S6: an unacknowledged KEM attempt's session ends silently
-        // at its death clock (ruling 297 item 3).
+        // An unacknowledged KEM attempt's session ends silently at its
+        // death clock.
         if self.kem_awaits_ack() {
             return self.handle_timeout_kem(now);
         }
@@ -905,52 +807,50 @@ impl<C: SessionKeys> Connection<C> {
             return;
         }
 
-        // §13.4's probe is **planned** here and built by the pump below.
-        // Ruling 76 puts `AckDelay` *after* the loss/PTO evaluation
-        // precisely so *"the owed ACK rides any probe or retransmission
-        // that evaluation produced"* — and a probe sealed inside the `Pto`
-        // arm would already be on the wire by the time `AckDelay` set the
-        // flag. Planning it and sealing it in the same mutating call keeps
-        // §16.7 satisfied (nothing is deferred to `poll_output`) while
-        // making ruling 76's stated consequence actually happen.
+        // The loss-recovery probe is **planned** here and built by the pump
+        // below. `AckDelay` is evaluated *after* the loss/PTO evaluation so
+        // that the owed ACK rides any probe or retransmission that
+        // evaluation produced; a probe sealed inside the `Pto` arm would
+        // already be on the wire by the time `AckDelay` set the flag.
+        // Planning it and sealing it in the same mutating call keeps sealing
+        // inside the call that triggers it (nothing is deferred to
+        // `poll_output`) while making that ordering actually happen.
         let mut probe = false;
-        // §7.5's two keepalives are **planned** here for the same reason,
-        // and ruling 174 makes the reason explicit: *loss/PTO/`AckDelay`
-        // precede keepalive evaluation*, and that relation is
-        // **emission-before-emission** rather than the evaluation-order one
-        // §16.5's governing principle gives. A keepalive sealed inside its
-        // own arm would be on the wire before the pump packed the ACK
-        // `AckDelay` had just made owed — and the keepalive carries no
-        // frames, so it cannot carry that ACK itself.
+        // The two keepalives are **planned** here for the same reason:
+        // loss/PTO/`AckDelay` precede keepalive evaluation, and that
+        // relation is **emission-before-emission** rather than an
+        // evaluation-order one. A keepalive sealed inside its own arm would
+        // be on the wire before the pump packed the ACK `AckDelay` had just
+        // made owed, and the keepalive carries no frames, so it cannot
+        // carry that ACK itself.
         let mut passive_keepalive = false;
         let mut beacon = false;
 
         for kind in self.timers.take_due(now).iter() {
             match kind {
-                // §7.4: no authenticated fresh receive for the effective
-                // dead timeout with an arming send outstanding. §15.4's
-                // first row — nothing transmitted, and no linger to run.
+                // No authenticated fresh receive for the effective dead
+                // timeout with an arming send outstanding. Nothing is
+                // transmitted, and there is no linger to run.
                 TimerKind::Liveness => self.die(ConnectionLost::TimedOut),
-                // §15.2's linger expiry: drop all state. `Closed` was
-                // emitted at the death (ruling 81); only `Retired` is owed.
+                // The linger expiry: drop all state. `Closed` was emitted
+                // at the death; only `Retired` is owed.
                 TimerKind::CloseLinger => self.drop_state(),
-                // §13.2's walk, run with no new acknowledgement.
+                // The loss walk, run with no new acknowledgement.
                 TimerKind::Loss => {
                     let outcome = self.recovery.on_loss_timeout(now);
                     self.apply_ack_outcome(now, outcome);
                 }
-                // §13.3's firing. `pto_count` increments **here**, before
-                // the probe is built (ruling 139(a)).
+                // The PTO firing. `pto_count` increments **here**, before
                 TimerKind::Pto => {
                     self.recovery.on_pto_timeout();
                     probe = true;
                 }
-                // §12.4: the ACK becomes owed; the pump packs it.
+                // The ACK becomes owed; the pump packs it.
                 TimerKind::AckDelay => self.ack.on_delay_expired(),
-                // §7.5's contested verdict. §15.4's contested row: the same
-                // `TimedOut` variant as liveness — **no new one** — and
-                // **nothing is transmitted**. No third notification either:
-                // the death arrives on `closed()` (ruling 45).
+                // The contested verdict: the same `TimedOut` variant as
+                // liveness (no new one), and **nothing is transmitted**.
+                // No third notification either: the death arrives on
+                // `closed()`.
                 TimerKind::Contested => {
                     tracing::debug!(
                         target: "slither::policy",
@@ -960,11 +860,11 @@ impl<C: SessionKeys> Connection<C> {
                     self.contested = Contested::No;
                     self.die(ConnectionLost::TimedOut);
                 }
-                // §7.5's two keepalives. Both send §3.4's **empty
-                // plaintext** via the **marking** seal, and both are
-                // therefore arming sends: a connection whose entire output
-                // is beacons still dies at `R + D_eff` (rulings 40 and 282
-                // — *"arming enables death, never defers it"*).
+                // The two keepalives. Both send the **empty plaintext**
+                // via the **marking** seal, and both are therefore arming
+                // sends: a connection whose entire output is beacons still
+                // dies at `R + D_eff` (arming enables death, never defers
+                // it).
                 TimerKind::Keepalive => passive_keepalive = true,
                 TimerKind::PersistentKeepalive => beacon = true,
             }
@@ -974,20 +874,21 @@ impl<C: SessionKeys> Connection<C> {
             }
         }
 
-        // §16.4's generation order: what the evaluation caused, then the
+        // Generation order: what the evaluation caused, then the
         // packets it made us owe.
         self.drain_events();
         self.pump_inner(now, probe);
-        // …and §7.5's beacons last of all (§16.5, ruling 174).
+        // ...and the beacons last of all.
         if passive_keepalive || beacon {
             self.transmit_keepalive_if_owed(now, passive_keepalive);
         }
     }
 
-    /// §16.4's `close`. §15.2's local close.
+    /// A local close.
     ///
-    /// `reason` is truncated to `CLOSE_REASON_MAX` (§8.4) — §16.2 truncates
-    /// at the handle, and this makes the over-length case unconstructible
+    /// `reason` is truncated to `CLOSE_REASON_MAX`; the handle truncates
+    /// as well, and this makes the over-length case unconstructible
+    /// through the core.
     /// through the core as well.
     ///
     /// A second `close()`, or one on a connection already dying, is a no-op:
@@ -997,26 +898,21 @@ impl<C: SessionKeys> Connection<C> {
             return;
         }
 
-        // §11: a queued datagram is **discarded**, never flushed into the
-        // CLOSE packet. §15.2 lets `close()` drop state immediately and
-        // §11.1 promises nothing about delivery, so there is nothing owed —
-        // and flushing is the thing a reader of §8.5 alone might try, since
-        // the datagram fill sits in the same stage as the STREAM fill that
-        // §15.2 *does* keep for the linger. Stated as code so it is not
-        // rediscovered as a question (`PLAN-6.md` §6 U-9).
+        // A queued datagram is **discarded**, never flushed into the
+        // CLOSE packet. `close()` may drop state immediately and datagrams
+        // promise no delivery, so there is nothing owed. Flushing is the
+        // thing a reader might try, since the datagram fill sits in the same
+        // stage as the STREAM fill that *is* kept for the linger.
         self.datagrams.discard_send();
 
         if self.session.is_none() {
-            // §16.9 makes pre-establishment work ordinary, and there is no
-            // seal capability yet: no CLOSE can be emitted and there is
-            // nothing to linger for. Ruling 50 takes the same position for
-            // the analogous `Connecting` case — "an attempt that never
-            // completed has no session to close and no wire signal to
-            // send".
+            // Pre-establishment work is ordinary, and there is no seal
+            // capability yet: no CLOSE can be emitted and there is nothing
+            // to linger for. An attempt that never completed has no session
+            // to close and no wire signal to send.
             //
             // No `Retired` either: it carries `our_index`, a **session**
-            // index this connection has never had. See
-            // `.slices/03-skeleton/IMPLEMENTATION.md` F1.
+            // index this connection has never had.
             self.emit_closed(ConnectionLost::LocallyClosed);
             self.lifecycle = Lifecycle::Dead;
             self.timers.disarm_all();
@@ -1026,10 +922,10 @@ impl<C: SessionKeys> Connection<C> {
         self.enter_closing(now, code, reason, ConnectionLost::LocallyClosed);
     }
 
-    /// §16.4's drain. Terminates in [`ConnOutput::Timeout`], which is both
+    /// The drain. Terminates in [`ConnOutput::Timeout`], which is both
     /// the drain sentinel and the next-deadline announcement.
     ///
-    /// Takes no `now` and seals nothing: §16.7 puts sealing inside the
+    /// Takes no `now` and seals nothing: sealing happens inside the
     /// mutating call that triggers it, which is what makes `Loss`/`Pto`
     /// idempotency real.
     pub(crate) fn poll_output(&mut self) -> ConnOutput {
@@ -1038,33 +934,31 @@ impl<C: SessionKeys> Connection<C> {
             .unwrap_or_else(|| ConnOutput::Timeout(self.timers.next()))
     }
 
-    /// The next deadline, read **without** popping (**[RATIFIED 2026/08/18
-    /// — ruling 262]**).
+    /// The next deadline, read **without** popping.
     ///
     /// The same value [`poll_output`](Self::poll_output)'s terminal
-    /// `Timeout` announces, computed the same way — `Timers::next` is
+    /// `Timeout` announces, computed the same way: `Timers::next` is
     /// already a `&self` read, so this adds no state and costs nothing.
     ///
     /// # Why the announcement is separable from the drain sentinel
     ///
-    /// §16.4 makes the terminal `Timeout` *"simultaneously the drain
-    /// sentinel and the next-deadline announcement"*, and a caller that
-    /// needs the **sentinel** must still use `poll_output`. A caller that
-    /// needs only the **value** was, until ruling 262, obliged to obtain it
-    /// through a verb that *pops* — so on a non-empty queue it destroyed an
-    /// output to learn a number. `Timers::next` is that number, and it does
-    /// not depend on the queue being empty: §16.7 puts sealing inside the
-    /// mutating call that triggers it, so every verb that queues an output
-    /// re-derives the timers in the same call, and the value is correct
-    /// whether or not the drain has run.
+    /// The terminal `Timeout` is simultaneously the drain sentinel and the
+    /// next-deadline announcement, and a caller that needs the **sentinel**
+    /// must still use `poll_output`. A caller that needs only the **value**
+    /// would otherwise have to obtain it through a verb that *pops*, which
+    /// on a non-empty queue destroys an output to learn a number.
+    /// `Timers::next` is that number, and it does not depend on the queue
+    /// being empty: sealing happens inside the mutating call that triggers
+    /// it, so every verb that queues an output re-derives the timers in the
+    /// same call, and the value is correct whether or not the drain has run.
     ///
-    /// The shell's driver is that caller — see `shell::driver::Driver`'s
-    /// `deadline`, which is where ruling 262's construction was found.
+    /// The shell's driver is that caller: see `shell::driver::Driver`'s
+    /// `deadline`.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         self.timers.next()
     }
 
-    /// T7's seal-failure injection: the next seal fails as §7.9's
+    /// Seal-failure injection: the next seal fails as an
     /// exhausted counter would.
     #[cfg(test)]
     pub(crate) fn fail_next_seal(&mut self) {
@@ -1074,34 +968,33 @@ impl<C: SessionKeys> Connection<C> {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §9/§10 — the stream surface (§16.4)
+    // The stream surface
     // ═══════════════════════════════════════════════════════════════════
 
-    /// **[ruling 106]** The role fixed at install. `None` before it.
+    /// The role fixed at install. `None` before it.
     pub(crate) fn role(&self) -> Option<Role> {
         self.role
     }
 
-    /// §16.4's `open`.
+    /// Opens a stream.
     ///
-    /// Legal **before establishment** (§16.9): the returned [`StreamRef`] is
-    /// usable at once, `write()` on it is ordinary work, and
+    /// Legal **before establishment**: the returned [`StreamRef`] is
     /// [`stream_id`](Self::stream_id) is `None` until a session installs.
     pub(crate) fn open(&mut self, dir: Dir) -> Result<StreamRef, StreamsExhausted> {
         self.streams.open(dir, &self.flow)
     }
 
-    /// §16.9's accessor: the wire id, once establishment has fixed parity.
+    /// The wire id, once establishment has fixed parity.
     pub(crate) fn stream_id(&self, r: StreamRef) -> Option<StreamId> {
         self.streams.stream_id(r)
     }
 
-    /// §16.4's `accept`: claim one peer-opened stream of `dir`.
+    /// Claims one peer-opened stream of `dir`.
     pub(crate) fn accept(&mut self, dir: Dir) -> Option<StreamRef> {
         self.streams.accept(dir)
     }
 
-    /// §16.4's `write`. `Ok(0)` means **blocked** by stream or connection
+    /// Writes to a stream. `Ok(0)` means **blocked** by stream or connection
     /// credit — the shell parks; it is not end-of-stream.
     ///
     /// **`Ok(0)` means blocked only for a non-empty input.** `write(now, r,
@@ -1120,11 +1013,11 @@ impl<C: SessionKeys> Connection<C> {
         Ok(n)
     }
 
-    /// §16.4's `finish`: no more data, and the FIN pins the final size.
+    /// Finishes a stream: no more data, and the FIN pins the final size.
     ///
     /// Takes `now` because it emits — a FIN-bearing STREAM frame, on the
-    /// **marking** `seal` (§7.4, ruling 98) — and §16.7 puts sealing *"within
-    /// the mutating call that triggers it"*, never lazily inside
+    /// **marking** `seal`, and sealing happens *within
+    /// the mutating call that triggers it*, never lazily inside
     /// `poll_output()`, which has no instant.
     pub(crate) fn finish(&mut self, now: Instant, r: StreamRef) -> Result<(), WriteError> {
         self.lost()?;
@@ -1133,37 +1026,36 @@ impl<C: SessionKeys> Connection<C> {
         Ok(())
     }
 
-    /// §16.4's `reset` — §9.6's sender-emitted RESET_STREAM.
+    /// Sends RESET_STREAM for a stream the sender abandons.
     pub(crate) fn reset(&mut self, now: Instant, r: StreamRef, error_code: u64) {
         self.streams.reset(r, error_code);
         self.pump(now);
     }
 
-    /// §16.4's `read`: drain the contiguous prefix.
+    /// Reads from a stream: drain the contiguous prefix.
     ///
     /// `Ok(Some(0))` is **no data available** — the shell parks. `Ok(None)`
     /// is end of stream. Getting the two backwards hangs a reader forever on
     /// a finished stream.
     ///
-    /// Takes `now` because it emits, for **two** independent reasons. §10.3
-    /// makes consumption drive credit, so a read that crosses the re-grant
+    /// Takes `now` because it emits, for **two** independent reasons.
+    /// Consumption drives credit, so a read that crosses the re-grant
     /// threshold owes a MAX_STREAM_DATA and possibly a MAX_DATA; and a read
-    /// that reaches the final size **retires the half** (§9.7), which for a
-    /// peer-opened uni stream fully closes the stream and owes a MAX_STREAMS
-    /// (§10.4). The second reason stands even if §10.3's re-grant never
+    /// that reaches the final size **retires the half**, which for a
+    /// peer-opened uni stream fully closes the stream and owes a
+    /// MAX_STREAMS. The second reason stands even if the re-grant never
     /// fires.
     ///
-    /// # It keeps serving after the connection has died — **ruling 128**
+    /// # It keeps serving after the connection has died
     ///
-    /// This used to open with an unconditional `self.lost` check, which
-    /// hid data that had already arrived: `drop_state` drops the session
-    /// and the timers and leaves `streams` and `flow` alone, and §15.2's
-    /// draining endpoint keeps them for the whole `CLOSE_LINGER`. So a
-    /// sender that writes, finishes and closes — the fire-and-forget
-    /// pattern §16.2 makes reachable by accident — delivered every byte to
-    /// a peer that could never read one.
+    /// An unconditional `self.lost` check would hide data that had already
+    /// arrived: `drop_state` drops the session and the timers and leaves
+    /// `streams` and `flow` alone, and a draining endpoint keeps them for
+    /// the whole `CLOSE_LINGER`. A sender that writes, finishes and closes
+    /// (the fire-and-forget pattern) would otherwise deliver every byte to a
+    /// peer that could never read one.
     ///
-    /// Now the half is served normally while anything is left, and the
+    /// So the half is served normally while anything is left, and the
     /// death is reported only when nothing is: the `Ok(Some(0))` that means
     /// *"no data available"* becomes `Err(ConnectionLost)` rather than the
     /// shell's park, because **parking is never permitted on a dead
@@ -1171,15 +1063,14 @@ impl<C: SessionKeys> Connection<C> {
     /// permanent.
     ///
     /// `Ok(None)` is passed through unchanged: reaching the FIN after the
-    /// death is the drain succeeding, and it is what ruling 128 asks for in
-    /// terms (*"`read` serves buffered bytes then `Ok(None)`"*).
+    /// death is the drain succeeding (`read` serves buffered bytes, then
+    /// `Ok(None)`).
     ///
-    /// **No `pump` on the dead path.** Nothing can be emitted anyway —
-    /// `pump_packets` returns at once unless the lifecycle is live — and
-    /// `pump` also re-derives §13's `Loss`/`Pto` deadlines, which on a dead
+    /// **No `pump` on the dead path.** Nothing can be emitted anyway
+    /// (`pump_packets` returns at once unless the lifecycle is live), and
+    /// `pump` also re-derives the `Loss`/`Pto` deadlines, which on a dead
     /// connection would announce a deadline the driver schedules and the
-    /// core then declines to act on: ruling 141's spin, from a new
-    /// direction.
+    /// core then declines to act on: a timer spin.
     pub(crate) fn read(
         &mut self,
         now: Instant,
@@ -1197,84 +1088,70 @@ impl<C: SessionKeys> Connection<C> {
         out
     }
 
-    /// Abandon a receive half — §16.2's dropped `RecvStream`.
+    /// Abandon a receive half: a dropped `RecvStream`.
     ///
-    /// **[RATIFIED 2026/08/15 — ruling 93]** It retires **at once**: the
-    /// half is freed, the connection-level contribution is trued up to the
-    /// highest stream-level limit ever advertised, and the index is
-    /// tombstoned by the mechanism its space requires — §9.2's watermark for
-    /// a peer-opened uni stream, whose receive half is the only half this
-    /// endpoint holds, and a per-half discard for a bidi stream, whose send
-    /// half is still live.
+    /// It retires **at once**: the half is freed, the connection-level
+    /// contribution is trued up to the highest stream-level limit ever
+    /// advertised, and the index is tombstoned by the mechanism its space
+    /// requires: a watermark for a peer-opened uni stream, whose receive
+    /// half is the only half this endpoint holds, and a per-half discard
+    /// for a bidi stream, whose send half is still live.
     ///
-    /// Takes `now` because the true-up can cross §10.3's threshold and can
-    /// fully close a peer-opened uni stream, which grants MAX_STREAMS
-    /// (§10.4).
+    /// Takes `now` because the true-up can cross the re-grant threshold and
+    /// can fully close a peer-opened uni stream, which grants MAX_STREAMS.
     pub(crate) fn abandon_recv(&mut self, now: Instant, r: StreamRef) {
         self.streams.abandon_recv(r, &mut self.flow);
         self.pump(now);
     }
 
-    /// **Ruling 94.** Total bytes of reassembly **capacity** currently
+    /// Total bytes of reassembly **capacity** currently
     /// allocated across every receive half.
     pub(crate) fn reassembly_capacity(&self) -> u64 {
         self.streams.reassembly_capacity()
     }
 
-    /// **Ruling 253.** Total bytes ever written into reassembly storage on
-    /// this connection — §10.6's work bound made test-visible, mirroring
+    /// Total bytes ever written into reassembly storage on this
+    /// connection: the work bound made test-visible, mirroring
     /// `reassembly_capacity` for its memory bound.
     ///
-    /// **[AMENDED 2026/08/18 — ruling 263.]** Read *"across every live
-    /// receive half"*, and so fell back whenever one retired — most
-    /// sharply on a message workload, where `claim_message` retires a half
-    /// per message. It is **monotone** now: `Streams` carries the retired
-    /// halves' totals forward. See `Streams::retired_copy_work` for why a
-    /// work meter aggregates differently from `reassembly_capacity`'s state
-    /// one, and for what this is *not* evidence of — §10.6's bound is per
-    /// stream, and a growing connection total is not a defect.
-    // **Working rule 15 — the integrator removes this attribute.** This
-    // accessor's caller is slice R40-E's blind author's work-bound test in
-    // `tests_reassembly.rs`, which does not exist on the implementer's tree;
-    // ruling 222 makes the `dead_code` lint live in the test build, and it
-    // is right, because on this tree the item genuinely has no caller.
-    // `expect` rather than `allow` on purpose: the moment the author's file
-    // lands, `unfulfilled_lint_expectations` turns this into an error under
-    // `-D warnings`, so it cannot go the way ruling 222's blanket allow went.
+    /// It is **monotone**: `Streams` carries the retired halves' totals
+    /// forward, so it does not fall when a half retires (most sharply on a
+    /// message workload, where `claim_message` retires a half per message).
+    /// See `Streams::retired_copy_work` for why a work meter aggregates
+    /// differently from `reassembly_capacity`'s state one, and for what this
+    /// is *not* evidence of: the bound is per stream, and a growing
+    /// connection total is not a defect.
     pub(crate) fn reassembly_copy_work(&self) -> u64 {
         self.streams.reassembly_copy_work()
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §9.8's messages and §11's datagrams — §16.4's four sugar verbs
+    // Messages and datagrams
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §16.4's `send_message`: allocate the next outbound uni stream, write
-    /// the whole payload, set FIN (§9.8).
+    /// Sends a message: allocate the next outbound uni stream, write the
+    /// whole payload, set FIN.
     ///
-    /// # Whole payload or nothing — **rulings 150 and 163**
+    /// # Whole payload or nothing
     ///
     /// [`SendMessage::Blocked`] means **nothing happened**: no stream was
-    /// opened, no byte was buffered, no index was spent. §10.6 makes credit
-    /// the buffer commitment, so admitting a payload the peer has not
-    /// credited would make sender-side buffering `(uncredited message
-    /// streams) × MESSAGE_RECV_MAX` — at `INITIAL_MAX_STREAMS_UNI` = 128,
-    /// **32 MiB, a term §17.5's ceiling table does not contain**. That is a
-    /// memory-bound change requiring its own ratification, not an
-    /// implementation choice.
+    /// opened, no byte was buffered, no index was spent. Credit is the
+    /// buffer commitment, so admitting a payload the peer has not credited
+    /// would make sender-side buffering `(uncredited message streams) x
+    /// MESSAGE_RECV_MAX`: at `INITIAL_MAX_STREAMS_UNI` = 128, **32 MiB**, a
+    /// term the memory ceilings do not contain.
     ///
-    /// Not in tension with ruling 134: 134 lets [`write`](Self::write)
-    /// outrun the **congestion** window, which is not a buffer bound. Flow
+    /// This does not conflict with [`write`](Self::write) outrunning the
+    /// **congestion** window, which is not a buffer bound. Flow
     /// control is, and it still gates admission.
     ///
     /// # The FIN rides the last data frame, and that is normative
     ///
-    /// **[ruling 153]** §9.8's overflow predicate is the highest *received*
+    /// The overflow predicate is the highest *received*
     /// offset, so a conforming `MESSAGE_RECV_MAX`-sized message whose FIN
     /// travelled in a **separate** empty frame would satisfy that predicate
-    /// for one RTT and be reset with `MESSAGE_OVERFLOW` — the *"transfers
-    /// die at exactly 256 KiB"* post-mortem ruling 59 describes, pointing at
-    /// the wrong cause.
+    /// for one RTT and be reset with `MESSAGE_OVERFLOW`, which would look
+    /// like transfers dying at exactly 256 KiB.
     ///
     /// The requirement is met by ordering, not by a flag:
     /// [`SendHalf::next_chunk`](send::SendHalf::next_chunk) attaches the FIN
@@ -1291,7 +1168,7 @@ impl<C: SessionKeys> Connection<C> {
     ) -> Result<SendMessage, MessageError> {
         // Widening, never narrowing: `MESSAGE_RECV_MAX` is a `u64` and
         // `msg.len()` a `usize`, and a cast the other way is a silent bound
-        // change on a 32-bit target (`PLAN-6.md` §9 R7).
+        // change on a 32-bit target.
         if msg.len() as u64 > constants::MESSAGE_RECV_MAX {
             return Err(MessageError::TooLarge);
         }
@@ -1300,10 +1177,10 @@ impl<C: SessionKeys> Connection<C> {
         }
 
         // Connection credit **before** the open. `Streams::open` spends an
-        // index against §10.4's cumulative limit and there is no un-open, so
-        // checking after it would leave a spent index and a live send half
-        // behind on the refusal path — which is precisely the "nothing
-        // happened" ruling 150 requires.
+        // index against the cumulative stream limit and there is no un-open,
+        // so checking after it would leave a spent index and a live send
+        // half behind on the refusal path, which would break "nothing
+        // happened".
         //
         // The stream-level window needs no check of its own: a fresh uni
         // half advertises `INITIAL_MAX_STREAM_DATA`, and
@@ -1332,62 +1209,56 @@ impl<C: SessionKeys> Connection<C> {
         Ok(SendMessage::Sent)
     }
 
-    /// §16.4's `recv_message`: claim the oldest **complete unclaimed** uni
-    /// stream as one payload, then free the stream (§9.8).
-    ///
+    /// Claims the oldest **complete unclaimed** uni stream as one payload,
+    /// then frees the stream.
     /// # It takes `now`, and that is **not** symmetric with `recv_datagram`
     ///
-    /// **[ruling 151]** §16.4's own signature omits the instant, and the
-    /// omission is ruling 71's shape. This verb **retires a receive half**
-    /// — owing MAX_DATA under §10.3 and, through full closure, MAX_STREAMS
-    /// under §10.4 — and it can **emit RESET_STREAM**, because §9.8's
-    /// overflow check runs *"at the instant such a claim is made"*. §16.7
-    /// puts sealing inside the mutating call, and this core has no `Instant`
-    /// field to fall back on. Without `now`, S30's reset would wait for the
-    /// next `now`-bearing call — on an idle connection, a timer — delaying
-    /// by **seconds** the one path whose whole purpose is to fail promptly
-    /// instead of stalling. [`abandon_recv`](Self::abandon_recv) already
-    /// takes `now` for the weaker of those two reasons.
+    /// This verb **retires a receive half**, owing MAX_DATA and, through
+    /// full closure, MAX_STREAMS, and it can **emit RESET_STREAM**, because
+    /// the overflow check runs *at the instant such a claim is made*.
+    /// Sealing happens inside the mutating call, and this core has no
+    /// `Instant` field to fall back on. Without `now`, the reset would wait
+    /// for the next `now`-bearing call (on an idle connection, a timer),
+    /// delaying by **seconds** the one path whose whole purpose is to fail
+    /// promptly instead of stalling. [`abandon_recv`](Self::abandon_recv)
+    /// already takes `now` for the weaker of those two reasons.
     ///
     /// Contrast [`recv_datagram`](Self::recv_datagram), which takes none.
+    /// # It keeps serving after the connection has died
     ///
-    /// # It keeps serving after the connection has died — **ruling 152**
-    ///
-    /// Ruling 128's enumeration names `read` and `accept_*` and was written
-    /// before this verb existed. Appendix B ratifies an obligation the short
-    /// list cannot satisfy — *"`send_message(m)`, then `acked()`, then
-    /// `close()`, then drop every handle. Assert endpoint B receives `m` in
-    /// full from `recv_message()`"* — and B's driver processes the data and
-    /// the CLOSE in one pass, so the claim runs after the latch. The core
-    /// therefore does not consult `self.lost`; the death check is the
-    /// shell's, and only once this has returned `None`.
+    /// The obligation is: `send_message(m)`, then `acked()`, then `close()`,
+    /// then drop every handle, and endpoint B receives `m` in full from
+    /// `recv_message()`. B's driver processes the data and the CLOSE in one
+    /// pass, so the claim runs after the latch. The core therefore does not
+    /// consult `self.lost`; the death check is the shell's, and only once
+    /// this has returned `None`.
     ///
     /// `Some(Vec::new())` is a **delivered empty message**, never "nothing
     /// to claim": a shell that conflated them would park for ever on a
     /// message that had arrived.
     pub(crate) fn recv_message(&mut self, now: Instant) -> Option<Vec<u8>> {
         let claimed = self.streams.recv_message(&mut self.flow);
-        // §9.8's scan can have emitted a RESET_STREAM whether or not
-        // anything was claimed, and the retirement owes credit either way —
+        // The scan can have emitted a RESET_STREAM whether or not
+        // anything was claimed, and the retirement owes credit either way,
         // so the pump is not conditional on the claim. It is skipped only
         // for a dead connection, on `read`'s reasoning: nothing can be
-        // emitted, and re-deriving §13's deadlines there announces a
-        // deadline the core will then decline to act on (ruling 141's spin).
+        // emitted, and re-deriving the recovery deadlines there announces a
+        // deadline the core will then decline to act on (a timer spin).
         if self.lost.is_none() {
             self.pump(now);
         }
         claimed
     }
 
-    /// §16.4's `send_datagram` (§11). **Never blocks** — §11.3's drop-oldest
-    /// discipline absorbs pressure, and §11.1 promises nothing about
-    /// delivery, so a full queue is still `Ok(())`.
+    /// Sends a datagram. **Never blocks**: the drop-oldest discipline
+    /// absorbs pressure, and datagrams promise no delivery, so a full queue
+    /// is still `Ok(())`.
     ///
-    /// The size check is §11.4's *"at the handle, **before any queue**"*: an
+    /// The size check happens at the handle, **before any queue**: an
     /// oversize payload queues nothing and evicts nothing.
     ///
-    /// A **zero-length** datagram is queued and sent. §8.4 admits `0x31`
-    /// with `length = 0` and §11 states no minimum; stated here so that no
+    /// A **zero-length** datagram is queued and sent: the frame admits
+    /// `length = 0` and no minimum is defined; stated here so that no
     /// one invents one.
     pub(crate) fn send_datagram(&mut self, now: Instant, data: &[u8]) -> Result<(), DatagramError> {
         if let Some(lost) = self.lost.clone() {
@@ -1397,25 +1268,25 @@ impl<C: SessionKeys> Connection<C> {
             return Err(DatagramError::TooLarge);
         }
         self.datagrams.push_send(data.to_vec());
-        // §16.7: sealing happens **inside the mutating call that triggers
-        // it**, and this call can put a frame on the wire.
+        // Sealing happens **inside the mutating call that triggers it**,
+        // and this call can put a frame on the wire.
         self.pump(now);
         Ok(())
     }
 
-    /// §16.4's `recv_datagram`: claim the oldest queued datagram (FIFO).
+    /// Claims the oldest queued datagram (FIFO).
     ///
     /// # It takes no `now`, and that is not an oversight
     ///
-    /// **[ruling 151]** Claiming a datagram emits nothing. Datagrams are
-    /// flow-control **exempt** (§10.7), so there is no credit true-up, no
-    /// retirement and nothing to seal — the asymmetry with
-    /// [`recv_message`](Self::recv_message) is the difference between the
-    /// two ledgers, and adding an unused `now` here to make the pair look
-    /// alike would be an invented emission point.
+    /// Claiming a datagram emits nothing. Datagrams are flow-control
+    /// **exempt**, so there is no credit true-up, no retirement and nothing
+    /// to seal. The asymmetry with [`recv_message`](Self::recv_message) is
+    /// the difference between the two ledgers, and adding an unused `now`
+    /// here to make the pair look alike would be an invented emission
+    /// point.
     ///
-    /// Like `recv_message`, it **drains after the connection's death**
-    /// (ruling 152): the core does not consult `self.lost`, and the shell
+    /// Like `recv_message`, it **drains after the connection's death**: the
+    /// core does not consult `self.lost`, and the shell
     /// reports the death only once this has returned `None`.
     pub(crate) fn recv_datagram(&mut self) -> Option<Vec<u8>> {
         self.datagrams.pop_recv()
@@ -1423,29 +1294,26 @@ impl<C: SessionKeys> Connection<C> {
 
     /// Emit anything owed on the wire.
     ///
-    /// **Additive**, and after the `now` correction it is a convenience
-    /// rather than a necessity: every verb that can owe a frame now seals
-    /// inside itself (§16.7). Kept because the two-core tests use it to make
-    /// "nothing further is owed" assertable.
+    /// A convenience rather than a necessity: every verb that can owe a
+    /// frame seals inside itself. Kept because the two-core tests use it to
+    /// make "nothing further is owed" assertable.
     pub(crate) fn flush(&mut self, now: Instant) {
         self.pump(now);
     }
 
-    /// §12's ACK application for one stream range. **Uncalled from the
-    /// wire** in slice 4; slice 5 wires SPEC §12 to it.
+    /// ACK application for one stream range.
     ///
     /// Takes `now` because an ACK can complete a send half, fully close a
-    /// stream and owe a MAX_STREAMS grant (§10.4).
+    /// stream and owe a MAX_STREAMS grant.
     ///
-    /// **[RATIFIED 2026/08/15 — ruling 113, corrected by ruling 130's
-    /// round]** `fin` is carried explicitly, off §12's sent-packet map. It
-    /// used to be inferred as `range.end == final_size`, which is exact for
-    /// every frame *this* implementation emits — the FIN rides the frame
-    /// that ends the stream and nothing else — and wrong in general, because
-    /// §8.7 lets a retransmission **re-frame ranges freely**, so a range
-    /// ending at the final size need not have carried the FIN. The
-    /// inference would have silently set `fin_acked` on a re-framed
-    /// retransmission and driven the send half to `DataRecvd` early.
+    /// `fin` is carried explicitly, off the sent-packet map, rather than
+    /// inferred as `range.end == final_size`. That inference is exact for
+    /// every frame this implementation emits (the FIN rides the frame that
+    /// ends the stream and nothing else) and wrong in general, because a
+    /// retransmission may **re-frame ranges freely**, so a range ending at
+    /// the final size need not have carried the FIN. It would silently set
+    /// `fin_acked` on a re-framed retransmission and drive the send half to
+    /// `DataRecvd` early.
     pub(crate) fn on_ack_range(
         &mut self,
         now: Instant,
@@ -1459,9 +1327,8 @@ impl<C: SessionKeys> Connection<C> {
         self.pump(now);
     }
 
-    /// §13's loss detection for one stream range: it returns to the pending
-    /// set and is re-framed on a fresh counter (§8.7 `ranges`). **Uncalled
-    /// from the wire** in slice 4; slice 5 wires SPEC §13 to it.
+    /// Loss detection for one stream range: it returns to the pending set
+    /// and is re-framed on a fresh counter.
     ///
     /// `fin` is explicit for the same reason as [`on_ack_range`](Self::on_ack_range).
     pub(crate) fn on_lost_range(
@@ -1476,16 +1343,15 @@ impl<C: SessionKeys> Connection<C> {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §12/§13/§14 — the reliability seam
+    // The reliability seam
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §16.2's snapshot: every byte handed to the connection at this
-    /// instant.
+    /// The snapshot: every byte handed to the connection at this instant.
     ///
-    /// *"Bytes written after the call do not extend it"* — which is why
-    /// this is a value taken now and not a predicate re-evaluated at each
-    /// poll. A snapshot re-read on every poll never terminates under a
-    /// writer loop, and §16.2 states the terminating case explicitly.
+    /// Bytes written after the call do not extend it, which is why this is
+    /// a value taken now and not a predicate re-evaluated at each poll. A
+    /// snapshot re-read on every poll never terminates under a writer
+    /// loop.
     pub(crate) fn ack_snapshot(&self) -> AckSnapshot {
         AckSnapshot(self.streams.send_offsets())
     }
@@ -1495,58 +1361,56 @@ impl<C: SessionKeys> Connection<C> {
     ///
     /// A stream absent from the table, or whose send half has been freed,
     /// counts as settled: a send half is freed only at `DataRecvd` or
-    /// `ResetRecvd` (§9.7). An entry at offset 0 is settled vacuously.
+    /// `ResetRecvd`. An entry at offset 0 is settled vacuously.
     ///
-    /// **FIN is deliberately not part of this.** §16.2 scopes the
-    /// connection-level snapshot to *"every byte handed to the
-    /// connection"*, and a connection-level `acked()` that also waited for
-    /// a FIN would never terminate on a stream the application intends to
-    /// keep open. `SendStream::acked()` is the verb that includes the FIN.
+    /// **FIN is deliberately not part of this.** The connection-level
+    /// snapshot covers every byte handed to the connection, and a
+    /// connection-level `acked()` that also waited for a FIN would never
+    /// terminate on a stream the application intends to keep open.
+    /// `SendStream::acked()` is the verb that includes the FIN.
     pub(crate) fn snapshot_settled(&self, snap: &AckSnapshot) -> bool {
         snap.0
             .iter()
             .all(|(r, offset)| self.streams.send_settled(*r, *offset))
     }
 
-    /// §14.5's sum over §13.5's map — ack-eliciting packets only.
+    /// The sum over the sent-packet map, ack-eliciting packets only.
     #[cfg(test)]
     pub(crate) fn bytes_in_flight(&self) -> u64 {
         self.recovery.bytes_in_flight()
     }
 
-    /// §14's congestion window, in bytes.
+    /// The congestion window, in bytes.
     #[cfg(test)]
     pub(crate) fn congestion_window(&self) -> u64 {
         self.congestion.window()
     }
 
-    /// §13.1's `smoothed_rtt` — `K_INITIAL_RTT` before any sample.
+    /// The smoothed RTT: `K_INITIAL_RTT` before any sample.
     #[cfg(test)]
     pub(crate) fn smoothed_rtt(&self) -> std::time::Duration {
         self.recovery.rtt().smoothed_rtt()
     }
 
-    /// §13's recovery state, for the unit tests that assert on it directly.
+    /// The recovery state, for the unit tests that assert on it directly.
     #[cfg(test)]
     pub(crate) fn recovery(&self) -> &Recovery {
         &self.recovery
     }
 
-    /// §12.4's policy, folded once per authenticated, **window-fresh**
-    /// packet — §7.2: *"No replayed packet ever moves the endpoint or
-    /// refreshes liveness."*
+    /// The ACK policy, folded once per authenticated, **window-fresh**
+    /// packet: no replayed packet ever moves the endpoint or refreshes
+    /// liveness.
     ///
     /// A duplicate that advanced the every-2nd counter would buy an
     /// attacker one extra ACK per replayed packet: free reverse-path
     /// amplification, and invisible to every test that does not count ACKs.
     ///
-    /// **[ruling 271]** That is now *cheaper* to attack and no easier to
-    /// reach. Coalescing means a burst of genuine packets buys one ACK, so a
-    /// replay that advanced the counter would be worth proportionally more —
-    /// the guard is unchanged and load-bearing, which is why this paragraph
-    /// stays rather than being softened alongside the cadence.
+    /// Coalescing makes this *cheaper* to attack and no easier to reach: a
+    /// burst of genuine packets buys one ACK, so a replay that advanced the
+    /// counter would be worth proportionally more. The guard is load-bearing.
     ///
-    /// Skipped once the connection is dying: §15.2's closing state emits
+    /// Skipped once the connection is dying: the closing state emits
     /// only CLOSE, and arming `AckDelay` there would announce a deadline
     /// that fires with nothing to pack.
     fn fold_ack_policy(
@@ -1560,12 +1424,12 @@ impl<C: SessionKeys> Connection<C> {
             return;
         }
         let (ack_eliciting, frame_seen) = match received {
-            // §3.4's keepalive carries no frames, so it elicits nothing —
-            // and §12.3 reports `ack_delay = 0` when the window's largest
+            // The keepalive carries no frames, so it elicits nothing, and
+            // the ACK reports `ack_delay = 0` when the window's largest
             // is one, which is the whole reason `frame_seen` is carried.
             Received::Keepalive => (false, false),
             Received::Frames(frames) => (frame::packet_is_ack_eliciting(frames), true),
-            // §8.2: nothing from a structurally-broken packet is applied,
+            // Nothing from a structurally-broken packet is applied,
             // and the connection is about to CLOSE. It is frame-bearing but
             // elicits nothing.
             Received::Structural(_) => (false, true),
@@ -1577,15 +1441,13 @@ impl<C: SessionKeys> Connection<C> {
         {
             AckAction::None => {}
             AckAction::Now => self.timers.disarm(TimerKind::AckDelay),
-            // **[ruling 271]** An arming never pushes an existing one
-            // **later**. Before 271 this could not arise — the sequence was
-            // `Arm`, then `Now`, and `Now` disarms — so an unconditional
-            // overwrite was the same function. Under coalescing every packet
-            // of a burst arms, each at its own `now`, and a plain overwrite
-            // would walk the deadline forward one packet at a time: the
-            // drain-end flush would then be scheduled at the *last* packet's
-            // instant rather than the first's, and on a real clock a long
-            // enough burst would keep outrunning it.
+            // An arming never pushes an existing one **later**. Under
+            // coalescing every packet of a burst arms, each at its own
+            // `now`, and a plain overwrite would walk the deadline forward
+            // one packet at a time: the drain-end flush would then be
+            // scheduled at the *last* packet's instant rather than the
+            // first's, and on a real clock a long enough burst would keep
+            // outrunning it.
             AckAction::Arm(at) => {
                 let Some(at) = at.as_instant() else {
                     // The ACK remains pending in `AckState`; only its
@@ -1601,42 +1463,37 @@ impl<C: SessionKeys> Connection<C> {
         }
     }
 
-    /// §13.6 and §14.6's roam seam, with the anchor already moved.
+    /// The roam seam, with the anchor already moved.
     ///
-    /// # What a roam does, in §16.4's generation order
+    /// # What a roam does, in generation order
     ///
-    /// The anchor has moved (step 1, in `handle_datagram` where the packet
-    /// is). Then: the path generation, `Recovery::on_roam`, `NewReno::reset`,
+    /// The anchor has moved (in `handle_datagram`, where the packet is).
+    /// Then: the path generation, `Recovery::on_roam`, `NewReno::reset`,
     /// the budget, the trace, the event.
     ///
     /// # What a roam does **not** do
     ///
-    /// Stated because a list is read as exhaustive (working rule 8), and
-    /// ruling 173 exists because §13.6's title claimed a scope its body did
-    /// not cover:
-    ///
-    /// * it does **not** clear the sent map — *"ACKs for packets in flight
-    ///   to the old address still resolve"* — and does **not** reset
+    /// * it does **not** clear the sent map (ACKs for packets in flight to
+    ///   the old address still resolve) and does **not** reset
     ///   `bytes_in_flight`, `pto_count`, `loss_time` or `last_ack_eliciting`:
-    ///   loss detection continues undisturbed and PTO **state** *"carries
-    ///   across untouched"*. **[ruling 249]** §13.6's row is precise about
-    ///   which half that is: the `Pto` **announcement** is budget-gated
-    ///   (§13.3), and this function zeroes the budget four rows up, so the
-    ///   deadline is suppressed from the roam until the first qualifying
-    ///   receive re-admits a probe. Nothing here cancels or re-arms it —
+    ///   loss detection continues undisturbed and PTO **state** carries
+    ///   across untouched. The `Pto` **announcement** is budget-gated, and
+    ///   this function zeroes the budget, so the deadline is suppressed from
+    ///   the roam until the first qualifying receive re-admits a probe.
+    ///   Nothing here cancels or re-arms it:
     ///   [`sync_recovery_timers`](Self::sync_recovery_timers) re-derives it
     ///   from the state this roam left alone;
-    /// * it does **not** clear `smoothed_rtt` or `rttvar` — the estimator is
-    ///   *"suspect-but-kept"*. Only `min_rtt` is re-seeded, and the PTO floor
+    /// * it does **not** clear `smoothed_rtt` or `rttvar`: the estimator is
+    ///   suspect but kept. Only `min_rtt` is re-seeded, and the PTO floor
     ///   **may rise** as a result;
     /// * it does **not** reset the replay window, the flow-control state, any
-    ///   stream, §7.1's counter or the session keys;
-    /// * it does **not** re-handshake and does **not** touch the endpoint —
-    ///   §17.4: *"the endpoint tracks no per-connection address"*;
-    /// * **[ruling 176]** it leaves a **pending contested mark intact, with
-    ///   its floor unchanged**. The counter space is never reset (§7.7), so
-    ///   the floor stays meaningful across the roam; a roam changes the
-    ///   pending probe's budget prospects, not the question it asks.
+    ///   stream, the packet counter or the session keys;
+    /// * it does **not** re-handshake and does **not** touch the endpoint:
+    ///   the endpoint tracks no per-connection address;
+    /// * it leaves a **pending contested mark intact, with its floor
+    ///   unchanged**. The counter space is never reset, so the floor stays
+    ///   meaningful across the roam; a roam changes the pending probe's
+    ///   budget prospects, not the question it asks.
     fn commit_roam(&mut self, now: Instant, from: SocketAddr, to: SocketAddr, datagram_len: u64) {
         // Saturating rather than wrapping: `u32::MAX` roams is not reachable,
         // and a wrap to 0 would alias the *initial* generation, un-fencing
@@ -1645,19 +1502,17 @@ impl<C: SessionKeys> Connection<C> {
         // stale RTT sample as fresh.
         self.recovery.on_roam(now);
         self.congestion.reset(now);
-        // **[rulings 169, 173, 208]** Both counters reset and **a fresh
-        // challenge is drawn**, then the **triggering packet** credits the
-        // received side: it is authenticated and window-fresh by §7.3, which
-        // is exactly what ruling 169 requires of anything that funds the
-        // budget. Without the reset the old address's credit would carry to
-        // the new one — *"the reflector §7.3 exists to prevent,
-        // reconstructed out of a missing line"*.
+        // Both counters reset and **a fresh challenge is drawn**, then
+        // the **triggering packet** credits the received side: it is
+        // authenticated and window-fresh, which is exactly what anything
+        // that funds the budget must be. Without the reset the old
+        // address's credit would carry to the new one, which is the
+        // reflector the cap exists to prevent.
         //
-        // §13.6's roam-seam table: the outstanding challenge is **re-drawn**
-        // and any earlier one discarded, so a `PATH_RESPONSE` echoing it
-        // validates nothing thereafter. A response *we* owe the peer is
-        // **kept** — see `owed_path_response`, which this deliberately does
-        // not clear.
+        // The outstanding challenge is **re-drawn** and any earlier one
+        // discarded, so a `PATH_RESPONSE` echoing it validates nothing
+        // thereafter. A response *we* owe the peer is **kept**: see
+        // `owed_path_response`, which this deliberately does not clear.
         let challenge = self.draw_challenge();
         self.amplification = Amplification::arm(challenge, datagram_len);
         tracing::debug!(
@@ -1670,14 +1525,14 @@ impl<C: SessionKeys> Connection<C> {
         self.events.push(ConnEvent::AddressMoved { from, to });
     }
 
-    /// §12.5's processing of one received ACK.
+    /// Processes one received ACK.
     fn on_ack_frame(&mut self, now: Instant, ack: &frame::Ack) {
         let Some(highest_sealed) = self.next_counter().and_then(|next| next.checked_sub(1)) else {
             // Nothing has ever been sealed, so every counter this frame
-            // names is above the highest sealed: §12.5 ignores it whole.
+            // names is above the highest sealed: the frame is ignored whole.
             return;
         };
-        // §12.5's *"ignore whole"* is **whole**: an ACK above the highest
+        // The frame is ignored **whole**: an ACK above the highest
         // counter we have sealed is not evidence of anything, so it must not
         // clear a mark or validate an address either. `Recovery::on_ack`
         // applies the same test and traces it; this one is silent because
@@ -1689,44 +1544,36 @@ impl<C: SessionKeys> Connection<C> {
         self.apply_ack_outcome(now, outcome);
     }
 
-    /// §7.5's contested probe floor — the **one** high-water-mark predicate
-    /// an ACK still satisfies.
+    /// The contested probe floor: the **one** high-water-mark predicate an
+    /// ACK still satisfies.
     ///
-    /// `largest` is the greatest counter the frame covers, so *"covers any
-    /// counter at or above the floor"* is exactly `largest >= floor`.
+    /// `largest` is the greatest counter the frame covers, so "covers any
+    /// counter at or above the floor" is exactly `largest >= floor`.
     ///
-    /// # There were two floors here, and only one of them was ruling 208's
+    /// The contested mark's threat model is different from the
+    /// amplification budget's, and its floor is a different floor: address
+    /// validation uses a challenge echo, not this predicate. Deleting this
+    /// function would silently disable the two exits from the pending state
+    /// below, and no wire test would notice.
     ///
-    /// This function served §7.3's amplification floor as well, gated on
-    /// `from_anchor`. **[ruling 208]** replaced that predicate with a
-    /// challenge echo and its machinery is removed rather than left inert —
-    /// *"leaving both in place would give an attacker the old path as a
-    /// bypass"*. The half below is **not** reached by that ruling and is
-    /// kept byte-for-byte: ruling 210 records deleting this function
-    /// wholesale as the most likely way to break the change, because it
-    /// would silently disable ruling 176's two exits from the pending state
-    /// and **no wire test would notice**. The contested mark's threat model
-    /// is a different one and its floor is a different floor.
-    ///
-    /// # Ruling 176's two exits from the pending state
+    /// # The two exits from the pending state
     ///
     /// | state when the covering ACK lands | effect |
     /// |---|---|
-    /// | `Armed` | ⇒ `No`; disarm `Contested`; emit `ContestCleared` |
-    /// | `Pending` | ⇒ `No`; **cancel the probe**; emit **nothing** |
+    /// | `Armed` | => `No`; disarm `Contested`; emit `ContestCleared` |
+    /// | `Pending` | => `No`; **cancel the probe**; emit **nothing** |
     /// | `No` | nothing |
     ///
-    /// The pending exit is not exotic: the floor is *"the counter the next
-    /// seal will use"*, so **any** post-mark seal — a keepalive, a
-    /// retransmission, a pure ACK, application Data — lands at or above it.
-    /// On the literal pre-ruling text `ContestCleared` would fire **with no
-    /// preceding `Contested`**, which is the unmatched-notification mis-read
-    /// ruling 46 deleted `under_probe: bool` to prevent; and the
-    /// unconditional send rule would emit a **stray probe**, arming a
-    /// `K_eff` verdict for a mark that no longer exists.
+    /// The pending exit is not exotic: the floor is the counter the next
+    /// seal will use, so **any** post-mark seal (a keepalive, a
+    /// retransmission, a pure ACK, application Data) lands at or above it.
+    /// Without it `ContestCleared` would fire **with no preceding
+    /// `Contested`**, an unmatched notification; and the unconditional send
+    /// rule would emit a **stray probe**, arming a verdict for a mark that
+    /// no longer exists.
     ///
-    /// In every clearing case the §6.4 refusal **stands**; the basis rule is
-    /// untouched.
+    /// In every clearing case the refusal of the contested session
+    /// **stands**; the basis rule is untouched.
     fn on_ack_coverage(&mut self, largest: u64) {
         match self.contested {
             Contested::Armed { floor, .. } if largest >= floor => {
@@ -1742,9 +1589,9 @@ impl<C: SessionKeys> Connection<C> {
             }
             Contested::Pending { floor } if largest >= floor => {
                 self.contested = Contested::No;
-                // **[ruling 176]** *"`ContestCleared` is emitted only where
-                // `Contested` was."* The mark-pending gap emits nothing, and
-                // so does its exit.
+                // `ContestCleared` is emitted only where `Contested` was.
+                // The mark-pending gap emits nothing, and so does its
+                // exit.
                 tracing::debug!(
                     target: "slither::policy",
                     floor,
@@ -1756,28 +1603,28 @@ impl<C: SessionKeys> Connection<C> {
         }
     }
 
-    /// Apply one §12.5 or §13.2 evaluation: §8.7's classes, then §14's
-    /// controller.
+    /// Apply one ACK or loss-timeout evaluation: the frame classes, then
+    /// the congestion controller.
     ///
-    /// Drains no events and pumps nothing — the caller does both, **once**,
-    /// so §16.4's generation order survives an ACK that resolves twenty
+    /// Drains no events and pumps nothing: the caller does both, **once**,
+    /// so generation order survives an ACK that resolves twenty
     /// streams at one instant.
     fn apply_ack_outcome(&mut self, now: Instant, outcome: AckOutcome) {
         for frame in outcome.acked {
             match frame {
                 SentFrame::Stream { r, range, fin } => {
-                    // Ruling 113: `fin` is carried off the map, never
-                    // re-derived — §8.7 lets a retransmission re-frame
-                    // ranges freely, so a frame ending at the final size
-                    // need not have carried the FIN.
+                    // `fin` is carried off the map, never re-derived: a
+                    // retransmission may re-frame ranges freely, so a frame
+                    // ending at the final size need not have carried the
+                    // FIN.
                     self.streams
                         .on_ack_range(r, range, fin, &mut self.flow, &mut self.events);
                 }
                 SentFrame::ResetStream { r } => self.streams.on_reset_acked(r, &mut self.flow),
-                // §8.7's `regenerate` class: a credit frame is
-                // **superseded, not confirmed**. Its acknowledgement clears
-                // nothing — the identity was cleared when it was packed,
-                // and the value it carried is stale by construction.
+                // A credit frame is **superseded, not confirmed**. Its
+                // acknowledgement clears nothing: the identity was cleared
+                // when it was packed, and the value it carried is stale by
+                // construction.
                 SentFrame::MaxData
                 | SentFrame::MaxStreamData { .. }
                 | SentFrame::MaxStreams { .. } => {}
@@ -1800,9 +1647,9 @@ impl<C: SessionKeys> Connection<C> {
             self.congestion.on_ack(now, sent_time, bytes, app_limited);
         }
 
-        // §14.3: **once per loss episode**, after the full lost-packet
-        // scan. `AckOutcome::congestion` being an `Option` rather than a
-        // `Vec` is the structural enforcement of that.
+        // **Once per loss episode**, after the full lost-packet scan.
+        // `AckOutcome::congestion` being an `Option` rather than a `Vec` is
+        // the structural enforcement of that.
         if let Some(event) = outcome.congestion {
             self.congestion.on_congestion_event(
                 now,
@@ -1813,58 +1660,54 @@ impl<C: SessionKeys> Connection<C> {
         }
     }
 
-    /// Re-derive §13's two deadlines from the sent-packet map.
+    /// Re-derive the two recovery deadlines from the sent-packet map.
     ///
-    /// Both are **functions of the map**, exactly as §7.4's `Liveness`
-    /// deadline is a function of the receive clock, so they are
-    /// re-synchronised after every change rather than armed at each site.
-    /// §13.3's *first* precondition — *"armed only while at least one
-    /// ack-eliciting packet is in the sent map"* — is then true by
-    /// construction: an empty map yields `None`, so an idle connection
+    /// Both are **functions of the map**, exactly as the liveness deadline
+    /// is a function of the receive clock, so they are re-synchronised after
+    /// every change rather than armed at each site. The deadline is then
+    /// armed only while at least one ack-eliciting packet is in the sent map
+    /// by construction: an empty map yields `None`, so an idle connection
     /// cannot self-sustain a probe train at ~20 packets/s against the 10 s
-    /// keepalive cadence, which is the failure §13.3 names.
+    /// keepalive cadence.
     ///
-    /// # §13.3's second precondition (**[RATIFIED 2026/08/17 — ruling 249]**)
+    /// # The amplification budget gate
     ///
-    /// *"…**and while §7.3's amplification budget admits a probe
-    /// datagram**"*. The conjunct is applied **here**, at the one arming
-    /// site, because [`Recovery`] has no sight of the
-    /// budget — see [`probe_can_leave`](Self::probe_can_leave) for the size
-    /// it asks about.
+    /// The `Pto` deadline is also armed only while the amplification budget
+    /// admits a probe datagram. The conjunct is applied **here**, at the one
+    /// arming site, because [`Recovery`] has no sight of the budget; see
+    /// [`probe_can_leave`](Self::probe_can_leave) for the size it asks about.
     ///
     /// Without it a saturated backoff at a closed budget re-arms itself in
-    /// the past forever. `Recovery::pto_deadline` is `anchor + interval ×
+    /// the past forever. `Recovery::pto_deadline` is `anchor + interval x
     /// 2^min(pto_count, PTO_MAX_EXPONENT)`; the anchor moves only at an
     /// ack-eliciting send, the increment stops advancing once `pto_count`
     /// saturates, and a firing that can emit nothing moves neither. The
     /// single `!Send` driver **every** connection on the endpoint shares
     /// then spins at 100 % of a core until the effective dead timeout reaps
-    /// the session — measured, silent in release, and reachable from any
-    /// roam, which zeroes the budget (§13.6).
+    /// the session. It is silent in release and reachable from any roam,
+    /// which zeroes the budget.
     ///
     /// **The gate is on the announcement, not the state.** Sent map,
     /// `pto_count` and anchor are untouched while the budget is closed; the
-    /// connection's `Timeout` falls to the next armed timer — `Liveness` at
-    /// the latest — and the session still dies at its effective dead
-    /// timeout, which is what §7.3 intends for an address that funds nothing.
+    /// connection's `Timeout` falls to the next armed timer (`Liveness` at
+    /// the latest) and the session still dies at its effective dead
+    /// timeout, which is intended for an address that funds nothing.
     ///
     /// **Re-arming needs no machinery.** The budget grows only on an
-    /// authenticated, window-fresh receive (§7.2, §7.3, ruling 169), every
-    /// live receive path ends in [`pump`](Self::pump), and every pump ends
-    /// here — so the deadline is announced again on the one event that can
-    /// lift the hold. That is §16.4's `Contested` principle — a deadline is
-    /// never announced for output that cannot leave — and the same shape
-    /// slice 7b's F1 fix already gave both keepalives
-    /// ([`keepalive_can_leave`](Self::keepalive_can_leave)); ratified for
-    /// `Contested`, shipped for the keepalives, and absent only here.
+    /// authenticated, window-fresh receive, every live receive path ends in
+    /// [`pump`](Self::pump), and every pump ends here, so the deadline is
+    /// announced again on the one event that can lift the hold. That is the
+    /// `Contested` principle: a deadline is never announced for output that
+    /// cannot leave. The keepalives follow the same rule
+    /// ([`keepalive_can_leave`](Self::keepalive_can_leave)).
     fn sync_recovery_timers(&mut self) {
         if !self.lifecycle.is_live() {
             return;
         }
         let loss = self.recovery.loss_deadline();
-        // **[ruling 249]** The second conjunct. `filter` rather than a
-        // branch: the deadline the map permits is computed either way, and
-        // only the *announcement* is withheld.
+        // The budget conjunct. `filter` rather than a branch: the
+        // deadline the map permits is computed either way, and only the
+        // *announcement* is withheld.
         //
         // An ML-KEM attempt awaiting establishment resends its confirmation
         // on its own base interval, through this same timer
@@ -1878,24 +1721,24 @@ impl<C: SessionKeys> Connection<C> {
         self.timers.set(TimerKind::Pto, pto);
     }
 
-    /// Whether §7.3's budget admits §13.4's probe datagram right now
-    /// (**[RATIFIED 2026/08/17 — ruling 249]**).
+    /// Whether the amplification budget admits the probe datagram right
+    /// now.
     ///
-    /// §13.4: *"while the budget has no room for the 39-byte challenge
-    /// datagram the `Pto` deadline is not announced at all"*. The 39 bytes
-    /// are §3.4's `DATA_HEADER_LEN`, `PATH_CHALLENGE`'s one-byte type, its
-    /// eight opaque bytes and the AEAD tag — **composed, never
-    /// transcribed**, which is the same arithmetic `constants.rs`'s
-    /// amplification-floor assertion writes.
+    /// While the budget has no room for the 39-byte challenge datagram the
+    /// `Pto` deadline is not announced at all. The 39 bytes are the data
+    /// header length, `PATH_CHALLENGE`'s one-byte type, its eight opaque
+    /// bytes and the AEAD tag, **composed, never transcribed**, which is the
+    /// same arithmetic `constants.rs`'s amplification-floor assertion
+    /// writes.
     ///
     /// That is the right size to ask about because on an **unvalidated**
-    /// address the probe *is* the challenge: §8.7's standing obligation puts
-    /// `PATH_CHALLENGE` on the packet the PTO built, and it is ack-eliciting,
-    /// so no PING is owed beside it (ruling 221). On a **validated** address
-    /// [`Amplification::admits`](mobility::Amplification::admits) is
-    /// unconditionally true and this gate is vacuous — the state it exists
+    /// address the probe *is* the challenge: the standing obligation puts
+    /// `PATH_CHALLENGE` on the packet the PTO built, and it is
+    /// ack-eliciting, so no PING is owed beside it. On a **validated**
+    /// address [`Amplification::admits`](mobility::Amplification::admits) is
+    /// unconditionally true and this gate is vacuous; the state it exists
     /// for is a fresh roam or an msg1 anchor whose remaining room cannot fit
-    /// the datagram §13.4 describes.
+    /// the datagram.
     ///
     /// It subsumes the other budget-shaped way a probe emits nothing:
     /// [`pump_contested_probe`](Self::pump_contested_probe) stops the pump
@@ -1903,17 +1746,17 @@ impl<C: SessionKeys> Connection<C> {
     /// `admits` is monotone in the length, so a budget refusing 31 refuses
     /// 39 and the deadline is already withheld.
     ///
-    /// **[ruling 250]** The contested probe's packet may now be 40 or 49
-    /// bytes rather than 31 — but the **hold** threshold is unchanged, and
-    /// this sentence still holds: the coalesced size is taken only when the
-    /// room already admits it, and the bare 31-byte PING is what the pump
-    /// falls back to, so 31 is still the length a hold refuses.
+    /// The contested probe's packet may be 40 or 49 bytes rather than 31,
+    /// but the **hold** threshold is unchanged: the coalesced size is taken
+    /// only when the room already admits it, and the bare 31-byte PING is
+    /// what the pump falls back to, so 31 is still the length a hold
+    /// refuses.
     fn probe_can_leave(&self) -> bool {
         let size = (constants::DATA_HEADER_LEN + 1 + 8 + constants::AEAD_TAG_LEN) as u64;
         self.amplification.admits(size)
     }
 
-    /// §18.1's cause, once the connection has died. The verbs surface it
+    /// The close cause, once the connection has died. The verbs surface it
     /// rather than accepting work a dead connection can never do.
     fn lost(&self) -> Result<(), WriteError> {
         match self.lost.clone() {
@@ -1926,28 +1769,27 @@ impl<C: SessionKeys> Connection<C> {
     // Receive
     // ═══════════════════════════════════════════════════════════════════
 
-    /// Apply a received packet to a **live** connection (§8.2).
+    /// Apply a received packet to a **live** connection.
     ///
     /// `from_anchor` is whether the packet's source is this connection's
-    /// current anchor — ruling 168's *"from that address"*.
+    /// current anchor: validation is proved *from that address*.
     fn apply_live(&mut self, now: Instant, received: Received, from_anchor: bool) {
         let frames = match received {
             Received::Keepalive => {
-                // §3.4's keepalive carries no frames, so there is nothing to
-                // apply — but its **arrival** can have committed a roam
-                // (§7.3), and S18's mover re-homes by exactly this packet.
-                // Draining and pumping here is §16.4's generation order for
-                // the empty frame stream: *"the events a packet caused, then
-                // the packet its arrival made us owe"*. Without it a
-                // keepalive-driven roam would hold its `AddressMoved` until
-                // some unrelated event drained it.
+                // The keepalive carries no frames, so there is nothing to
+                // apply, but its **arrival** can have committed a roam, and a
+                // mover re-homes by exactly this packet. Draining and pumping
+                // here is generation order for the empty frame stream: the
+                // events a packet caused, then the packet its arrival made us
+                // owe. Without it a keepalive-driven roam would hold its
+                // `AddressMoved` until some unrelated event drained it.
                 self.drain_events();
                 self.pump(now);
                 return;
             }
             Received::Structural(error) => {
-                // §8.2: one trace, then CLOSE(`PROTOCOL_VIOLATION`) and the
-                // closing state. Nothing from the packet is applied — the
+                // One trace, then CLOSE(`PROTOCOL_VIOLATION`) and the
+                // closing state. Nothing from the packet is applied; the
                 // replay mark, already performed, is the sole exception.
                 tracing::warn!(
                     target: "slither::frames",
@@ -1969,22 +1811,19 @@ impl<C: SessionKeys> Connection<C> {
 
         for frame in frames {
             match frame {
-                // §8.4: no fields, no error cases, no effect.
+                // No fields, no error cases, no effect.
                 Frame::Padding => {}
-                // §8.3: ack-eliciting and nothing else. The ACK it owes was
-                // already folded into §12.4's policy by `fold_ack_policy`,
-                // which runs once per packet rather than once per frame —
-                // §12.4 counts *packets*, and a peer packing two PINGs into
-                // one datagram must not buy two ACKs.
+                // Ack-eliciting and nothing else. The ACK it owes was
+                // already folded into the ACK policy by `fold_ack_policy`,
+                // which runs once per packet rather than once per frame:
+                // the policy counts *packets*, and a peer packing two PINGs
+                // into one datagram must not buy two ACKs.
                 Frame::Ping => {}
-                // §12.5's processing: the sent-packet map, the RTT sample,
-                // §13.2's loss evaluation and §14's controller.
-                // **[ruling 208]** No longer gated on `from_anchor`: the
-                // only thing an ACK's source decided was §7.3's validation,
-                // and an ACK no longer decides that. §12.5's processing —
-                // the sent map, the RTT sample, §13.2's loss evaluation,
-                // §14's controller and §7.5's probe floor — was never
-                // source-conditional.
+                // The sent-packet map, the RTT sample, the loss evaluation,
+                // the congestion controller and the contested probe floor.
+                // Not gated on `from_anchor`: an ACK's source no longer
+                // decides address validation (a challenge echo does), and
+                // none of this processing was ever source-conditional.
                 Frame::Ack(ack) => self.on_ack_frame(now, &ack),
                 Frame::Stream(stream) => {
                     if let Err(violation) =
@@ -2007,10 +1846,10 @@ impl<C: SessionKeys> Connection<C> {
                 Frame::MaxData(max) => {
                     let raised = self.flow.on_max_data(max);
                     self.streams.on_max_data(raised, &mut self.events);
-                    // **[ruling 150]** The connection-level companion to the
-                    // per-half `StreamWritable`s above: a `send_message`
-                    // refused for connection credit holds no stream, so
-                    // none of them names it.
+                    // The connection-level companion to the per-half
+                    // `StreamWritable`s above: a `send_message` refused for
+                    // connection credit holds no stream, so none of them
+                    // names it.
                     if raised {
                         self.events.push(ConnEvent::SendCreditAvailable);
                     }
@@ -2026,19 +1865,17 @@ impl<C: SessionKeys> Connection<C> {
                 }
                 Frame::MaxStreamsBidi(max) => self.on_max_streams(Dir::Bi, max),
                 Frame::MaxStreamsUni(max) => self.on_max_streams(Dir::Uni, max),
-                // **[ruling 208]** §8.4: the obligation is **unconditional**
-                // and the bytes are never interpreted. It is not gated on
-                // the challenge being one we expected, on the source having
-                // roamed, or on anything else — *"a responder that filtered
-                // them would be answering a question it cannot see the point
-                // of"*. It is the peer's budget, not ours, that the response
-                // unlocks.
+                // The obligation is **unconditional** and the bytes are never
+                // interpreted. It is not gated on the challenge being one we
+                // expected, on the source having roamed, or on anything
+                // else: a responder that filtered them would be answering a
+                // question it cannot see the point of. It is the peer's
+                // budget, not ours, that the response unlocks.
                 //
                 // A newer challenge **overwrites** an unanswered older one
-                // rather than queueing behind it (§17.5): the newest is the
-                // only one whose answer can still validate anything, and
-                // this is what stops a challenge flood becoming a response
-                // flood.
+                // rather than queueing behind it: the newest is the only one
+                // whose answer can still validate anything, and this is what
+                // stops a challenge flood becoming a response flood.
                 Frame::PathChallenge(value) => {
                     tracing::debug!(
                         target: "slither::roam",
@@ -2046,16 +1883,15 @@ impl<C: SessionKeys> Connection<C> {
                     );
                     self.owed_path_response = Some(value);
                 }
-                // **[ruling 208]** Gated on `from_anchor`, and that gate is
-                // the whole predicate rather than a refinement of it: a peer
-                // that echoes from its **old** address has proved nothing
-                // about the new one, which is the address the budget is
-                // armed against.
+                // Gated on `from_anchor`, and that gate is the whole
+                // predicate rather than a refinement of it: a peer that
+                // echoes from its **old** address has proved nothing about
+                // the new one, which is the address the budget is armed
+                // against.
                 //
-                // A mismatch is a **semantic no-op** (§8.4, ruling 212(d)):
-                // traced, never an error. `PROTOCOL_VIOLATION` here would be
-                // a keyless remote kill primitive for anyone who can guess a
-                // frame boundary.
+                // A mismatch is a **semantic no-op**: traced, never an
+                // error. `PROTOCOL_VIOLATION` here would be a keyless remote
+                // kill primitive for anyone who can guess a frame boundary.
                 Frame::PathResponse(echo) => {
                     if from_anchor {
                         self.amplification.on_path_response(&echo);
@@ -2067,10 +1903,10 @@ impl<C: SessionKeys> Connection<C> {
                         "a PATH_RESPONSE arrived"
                     );
                 }
-                // §11: the unreliable path. Flow-control exempt (§10.7), so
-                // nothing is charged and nothing is checked — §11.4's
-                // receiver oversize rule is unrepresentable, the frame's
-                // data lying inside one plaintext by construction.
+                // The unreliable path. Flow-control exempt, so nothing is
+                // charged and nothing is checked; an oversize datagram is
+                // unrepresentable, the frame's data lying inside one
+                // plaintext by construction.
                 //
                 // The event fires for the **admitted** datagram even when
                 // the queue was full, because a new item is claimable; the
@@ -2080,7 +1916,7 @@ impl<C: SessionKeys> Connection<C> {
                     self.events.push(ConnEvent::DatagramReadable);
                 }
                 Frame::Close(close) => {
-                    // §15.2: surface `PeerClosed`, emit **nothing**, hold a
+                    // Surface `PeerClosed`, emit **nothing**, hold a
                     // drain for `CLOSE_LINGER`, then drop all state.
                     self.emit_closed(ConnectionLost::PeerClosed {
                         code: close.code,
@@ -2097,32 +1933,32 @@ impl<C: SessionKeys> Connection<C> {
             }
         }
 
-        // **F1:** the two holds a keepalive can be under both lift on a
+        // The two holds a keepalive can be under both lift on a
         // *received* packet, and this packet's **frames** may have lifted
         // either: an ACK covering the probe floor clears a pending mark, a
         // matching `PATH_RESPONSE` disarms the budget. `handle_datagram`
         // synced before the frames were applied, so without this the
-        // keepalive would stay unarmed until some later receive — and on a
+        // keepalive would stay unarmed until some later receive, and on a
         // connection that receives nothing further, a lifted hold that never
         // re-arms is a session that goes quiet and dies at `D_eff`.
         self.sync_liveness_timer();
 
-        // §16.4's generation order: the events a packet caused, then the
+        // Generation order: the events a packet caused, then the
         // packet its arrival made us owe.
         self.drain_events();
         self.pump(now);
     }
 
-    /// §10.4's MAX_STREAMS: monotone-max, and `StreamsAvailable` only when
-    /// the limit actually moved — a value at or below the current one is a
-    /// valid no-op (§8.4) and must wake nobody.
+    /// MAX_STREAMS: monotone-max, and `StreamsAvailable` only when
+    /// the limit actually moved; a value at or below the current one is a
+    /// valid no-op and must wake nobody.
     fn on_max_streams(&mut self, dir: Dir, max: u64) {
         if self.flow.on_max_streams(dir, max) {
             self.events.push(ConnEvent::StreamsAvailable { dir });
         }
     }
 
-    /// §8.2's semantic class: one CLOSE with the violation's §15.3 code.
+    /// The semantic failure class: one CLOSE with the violation's code.
     fn kill(&mut self, now: Instant, violation: flow::Violation) {
         let code = violation.code();
         tracing::warn!(
@@ -2131,12 +1967,12 @@ impl<C: SessionKeys> Connection<C> {
             code,
             "semantic violation in the frame stream; closing"
         );
-        // Ruling 99's *"emits **zero** events"* is delivered by the check
-        // **order**, not by discarding afterwards: the limit check runs
-        // before the opens it would authorise, so the offending frame never
-        // generated one. Whatever earlier frames in the same packet
-        // legitimately generated is kept and drained first — §8.2 discards a
-        // packet's effects only on the *structural* path.
+        // "Emits **zero** events" is delivered by the check **order**,
+        // not by discarding afterwards: the limit check runs before the
+        // opens it would authorise, so the offending frame never generated
+        // one. Whatever earlier frames in the same packet legitimately
+        // generated is kept and drained first; a packet's effects are
+        // discarded only on the *structural* path.
         self.drain_events();
         self.enter_closing(now, code, b"", ConnectionLost::ProtocolViolation { code });
     }
@@ -2150,12 +1986,11 @@ impl<C: SessionKeys> Connection<C> {
 
     /// Apply a received packet to a **closing** or **draining** connection.
     ///
-    /// §15.2's retention list is exhaustive — the closing state keeps the
-    /// seal capability, the receive cipher states and the replay window,
-    /// and every other subsystem "may drop immediately". So there is
-    /// nothing for a STREAM, credit or ACK frame to be applied *to*, and
-    /// the only thing the frame stream is still read for is the peer's
-    /// CLOSE.
+    /// The closing state retains exactly the seal capability, the receive
+    /// cipher states and the replay window, and every other subsystem "may
+    /// drop immediately". So there is nothing for a STREAM, credit or ACK
+    /// frame to be applied *to*, and the only thing the frame stream is
+    /// still read for is the peer's CLOSE.
     ///
     /// A structural failure here is ignored: we are already dying, with a
     /// code, and a second CLOSE carrying a different one would fight the
@@ -2169,7 +2004,7 @@ impl<C: SessionKeys> Connection<C> {
         let closing = match std::mem::replace(&mut self.lifecycle, Lifecycle::Dead) {
             Lifecycle::Closing(closing) => closing,
             // Draining is reply-free and has the deadline it will die on;
-            // §15.2 gives no transition out of it.
+            // there is no transition out of it.
             other => {
                 self.lifecycle = other;
                 return;
@@ -2177,15 +2012,15 @@ impl<C: SessionKeys> Connection<C> {
         };
 
         if peer_closed {
-            // §15.2: "two closing endpoints go quiet rather than
-            // ping-ponging replies at 1 Hz for the linger." The existing
-            // deadline stands — see this module's `close` docs.
+            // Two closing endpoints go quiet rather than ping-ponging
+            // replies at 1 Hz for the linger. The existing deadline stands;
+            // see this module's `close` docs.
             self.lifecycle = closing.into_draining();
             return;
         }
 
         // The packet was authenticated and window-fresh, which is the only
-        // thing §15.2 owes a reply to.
+        // thing a closing endpoint owes a reply to.
         let mut closing = closing;
         let reply = closing.reply(now);
         self.lifecycle = Lifecycle::Closing(closing);
@@ -2202,16 +2037,16 @@ impl<C: SessionKeys> Connection<C> {
     // Teardown
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §15.2's closing state: emit CLOSE, surface `lost`, linger.
+    /// The closing state: emit CLOSE, surface `lost`, linger.
     fn enter_closing(&mut self, now: Instant, code: u64, reason: &[u8], lost: ConnectionLost) {
         let close = Close::new(code, reason);
 
         if self.transmit_close(now, &close).is_err() {
-            // §7.9: the only reachable seal failure is nonce exhaustion,
-            // and it is terminal. Nothing was transmitted and nothing
-            // moved (§16.7), so the connection dies with that cause rather
-            // than the one asked for, and with no linger — a linger whose
-            // replies cannot be sealed is an empty wait.
+            // The only reachable seal failure is nonce exhaustion, and it
+            // is terminal. Nothing was transmitted and nothing moved, so
+            // the connection dies with that cause rather than the one asked
+            // for, and with no linger: a linger whose replies cannot be
+            // sealed is an empty wait.
             self.die(ConnectionLost::NonceExhausted);
             return;
         }
@@ -2223,10 +2058,10 @@ impl<C: SessionKeys> Connection<C> {
 
     /// Seal one CLOSE and queue it for the **session's endpoint address**.
     ///
-    /// §15.2: the closing state does not roam, so this is the anchor and
-    /// never a triggering packet's source. Sealed `seal_quiet` (§7.4) and
-    /// not ack-eliciting (§8.3), so it neither marks the liveness clock nor
-    /// arms the death deadline.
+    /// The closing state does not roam, so this is the anchor and never a
+    /// triggering packet's source. Sealed `seal_quiet` and not
+    /// ack-eliciting, so it neither marks the liveness clock nor arms the
+    /// death deadline.
     fn transmit_close(&mut self, now: Instant, close: &Close) -> Result<(), session::SealFailed> {
         let Some(session) = self.session.as_mut() else {
             return Err(session::SealFailed);
@@ -2240,16 +2075,17 @@ impl<C: SessionKeys> Connection<C> {
         );
         let plaintext = packing.into_plaintext();
         let size = (constants::DATA_HEADER_LEN + plaintext.len() + constants::AEAD_TAG_LEN) as u64;
-        // §7.3 binds CLOSE as well, and ruling 171 puts it **last** in the
-        // priority order — a scarce budget serves everything else first.
+        // The amplification cap binds CLOSE as well, and CLOSE is **last**
+        // in the priority order: a scarce budget serves everything else
+        // first.
         //
-        // A held CLOSE is not lost: §15.2's linger keeps receiving, and its
-        // reply rule — *"CLOSE's only reliability mechanism"* — re-sends on
-        // the next authenticated, window-fresh packet, which is also the
-        // packet that credits the budget. So the hold is a deferral to the
-        // very event that clears it, and `Ok` is the honest answer: this is
-        // not a seal failure, nothing moved, and the connection must still
-        // enter the closing state.
+        // A held CLOSE is not lost: the linger keeps receiving, and the
+        // reply rule (CLOSE's only reliability mechanism) re-sends on the
+        // next authenticated, window-fresh packet, which is also the packet
+        // that credits the budget. So the hold is a deferral to the very
+        // event that clears it, and `Ok` is the honest answer: this is not
+        // a seal failure, nothing moved, and the connection must still enter
+        // the closing state.
         if !self.amplification.admits(size) {
             return Ok(());
         }
@@ -2265,12 +2101,11 @@ impl<C: SessionKeys> Connection<C> {
         Ok(())
     }
 
-    /// A death with no post-mortem: surface it and retire in one drain
-    /// (ruling 81).
+    /// A death with no post-mortem: surface it and retire in one drain.
     ///
-    /// The no-linger paths — liveness (§7.4), nonce exhaustion (§7.9),
-    /// `Replaced` (§5.4) — transmit nothing (§15.4), so there is no instant
-    /// to seal at and this takes no `now`.
+    /// The no-linger paths (liveness, nonce exhaustion, `Replaced`)
+    /// transmit nothing, so there is no instant to seal at and this takes no
+    /// `now`.
     fn die(&mut self, lost: ConnectionLost) {
         self.emit_closed(lost);
         self.drop_state();
@@ -2278,10 +2113,10 @@ impl<C: SessionKeys> Connection<C> {
 
     /// Drop all state and emit `Retired`.
     ///
-    /// §16.4: *"`Retired` … fires when the connection's state is actually
-    /// dropped — not when its death is announced"*, and the shell delivers
-    /// it before releasing the connection's bookkeeping, or the index route
-    /// and the guard-entry pin leak for the endpoint's life.
+    /// `Retired` fires when the connection's state is actually dropped, not
+    /// when its death is announced, and the shell delivers it before
+    /// releasing the connection's bookkeeping, or the index route and the
+    /// guard-entry pin leak for the endpoint's life.
     fn drop_state(&mut self) {
         if let Some(session) = self.session.take() {
             let our_index = session.established().our_index;
@@ -2292,26 +2127,24 @@ impl<C: SessionKeys> Connection<C> {
         self.timers.disarm_all();
         self.scratch = Vec::new();
 
-        // §15.2: *"all stream, flow-control, recovery and congestion state
-        // may drop immediately"*. The recovery half is dropped here
-        // unconditionally — a sent map that outlives the session holds
-        // `SentPacket`s no ACK can ever arrive for, and §17.5's ceiling
-        // assumes it is gone.
+        // All stream, flow-control, recovery and congestion state may drop
+        // immediately. The recovery half is dropped here unconditionally: a
+        // sent map that outlives the session holds `SentPacket`s no ACK can
+        // ever arrive for, and the memory ceilings assume it is gone.
         //
-        // `streams` and `flow` are **not** dropped here. Ruling 133 splits
-        // them by path — the local closer frees them at once, the draining
-        // receiver retains them for `CLOSE_LINGER` — and the retaining half
-        // is what makes ruling 128's post-death drain implementable. That
-        // is 5b's, and freeing them here would break it before it is
-        // written. Reported in `IMPLEMENTATION-5a.md`.
+        // `streams` and `flow` are **not** dropped here. They are split by
+        // path: the local closer frees them at once, the draining receiver
+        // retains them for `CLOSE_LINGER`, and the retaining half is what
+        // makes the post-death drain implementable. Freeing them here would
+        // break it.
         self.recovery = Recovery::new();
         self.congestion = NewReno::new();
         self.ack = AckState::new();
 
-        // §11's send queue joins them: nothing can be sealed from here, so
-        // a queued datagram is state with no future. The **receive** queue
-        // is deliberately kept — ruling 152 puts `recv_datagram` in ruling
-        // 128's post-death drain, on the same terms as `streams` above.
+        // The datagram send queue joins them: nothing can be sealed from
+        // here, so a queued datagram is state with no future. The
+        // **receive** queue is deliberately kept: `recv_datagram` is part of
+        // the post-death drain, on the same terms as `streams` above.
         self.datagrams.discard_send();
     }
 
@@ -2331,24 +2164,24 @@ impl<C: SessionKeys> Connection<C> {
         self.role = Some(role);
         self.streams.set_role(role);
         self.session = Some(Session::install(now, session));
-        // **[RATIFIED 2026/08/16 — ruling 200]** §7.3 arms the budget for an
-        // address *"first anchored from a msg1 source"*. That is endpoint
-        // knowledge, so the endpoint states it — see `Install`.
+        // The amplification budget arms for an address first anchored from a
+        // msg1 source. That is endpoint knowledge, so the endpoint states
+        // it: see `Install`.
         //
-        // Keying it on the **constructor** left a hole: §6.6's internal
+        // Keying it on the **constructor** would leave a hole: the internal
         // tie-break loser *dialled*, lost, and installs through this path
-        // with `anchor: src`, the msg1 source (`endpoint/routing.rs:520`).
-        // That peer-supplied address was treated as **validated**, so the 3×
-        // cap never applied to it — a reflector on the one path where a
+        // with `anchor: src`, the msg1 source (`endpoint/routing.rs`). That
+        // peer-supplied address would be treated as **validated**, so the 3x
+        // cap would never apply to it: a reflector on the one path where a
         // dialler adopts an address it did not choose.
         if anchor_from_msg1 && self.amplification.is_validated() {
             let challenge = self.draw_challenge();
             self.amplification = Amplification::arm(challenge, credit.init);
-            // **[A2]** As in `established_with_credit`: the endpoint's msg2
-            // went to this anchor before the `Install` arrived, and §7.3
-            // counts total bytes sent. This is §6.6's tie-break loser, which
-            // is the other path that writes a msg2 (`endpoint/routing.rs`).
-            // Both lengths are the suite's, for the reason
+            // As in `established_with_credit`: the endpoint's msg2 went to
+            // this anchor before the `Install` arrived, and the cap counts
+            // total bytes sent. This is the tie-break loser, which is the
+            // other path that writes a msg2 (`endpoint/routing.rs`). Both
+            // lengths are the suite's, for the reason
             // `established_with_credit` gives; they arrive as `credit`,
             // which `handle_endpoint_event` builds with `AnchorCredit::dh`.
             self.amplification.on_sent(credit.resp);
@@ -2356,15 +2189,15 @@ impl<C: SessionKeys> Connection<C> {
         self.sync_liveness_timer();
         self.outputs
             .push_back(ConnOutput::Event(ConnEvent::Established));
-        // §16.9: early opens and writes are *ordinary work* that pumps when
-        // a session installs. Nothing was emitted before now because there
+        // Early opens and writes are *ordinary work* that pumps when a
+        // session installs. Nothing was emitted before now because there
         // was nothing to seal with.
         self.pump(now);
     }
 
-    /// §8.5's plan-seal-commit, run until nothing more is owed (§16.7).
+    /// Plan-seal-commit, run until nothing more is owed.
     ///
-    /// # Ruling 98's seal table, which is §7.4's and not the plan's
+    /// # The seal table
     ///
     /// | Frame | Seal | Ack-eliciting |
     /// |---|---|---|
@@ -2373,17 +2206,14 @@ impl<C: SessionKeys> Connection<C> {
     /// | **RESET_STREAM** | `seal_quiet` | yes |
     /// | MAX_DATA / MAX_STREAM_DATA / MAX_STREAMS_BIDI / MAX_STREAMS_UNI | `seal_quiet` | yes |
     ///
-    /// §7.4's *"`seal_quiet` does not touch `last_send` — the **quiet
-    /// set**"* sentence enumerates it and RESET_STREAM is **in** it — the
-    /// plan's table put it on the marking `seal` "by
-    /// omission from §10.3", which is backwards and would have deferred
-    /// keepalives forever. `session.rs`'s `seal_quiet` doc comment has
-    /// quoted the correct set since slice 3a.
+    /// `seal_quiet` does not touch `last_send` (the **quiet set**), and
+    /// RESET_STREAM is **in** it. Putting it on the marking `seal` would
+    /// defer keepalives forever. `session.rs`'s `seal_quiet` doc comment
+    /// quotes the same set.
     ///
     /// Marking is a property of the **seal**, not of the frame, so a packet
-    /// mixing a fresh STREAM frame with credit frames is marking. That last
-    /// sentence is the only part no section states, and it follows from
-    /// `seal`/`seal_quiet` being a per-seal choice.
+    /// mixing a fresh STREAM frame with credit frames is marking. That
+    /// follows from `seal`/`seal_quiet` being a per-seal choice.
     fn pump(&mut self, now: Instant) {
         self.pump_inner(now, false);
     }
@@ -2393,63 +2223,62 @@ impl<C: SessionKeys> Connection<C> {
     ///
     /// Written once and used twice, because the two call sites disagree in
     /// opposite directions if they drift: the loop's exit condition would
-    /// stop building packets with datagrams still queued, and §14.5's
-    /// `app_limited` would stamp *"we stopped because there was nothing more
-    /// to send"* on a packet sent while the send queue was full — growing
-    /// the congestion window off a sender that is not actually idle.
+    /// stop building packets with datagrams still queued, and the
+    /// `app_limited` flag would stamp "we stopped because there was nothing
+    /// more to send" on a packet sent while the send queue was full,
+    /// growing the congestion window off a sender that is not actually
+    /// idle.
     fn owes_output(&self) -> bool {
         self.streams.has_output() || self.datagrams.has_send()
     }
 
-    /// [`pump`](Self::pump), optionally owing §13.4's probe.
+    /// [`pump`](Self::pump), optionally owing the loss-recovery probe.
     ///
-    /// The two deadlines §13 owns are re-derived at the end, from the map
-    /// rather than from arming sites — see
+    /// The two recovery deadlines are re-derived at the end, from the map
+    /// rather than from arming sites: see
     /// [`sync_recovery_timers`](Self::sync_recovery_timers).
     fn pump_inner(&mut self, now: Instant, probe: bool) {
         self.pump_packets(now, probe);
         self.sync_recovery_timers();
     }
 
-    /// A packet plan already sized to what §7.3's budget will admit.
+    /// A packet plan already sized to what the amplification budget will
+    /// admit.
     ///
-    /// **[ruling 203]** *"Bound the packing target by the remaining budget —
-    /// `min(MAX_DATAGRAM, room)` — so the first post-roam packet is small,
-    /// ack-eliciting, and validates the address at once."*
+    /// The packing target is bounded by the remaining budget,
+    /// `min(MAX_DATAGRAM, room)`, so the first post-roam packet is small,
+    /// ack-eliciting, and validates the address at once.
     ///
-    /// # Why building at full size was wrong
+    /// # Why building at full size is wrong
     ///
     /// [`Amplification::admits`] answers about a **finished** candidate, and
     /// a refusal is a *hold*, not a truncation. A pump that plans 1200 bytes
     /// and asks afterwards therefore holds everything until the budget grows
-    /// to 1200 — while the budget only grows on received bytes, and on a
-    /// connection carried by §7.5's keepalive dance the only received bytes
+    /// to 1200, while the budget only grows on received bytes, and on a
+    /// connection carried by the keepalive dance the only received bytes
     /// are 30-byte empty plaintexts. 2 048 bytes of application data then
     /// wait ~20 keepalive rounds (~200 s) for a budget a ~90-byte packet
     /// would have escaped in one round trip.
     ///
-    /// **[ruling 208]** *"Ruling 203's sizing fix stands and becomes more
-    /// important, not less: the challenge must fit inside the armed budget,
-    /// and a pump that cannot shrink cannot emit one."* The escape ruling
-    /// 203 described was an ACK covering a floor; it is now a
-    /// `PATH_RESPONSE`, and the packet that must be small enough to leave is
-    /// the one carrying the `PATH_CHALLENGE` — 39 bytes against the 90 the
-    /// smallest arming funds.
+    /// The challenge must fit inside the armed budget, and a pump that
+    /// cannot shrink cannot emit one. The packet that must be small enough
+    /// to leave is the one carrying the `PATH_CHALLENGE`: 39 bytes against
+    /// the 90 the smallest arming funds.
     ///
     /// # The units, which are the trap
     ///
-    /// **[ruling 207(c)]** [`Amplification::room`] is in **datagram** bytes;
-    /// [`Packing`]'s budget is in **plaintext** bytes. They differ by exactly
-    /// §3.4's `DATA_HEADER_LEN + AEAD_TAG_LEN` = 30 (ruling 136 charges the
-    /// full datagram). Capping the plaintext at the remaining *datagram*
-    /// bytes overshoots by 30 and re-refuses the packet it just sized.
+    /// [`Amplification::room`] is in **datagram** bytes; [`Packing`]'s
+    /// budget is in **plaintext** bytes. They differ by exactly
+    /// `DATA_HEADER_LEN + AEAD_TAG_LEN` = 30 (the full datagram is charged).
+    /// Capping the plaintext at the remaining *datagram* bytes overshoots by
+    /// 30 and re-refuses the packet it just sized.
     ///
     /// # What this does **not** do
     ///
-    /// **[ruling 207(a)]** The predicate does not move. The candidate this
-    /// plan produces is still put to [`Amplification::admits`] unchanged, and
-    /// no packet is exempted from it — the clamp only means the answer is
-    /// now normally *yes*.
+    /// The predicate does not move. The candidate this plan produces is
+    /// still put to [`Amplification::admits`] unchanged, and no packet is
+    /// exempted from it; the clamp only means the answer is now normally
+    /// *yes*.
     fn packing(&self) -> Packing {
         const OVERHEAD: u64 = (constants::DATA_HEADER_LEN + constants::AEAD_TAG_LEN) as u64;
         let Some(room) = self.amplification.room() else {
@@ -2466,296 +2295,220 @@ impl<C: SessionKeys> Connection<C> {
 
     fn pump_packets(&mut self, now: Instant, mut probe: bool) {
         if !self.lifecycle.is_live() || self.session.is_none() {
-            // §16.9: *"no frame is emitted before install (nothing sends
-            // until a session exists)"*.
+            // No frame is emitted before install (nothing sends until a
+            // session exists).
             return;
         }
 
-        // §7.3's one-per-pump bound on the `PATH_CHALLENGE` offer, hoisted
-        // above the probe because the probe is now the packet that may
-        // carry it (**[RATIFIED 2026/08/17 — ruling 250]**).
+        // The one-per-pump bound on the `PATH_CHALLENGE` offer, hoisted
+        // above the probe because the probe is the packet that may carry
+        // it.
         //
-        // **The 212(c) pre-pass that stood here is gone.** It emitted the
-        // path frames in a datagram of their own, *above* the contested
-        // probe, under a comment citing ruling 212(c) as live law — and
-        // ruling 215 **reversed 212(c) in exactly that half**: §7.3's ranks
-        // are 1 CLOSE · 2 contested probe · 3 `PATH_RESPONSE` · 4
-        // `PATH_CHALLENGE`, and they *"stand exactly as written"*. (212(c)'s
-        // other half — that the early return below is wrong **as written** —
-        // 215 kept, and ruling 250 is what finally spends it. 212(d), cited
-        // elsewhere in this file, is a different sub-ruling and is live.)
-        // Ruling 250 measured what the survival cost: the contested verdict
-        // delayed ~10 s against a talking peer and ~15 s against an
-        // abandoned one — a delay rather than a kill, which is how it passed
-        // a full suite for two rounds.
+        // The path frames are not sent in a datagram of their own above the
+        // contested probe. The priority ranks are 1 CLOSE, 2 contested
+        // probe, 3 `PATH_RESPONSE`, 4 `PATH_CHALLENGE`. Sending the path
+        // frames first would delay the contested verdict by ~10 s against a
+        // talking peer and ~15 s against an abandoned one: a delay rather
+        // than a kill, which is how it passes a suite unnoticed.
         let mut owe_challenge = true;
 
-        // **[ruling 171]** Rank 2, immediately under CLOSE. A pending probe
-        // the budget cannot admit stops everything **below** it: anything
-        // sent underneath would spend budget the probe is waiting for, and
-        // the probe's deadline does not exist until it leaves.
+        // Rank 2, immediately under CLOSE. A pending probe the budget
+        // cannot admit stops everything **below** it: anything sent
+        // underneath would spend budget the probe is waiting for, and the
+        // probe's deadline does not exist until it leaves.
         //
-        // **[ruling 215]** That is the whole of the early return, and it is
-        // the surviving half. An **admitted** probe does not stop the pump:
-        // *"the send pump may emit the probe and continue building on the
-        // same pass"*. The label on this comment read "Rank 4" until ruling
-        // 250 — 212(c)'s rank for a frame this pre-pass no longer emits.
+        // That is the whole of the early return. An **admitted** probe does
+        // not stop the pump: the send pump may emit the probe and continue
+        // building on the same pass.
         //
-        // **[ruling 250]** `owe_challenge` is threaded in because the
-        // probe's own packet may carry the challenge: the pump must not
-        // then offer a second one in the same pass.
+        // `owe_challenge` is threaded in because the probe's own packet may
+        // carry the challenge: the pump must not then offer a second one in
+        // the same pass.
         if !self.pump_contested_probe(now, &mut owe_challenge) {
             return;
         }
 
         // Bounded by construction: every iteration that transmits has moved
         // stream bytes out of the pending set, cleared a regenerate
-        // identity, packed the owed ACK, or discharged one of §7.3's two
-        // path obligations — the response by sending it, the challenge by
-        // spending `owe_challenge` — and one that does none of those builds
+        // identity, packed the owed ACK, or discharged one of the two path
+        // obligations (the response by sending it, the challenge by
+        // spending `owe_challenge`), and one that does none of those builds
         // an empty plan and breaks below.
         loop {
             let mut packed = streams::Packed::default();
-            // **[ruling 203]** Sized to §7.3's remaining room, not to §8.6's
-            // maximum — see [`packing`](Self::packing).
+            // Sized to the budget's remaining room, not to the maximum
+            // plaintext: see [`packing`](Self::packing).
             let mut packing = self.packing();
 
-            // Stage 1 — §12.4: *"An owed ACK rides the next outgoing packet
-            // (packing order §8.5)"*.
+            // Stage 1: an owed ACK rides the next outgoing packet.
             let ack_packed = self.pack_ack(now, &mut packing);
-            // Stage 2, **first among the control frames** — **[ruling 208,
-            // §8.5 as amended]** §7.3's two path frames, ahead of every
-            // credit grant, so that in a packet shrunk to the budget's
-            // admitted room the frame that **ends** the scarcity is not the
-            // one trimmed out of it.
+            // Stage 2, **first among the control frames**: the two path
+            // frames, ahead of every credit grant, so that in a packet
+            // shrunk to the budget's admitted room the frame that **ends**
+            // the scarcity is not the one trimmed out of it.
             //
-            // The challenge's two gates are §7.3's boundaries, unchanged in
-            // force from the PING they replace: one offer per pump
+            // The challenge has two gates: one offer per pump
             // (`owe_challenge`), and only while something is actually owed
             // to the address.
             //
-            // **[round 41 item 8 — 2026/08/18]** A `contested.is_pending()`
-            // disjunct stood here, on the sentence *"a pending contested
-            // probe counts as owed — it is output waiting on exactly this
-            // budget"*, reported unreachable at the R40-B merge and left in
-            // place. It is now **deleted**, because this loop cannot observe
-            // that state at all. `pump_contested_probe` runs above it and
-            // leaves `Pending` in no case: it returns early when there is no
-            // mark, assigns `Armed` when it sends, and returns from the
+            // `pump_contested_probe` runs above this loop and never leaves
+            // the contested mark `Pending`: it returns early when there is
+            // no mark, assigns `Armed` when it sends, and returns from the
             // **whole pump** when anything refuses the send. `Pending` has
-            // one writer — `mark_contested` — and nothing under the pump
-            // calls it, so the state cannot appear mid-loop either.
-            //
-            // Measured as well as argued, since a green suite that misses a
-            // line proves little (rule 13): an assertion on this line over
-            // the full suite saw `Armed` 55 times and `Pending` **0** times
-            // across >37 000 iterations, while `pump_contested_probe`
-            // entered on a mark 49 times and left by exactly those two
-            // exits — 17 refused, 32 sent. The deletion is therefore
-            // behaviour-preserving, not the behaviour change the report
-            // feared. It was already unreachable before ruling 250 (the
-            // 212(c) pre-pass ran first, the probe second), so neither the
-            // pre-pass's deletion nor its replacement created it.
-            //
-            // The state that disjunct named is real, and **ruling 250 is
-            // where it is served**: the probe's own packet coalesces the
-            // owed path frames (`pump_contested_probe` → `pack_path_frames`,
-            // 40 B with one owed, 49 B with both), and `owe_challenge` is
+            // one writer, `mark_contested`, which nothing under the pump
+            // calls, so this loop cannot observe that state and needs no
+            // disjunct for it. The probe's own packet coalesces the owed
+            // path frames (`pump_contested_probe` -> `pack_path_frames`, 40 B
+            // with one owed, 49 B with both), and `owe_challenge` is
             // threaded through that call so this loop does not then offer a
             // second challenge on the same pass.
             //
-            // **[ruling 217]** `self.ack.is_owed()` belongs in this
-            // disjunction and its absence was the defect. §8.7 owes the
-            // challenge *"whenever §7.3's budget admits **a packet**"* — an
-            // owed ACK builds one, so the challenge rides it. Without this
-            // the commonest post-roam packet in the protocol goes out
-            // carrying no challenge at all, draws an ACK that under ruling
-            // 208 proves nothing, and the address stays unvalidated: ruling
-            // 203's stall, one indirection later.
+            // `self.ack.is_owed()` belongs in the disjunction below: the
+            // challenge is owed whenever the budget admits **a packet**, and
+            // an owed ACK builds one, so the challenge rides it. Without
+            // this the commonest post-roam packet in the protocol goes out
+            // carrying no challenge at all, draws an ACK that proves nothing,
+            // and the address stays unvalidated.
             //
             // It stops short of manufacturing. An empty keepalive is not
             // ack-eliciting, so it owes no ACK, so no packet is built and no
-            // challenge is offered — which is the blind author's
-            // `an_idle_unvalidated_connection_owing_nothing_emits_no_challenge`,
-            // and the reason this is a disjunct rather than an unconditional
-            // `owe_challenge`.
+            // challenge is offered: an idle unvalidated connection owing
+            // nothing emits no challenge, which is why this is a disjunct
+            // rather than an unconditional `owe_challenge`.
             //
-            // **[RATIFIED — ruling 221]** `probe` is a disjunct of `offer`,
-            // and its absence was the defect §8.7 names by its own words:
-            // ruling 221 calls it *"the fourth"*, which it was until round
-            // 41 item 8 deleted the dead `contested.is_pending()` above it —
-            // it is now the third of three, and the ruling's ordinal is left
-            // quoted rather than silently renumbered. Without
-            // it a **lost** challenge is never re-emitted. §13.4 arms the PTO
-            // on the challenge packet (it is ack-eliciting), the probe finds
+            // `probe` is also a disjunct of `offer`. Without it a **lost**
+            // challenge is never re-emitted: the PTO is armed on the
+            // challenge packet (it is ack-eliciting), the probe finds
             // nothing else owed, `packing.ping()` below builds a bare PING,
             // and the address stays unvalidated until `D_eff` kills the
-            // session — *"sent once and lost forever, which §7.3's
-            // no-deadlock argument cannot survive"* (§8.7), verbatim and
-            // measured.
+            // session: the challenge is sent once and lost forever.
             //
-            // This is the **retransmission** half of the standing obligation,
-            // and §8.7 puts it here rather than in loss recovery: neither
-            // path frame is ever re-queued by loss detection, so the PTO — a
-            // timer the challenge itself arms — is the only thing that can
-            // ask again on a connection with nothing else to say. It is what
-            // `Amplification`'s own doc already claimed was happening.
+            // This is the **retransmission** half of the standing
+            // obligation, and it lives here rather than in loss recovery:
+            // neither path frame is ever re-queued by loss detection, so the
+            // PTO, a timer the challenge itself arms, is the only thing that
+            // can ask again on a connection with nothing else to say.
             //
             // No livelock: `probe` is set by a firing PTO and cleared after
             // the first iteration below, so this offers one challenge per
-            // probe on §13.3's doubling schedule, bounded by `D_eff`.
-            // It is not the manufacture ruling 217's first draft attempted —
-            // the packet exists because the PTO fired, not because the
-            // challenge wanted one.
+            // probe on the doubling schedule, bounded by `D_eff`. The packet
+            // exists because the PTO fired, not because the challenge wanted
+            // one.
             let offer = owe_challenge && (self.owes_output() || self.ack.is_owed() || probe);
             let path = self.pack_path_frames(&mut packing, offer);
-            // Stages 2 and 3 — credit grants and RESET_STREAM, then the
+            // Stages 2 and 3: credit grants and RESET_STREAM, then the
             // STREAM and DATAGRAM fill.
             self.streams
                 .pack_control(&mut self.flow, &mut packing, &mut packed);
-            // **[ruling 155]** One datagram per packet, packed **before**
-            // the stream fill. §8.5 names the two contributors and orders
-            // neither, and the three readings differ by which side starves.
-            // Appending after `streams.fill(...)` is the smallest diff and
-            // the worst outcome: a saturated stream fills all 1170 bytes of
-            // every packet, datagrams never go out, and §11.3's bounded
-            // queue evicts continuously — **silent data loss, with no
-            // counter that distinguishes it from ordinary pressure**.
-            // Draining the whole queue instead starves a bulk stream for up
-            // to 64 packets. One-per-packet-first is the only order whose
-            // starvation is bounded in both directions and statable: a
-            // stream waits at most one packet per queued datagram, a
-            // datagram at most one packet per predecessor.
+            // One datagram per packet, packed **before** the stream fill.
+            // The two contributors have no mandated order, and the
+            // readings differ by which side starves. Appending after
+            // `streams.fill(...)` is the smallest diff and the worst
+            // outcome: a saturated stream fills all 1170 bytes of every
+            // packet, datagrams never go out, and the bounded queue evicts
+            // continuously, which is **silent data loss, with no counter
+            // that distinguishes it from ordinary pressure**. Draining the
+            // whole queue instead starves a bulk stream for up to 64
+            // packets. One-per-packet-first is the only order whose
+            // starvation is bounded in both directions: a stream waits at
+            // most one packet per queued datagram, a datagram at most one
+            // packet per predecessor.
             //
-            // **[ruling 161]** This decision **never evicts**. `peek_send`
-            // does not remove, so a head the packet cannot fit stays
-            // queued: §11.3's drop-oldest is `send_datagram`'s discipline,
-            // on enqueue, and a packing pass is not queue pressure.
+            // This decision **never evicts**. `peek_send` does not remove,
+            // so a head the packet cannot fit stays queued: drop-oldest is
+            // `send_datagram`'s discipline, on enqueue, and a packing pass
+            // is not queue pressure.
             //
             // The residual, documented rather than engineered away: a
             // **maximum-size datagram is preferentially delayed** by any
             // packet already carrying control frames, because 1169 bytes
-            // plus its type byte need the whole plaintext and §8.5 packs
-            // the ACK first. It is bounded — §12.4 does not put an ACK on
-            // every packet — and the alternative, reordering the queue to
-            // fit a smaller datagram first, trades a bounded delay for a
-            // silent reordering nobody has ruled on.
+            // plus its type byte need the whole plaintext and the ACK is
+            // packed first. It is bounded, because an ACK is not put on
+            // every packet, and the alternative, reordering the queue to fit
+            // a smaller datagram first, trades a bounded delay for a silent
+            // reordering.
             let mut sent_datagram = None;
             if let Some(data) = self.datagrams.peek_send()
                 && packing.datagram(data)
             {
                 sent_datagram = self.datagrams.pop_send();
             }
-            // §7.4:1953-1954 — `seal` marks `last_send` for a packet
-            // carrying a first-transmission STREAM frame **or DATAGRAM
-            // frame**. Every datagram is a first transmission (§8.7's
-            // `never` class), so there is no retransmission case to exclude;
-            // a build that sealed these quiet would send keepalives it does
-            // not owe.
+            // `seal` marks `last_send` for a packet carrying a
+            // first-transmission STREAM frame **or DATAGRAM frame**. Every
+            // datagram is a first transmission, so there is no
+            // retransmission case to exclude; a build that sealed these
+            // quiet would send keepalives it does not owe.
             let marking = self.streams.fill(&mut packing, &mut packed) | sent_datagram.is_some();
-            // Stage 4 — §13.4: *"A firing PTO sends one ack-eliciting
-            // packet: pending retransmittable frames oldest-first if any
-            // exist, else a bare PING."* The PING is owed only when the
-            // first three stages produced nothing that elicits, and — **[
-            // ruling 208]** — it is owed **only** for the PTO now. A PTO
-            // probe is about loss detection; address validation is the
-            // challenge's job, and merging the two would put a PING where a
-            // challenge belongs.
+            // Stage 4: a firing PTO sends one ack-eliciting packet: pending
+            // retransmittable frames oldest-first if any exist, else a bare
+            // PING. The PING is owed only when the first three stages
+            // produced nothing that elicits, and it is owed **only** for the
+            // PTO. A PTO probe is about loss detection; address validation
+            // is the challenge's job, and merging the two would put a PING
+            // where a challenge belongs.
             //
-            // **This is where ruling 207(b)'s question was answered with "a
-            // PING", and where ruling 208 changes the answer to "a
-            // `PATH_CHALLENGE`".** Sizing alone was never the fix: a packet
-            // shrunk to fit the budget is useless if what fits cannot end
-            // the unvalidated state. Under ruling 168 that meant *cannot
-            // elicit an ACK*; under ruling 208 an ACK validates **nothing**,
-            // so a build that left `packing.ping()` serving both branches
-            // would reproduce ruling 203's stall exactly — the pump shrinks
-            // a packet, the packet elicits, the ACK arrives, and the address
-            // stays unvalidated forever. §7.3's no-deadlock argument is a
-            // claim about the **sender** — *"the budget always admits
-            // something … and what it admits is enough to elicit the
-            // `PATH_RESPONSE` that ends it"* (§7.3, *disarming*) — and only
-            // the stage-2 packing above can make it true: `Packing` can
-            // shrink a packet but cannot make one carry a challenge.
+            // A packet shrunk to fit the budget is useless if what fits
+            // cannot end the unvalidated state. An ACK validates
+            // **nothing**, so a build that left `packing.ping()` serving
+            // both branches would stall: the pump shrinks a packet, the
+            // packet elicits, the ACK arrives, and the address stays
+            // unvalidated forever. The no-deadlock argument is a claim about
+            // the **sender**: the budget always admits something, and what
+            // it admits is enough to elicit the `PATH_RESPONSE` that ends
+            // it. Only the stage-2 packing above can make that true:
+            // `Packing` can shrink a packet but cannot make one carry a
+            // challenge.
             //
-            // **The challenge's four boundaries, stated because rule 8 reads
-            // a construction's scope as exhaustive whether or not it says
-            // so.** They are the PING's, unchanged in force:
+            // **The challenge's four boundaries:**
             //
             // 1. **Nothing is owed *and no packet is being built*.** An idle
             //    unvalidated connection sends no challenge. Validation is
-            //    not a goal in itself — it is what lets held output leave,
+            //    not a goal in itself: it is what lets held output leave,
             //    and there is none. A challenge here would be an unprompted
-            //    probe train on every pump, and §7.5's keepalive dance
-            //    already carries liveness.
+            //    probe train on every pump, and the keepalive dance already
+            //    carries liveness.
             //
-            //    **[ruling 221]** The second half of that condition is not
-            //    decoration. A connection with an **unanswered challenge**
-            //    outstanding is not idle in the sense that matters: the
-            //    challenge packet is ack-eliciting, so §13.4 armed a PTO on
-            //    it, and when that fires a packet *is* being built and the
-            //    challenge rides it. The boundary is against **manufacture**
-            //    — building a packet for the challenge — which is what
-            //    ruling 217's first draft did and what the blind author's
-            //    `an_idle_unvalidated_connection_owing_nothing_emits_no_challenge`
-            //    forbids. It was never a boundary against riding a carrier
-            //    something else created.
-            // 2. ~~**A bare ACK with nothing else owed.**~~ **[REVERSED by
-            //    ruling 217; the text stood arguing the old position until
-            //    ruling 224 read it.]** This boundary was written at
-            //    `522bcdf` for ruling 203's **PING**, whose boundaries are
-            //    genuinely these, and was carried onto the challenge without
-            //    being re-derived against §8.7. It is now wrong: §8.7 owes
-            //    the challenge *"whenever §7.3's budget admits a packet"*,
-            //    an owed ACK builds one, and `ack.is_owed()` is a disjunct
-            //    of `offer` above. Every accepted connection begins
+            //    The second half of that condition is not decoration. A
+            //    connection with an **unanswered challenge** outstanding is
+            //    not idle in the sense that matters: the challenge packet is
+            //    ack-eliciting, so a PTO is armed on it, and when that fires
+            //    a packet *is* being built and the challenge rides it. The
+            //    boundary is against **manufacture** (building a packet for
+            //    the challenge), not against riding a carrier something else
+            //    created.
+            // 2. **A bare ACK with nothing else owed does carry it.** The
+            //    challenge is owed whenever the budget admits a packet, an
+            //    owed ACK builds one, and `ack.is_owed()` is a disjunct of
+            //    `offer` above. Every accepted connection begins
             //    unvalidated, so this is the **commonest** post-roam packet
-            //    in the protocol, not an edge.
+            //    in the protocol, not an edge. The delayed ACK then becomes
+            //    ack-eliciting, enters the sent map, and spends congestion
+            //    window; that cost is accepted.
+            // 3. **The congestion window.** The challenge is **not** exempt
+            //    from the congestion gate below. The exemptions are PTO
+            //    probes, the contested probe and non-ack-eliciting control
+            //    packets, and the path frames are not among them. A
+            //    challenge the window refuses is carried by the PTO, which
+            //    *is* exempt and packs stage 2 like any other packet, so the
+            //    escape survives a full window.
             //
-            //    Its objection was accurate and is simply outranked: the
-            //    delayed ACK does become ack-eliciting, does enter the sent
-            //    map, and does spend congestion window. §8.7 is ratified
-            //    text and this comment was not. What the objection *did*
-            //    predict correctly is the fixture cost — S12 counts
-            //    blackholed datagrams as PTO probes and ruling 223 had to
-            //    quiesce path validation before its window opens.
-            // 3. **§14.5's window.** The challenge is **not** exempt from
-            //    the congestion gate below. §14.5 enumerates its exemptions
-            //    — PTO probes, the contested probe, non-ack-eliciting
-            //    control packets — and the path frames are not among them;
-            //    rule 8 reads that list as closed. A challenge the window
-            //    refuses is carried by §13.4's PTO, which *is* exempt and
-            //    packs stage 2 like any other packet, so the escape survives
-            //    a full window.
-            //
-            //    **[ruling 250]** One qualification, and it is about the
-            //    *carrier*, not about the frame: a challenge riding the
-            //    **contested probe's** packet is exempt, because §14.5's
-            //    exemption now covers *"the probe's packet as built"* —
-            //    *"gating the merged packet would starve the challenge at
-            //    collapsed cwnd exactly where a roam makes it owed."* The
-            //    challenge has still won no exemption of its own; it has
-            //    boarded one, exactly as it does on the PTO probe.
-            //
-            //    **[ruling 221]** This sentence was written as a statement
-            //    of fact and was **not one until ruling 221**: the PTO
-            //    packed stage 2 with `offer` false, so the probe carried a
-            //    bare PING and the escape it describes did not exist. It is
-            //    true now. Worth leaving visible — a boundary comment
-            //    asserting a mechanism is a claim about the code beside it
-            //    (working rule 11), and this one went unchecked through two
-            //    rulings and thirty blind tests.
+            //    One qualification, about the *carrier*, not the frame: a
+            //    challenge riding the **contested probe's** packet is
+            //    exempt, because the exemption covers the probe's packet as
+            //    built, and gating the merged packet would starve the
+            //    challenge at a collapsed window exactly where a roam makes
+            //    it owed. The challenge has won no exemption of its own; it
+            //    has boarded one, exactly as it does on the PTO probe.
             // 4. **The seal.** A challenge is never marking, and needs no
             //    rule to make it so: every marking contributor (a
             //    first-transmission STREAM frame, a DATAGRAM) is a stage-3
             //    frame, so `marking` is false on a packet the challenge
             //    carries alone and the packet is sealed `seal_quiet`. That
-            //    is §7.5's contested-probe treatment verbatim — *"not fresh
-            //    application intent, so it does not move `last_send` and
-            //    cannot suppress a keepalive"* — and it still arms the death
-            //    clock, because §7.3 has *"any ack-eliciting output we aim
-            //    at the address arms the death clock by itself, even where
-            //    nothing marking is sent"* (§7.3, *disarming*; §7.4), and
+            //    is the contested probe's treatment: not fresh application
+            //    intent, so it does not move `last_send` and cannot suppress
+            //    a keepalive. It still arms the death clock, because any
+            //    ack-eliciting output aimed at the address arms the death
+            //    clock by itself, even where nothing marking is sent, and
             //    `PATH_CHALLENGE` is itself ack-eliciting. A new address
             //    that never answers therefore still kills the session at
             //    `D_eff`, with no new timer and no new variant.
@@ -2774,29 +2527,29 @@ impl<C: SessionKeys> Connection<C> {
                 break;
             }
 
-            // **[RATIFIED 2026/08/18 — ruling 271]** A *pending* ACK rides a
-            // packet; it never builds one. Every stage above has now run, so
-            // "the ACK is the only frame here" is exactly `len() == 1` with
-            // `ack_packed` — and it is the state in which this iteration
-            // would otherwise put an ACK-only datagram on the wire.
+            // A *pending* ACK rides a packet; it never builds one. Every
+            // stage above has now run, so "the ACK is the only frame here"
+            // is exactly `len() == 1` with `ack_packed`, the state in which
+            // this iteration would otherwise put an ACK-only datagram on
+            // the wire.
             //
             // Breaking here is what makes the coalescing real. The ACK stays
             // pending, `AckDelay` stays armed at the instant
-            // `fold_ack_policy` gave it — already due — and the driver fires
-            // it the moment its `select!` finds the socket empty: one ACK per
-            // receive drain instead of one per two datagrams.
+            // `fold_ack_policy` gave it (already due), and the driver fires
+            // it the moment its `select!` finds the socket empty: one ACK
+            // per receive drain instead of one per two datagrams.
             //
             // **Nothing needs restoring.** `len() == 1` means stage 2 packed
             // no control frame and stage 3 packed neither a STREAM nor a
             // DATAGRAM frame, so `packed` is empty and `sent_datagram` is
-            // `None` — a DATAGRAM would itself be a second frame. The
+            // `None`: a DATAGRAM would itself be a second frame. The
             // `debug_assert!`s state that rather than leaving it to be
             // re-derived, because the two restore paths below are what a
             // future stage-3 change would have to remember here.
             //
             // `is_owed()` is the escape: a gap ACK, an `ACK_COALESCE_MAX`
-            // flush and a fired `AckDelay` all set `owed`, and all three send
-            // this packet exactly as they did before 271.
+            // flush and a fired `AckDelay` all set `owed`, and all three
+            // send this packet.
             if ack_packed && !self.ack.is_owed() && packing.frames().len() == 1 {
                 debug_assert!(
                     sent_datagram.is_none(),
@@ -2812,24 +2565,22 @@ impl<C: SessionKeys> Connection<C> {
             let ack_eliciting = frame::packet_is_ack_eliciting(packing.frames());
             let frames = packed.sent_frames();
             let plaintext = packing.into_plaintext();
-            // **[ruling 136]** The candidate's size is the **full
-            // datagram**, because §14.5 derives `INITIAL_WINDOW` at
-            // `MAX_DATAGRAM` = 1200 and `MAX_DATAGRAM` is the datagram: a
-            // window expressed in datagram units is spent in datagram
-            // units.
+            // The candidate's size is the **full datagram**, because the
+            // initial congestion window is derived at `MAX_DATAGRAM` = 1200
+            // and `MAX_DATAGRAM` is the datagram: a window expressed in
+            // datagram units is spent in datagram units.
             let size =
                 (constants::DATA_HEADER_LEN + plaintext.len() + constants::AEAD_TAG_LEN) as u64;
 
-            // §7.3's anti-amplification budget, **outside** the `!probe`
-            // guard below and outside the `ack_eliciting` one: it *"binds
-            // all output … explicitly including the §14.5 and §13.4
-            // congestion-window exemptions"*, because *"those exemptions are
-            // scoped to cwnd, never to this budget."*
+            // The anti-amplification budget, **outside** the `!probe`
+            // guard below and outside the `ack_eliciting` one: it binds all
+            // output, explicitly including the congestion-window
+            // exemptions, which are scoped to the window, never to this
+            // budget.
             //
-            // The datagram is **held** — not dropped, not truncated, not an
-            // error. Nothing was sealed, so §16.7's *"on seal failure
-            // nothing moved"* holds here too, and the next credited receive
-            // re-plans it.
+            // The datagram is **held**: not dropped, not truncated, not an
+            // error. Nothing was sealed, so on seal failure nothing moved
+            // holds here too, and the next credited receive re-plans it.
             if !self.amplification.admits(size) {
                 self.streams.restore(&mut packed);
                 if let Some(data) = sent_datagram.take() {
@@ -2838,26 +2589,25 @@ impl<C: SessionKeys> Connection<C> {
                 break;
             }
 
-            // §14.5's admission gate. **Exemptions, exhaustively**: PTO
-            // probes (§13.4 — a black-holed path with a full window must
-            // stay probeable); the contested-connection probe (§7.5, sent
-            // above) — **[ruling 250]** *"the exemption covers the probe's
-            // packet **as built**"*, so the path frames it coalesces are
-            // exempt too, and no packet built *here* inherits that; and
-            // non-ack-eliciting control packets, which are never tracked in
-            // flight and never gated.
+            // The congestion-window admission gate. **Exemptions,
+            // exhaustively**: PTO probes (a black-holed path with a full
+            // window must stay probeable); the contested-connection probe
+            // (sent above), whose exemption covers the probe's packet **as
+            // built**, so the path frames it coalesces are exempt too, and
+            // no packet built *here* inherits that; and non-ack-eliciting
+            // control packets, which are never tracked in flight and never
+            // gated.
             //
-            // The exemption is from **admission only** — the probe is still
-            // recorded below and still counts in `bytes_in_flight` (ruling
-            // 43, §17.5), or loss recovery would hold a packet in flight it
-            // could not see.
+            // The exemption is from **admission only**: the probe is still
+            // recorded below and still counts in `bytes_in_flight`, or loss
+            // recovery would hold a packet in flight it could not see.
             if ack_eliciting && !probe && !self.admits(size) {
-                // §14.5 gates the *send*: the frames stay pending and are
-                // re-planned when the window opens. Nothing was sealed, so
-                // §16.7's "on seal failure nothing moved" holds here too.
+                // The gate applies to the *send*: the frames stay pending
+                // and are re-planned when the window opens. Nothing was
+                // sealed, so on seal failure nothing moved holds here too.
                 self.streams.restore(&mut packed);
-                // The datagram goes back to the **front**: §11.3's eviction
-                // is drop-oldest, so returning it to the back would let a
+                // The datagram goes back to the **front**: eviction is
+                // drop-oldest, so returning it to the back would let a
                 // repeatedly-refused datagram age to the head of the
                 // eviction order and be dropped ahead of newer ones.
                 if let Some(data) = sent_datagram.take() {
@@ -2872,16 +2622,15 @@ impl<C: SessionKeys> Connection<C> {
                 break;
             }
 
-            // §14.5's `app_limited`, recorded at send time by **us** so a
-            // peer's ACK-timing games cannot un-set it.
+            // `app_limited`, recorded at send time by **us** so a peer's
+            // ACK-timing games cannot un-set it.
             //
-            // **[ruling 139(c)]** It is stamped on the packet that emptied
-            // the queue **while headroom remained** — we stopped because
-            // there was nothing more to send, not because the window
-            // closed. The alternative (only packets sent after the sender
-            // has already gone idle) lets a bulk sender holding the queue
-            // one packet ahead grow the window while effectively idle,
-            // which is the case §14.5 reasons about.
+            // It is stamped on the packet that emptied the queue **while
+            // headroom remained**: we stopped because there was nothing more
+            // to send, not because the window closed. The alternative (only
+            // packets sent after the sender has already gone idle) lets a
+            // bulk sender holding the queue one packet ahead grow the
+            // window while effectively idle.
             let app_limited = !self.owes_output()
                 && self.recovery.bytes_in_flight().saturating_add(size) < self.congestion.window();
 
@@ -2891,10 +2640,10 @@ impl<C: SessionKeys> Connection<C> {
                 }
                 break;
             };
-            // §7.4's quiet set: retransmissions, credit frames,
-            // RESET_STREAM, pure ACKs and — §13.4 — PTO probes. Marking is
-            // a property of the **seal**, not of the frame, so a packet
-            // mixing a fresh STREAM frame with credit frames is marking.
+            // The quiet set: retransmissions, credit frames, RESET_STREAM,
+            // pure ACKs and PTO probes. Marking is a property of the
+            // **seal**, not of the frame, so a packet mixing a fresh STREAM
+            // frame with credit frames is marking.
             let sealed = if marking && !probe {
                 session.seal(now, &plaintext, ack_eliciting)
             } else {
@@ -2903,10 +2652,10 @@ impl<C: SessionKeys> Connection<C> {
             let sealed = match sealed {
                 Ok(sealed) => sealed,
                 Err(_) => {
-                    // §7.9: the only reachable seal failure is nonce
-                    // exhaustion, and it is terminal. §16.7's *"on seal
-                    // failure nothing moved"* still holds for the queue,
-                    // even though a dead connection will never drain it.
+                    // The only reachable seal failure is nonce exhaustion,
+                    // and it is terminal. On seal failure nothing moved still
+                    // holds for the queue, even though a dead connection will
+                    // never drain it.
                     if let Some(data) = sent_datagram.take() {
                         self.datagrams.unpop_send(data);
                     }
@@ -2932,40 +2681,37 @@ impl<C: SessionKeys> Connection<C> {
                 self.timers.disarm(TimerKind::AckDelay);
             }
 
-            // §13.5: *"Non-ack-eliciting packets are never inserted."*
+            // Non-ack-eliciting packets are never inserted.
             if ack_eliciting {
                 self.recovery.on_sent(SentPacket {
                     counter: sealed.counter,
                     time_sent: now,
                     size,
                     app_limited,
-                    // **[ruling 137]** Live since slice 7: §14.6's stamp,
-                    // taken at seal time. Ruling 172's 2/2 split puts the
-                    // RTT sample and the persistent-congestion walk on it.
+                    // The path-generation stamp, taken at seal time. The
+                    // RTT sample and the persistent-congestion walk use it.
                     path_gen: self.recovery.path_gen(),
                     frames,
                 });
                 self.congestion.on_sent(now, size);
             }
 
-            // §13.4: **one** ack-eliciting packet per firing.
+            // **One** ack-eliciting packet per PTO firing.
             probe = false;
-            // **[ruling 208]** The obligations discharge **on the send**,
-            // never on the plan: everything above this point restores what
-            // it packed when the packet is refused, and these two are no
-            // different.
+            // The obligations discharge **on the send**, never on the
+            // plan: everything above this point restores what it packed
+            // when the packet is refused, and these two are no different.
             //
-            // The response is discharged by one emission (§8.7). If it is
-            // lost the peer's still-standing challenge asks again, and this
-            // field is overwritten by whichever challenge is newest — never
-            // queued.
+            // The response is discharged by one emission. If it is lost the
+            // peer's still-standing challenge asks again, and this field is
+            // overwritten by whichever challenge is newest, never queued.
             //
             // The challenge is **not** discharged by its emission: it stands
             // for as long as the arming does, and is re-offered by the next
             // pump. What clears here is only the one-per-pump bound, and it
             // clears on the challenge going out rather than on **any**
-            // ack-eliciting packet — the pre-208 rule, which was right when
-            // an ACK was the proof and is wrong now that one proves nothing.
+            // ack-eliciting packet, since an ACK proves nothing about the
+            // address.
             if path.response.is_some() {
                 self.owed_path_response = None;
             }
@@ -2978,83 +2724,55 @@ impl<C: SessionKeys> Connection<C> {
             }
         }
 
-        // **[RATIFIED 2026/08/16 — ruling 217]** The challenge is owed by
-        // the **arming**, not by having something else to send.
+        // The challenge is owed by the **arming**, not by having something
+        // else to send, but a packet is never manufactured for it.
         //
-        // Both blind agents reported this boundary as unresolved and they
-        // disagreed on it, which is the split working. The implementer kept
-        // the PING's boundary 1 — *nothing owed ⇒ no challenge* — carried
-        // over from `CONTRACT-7b.md` §1.4. The test author wrote to §8.7's
-        // *"whenever §7.3's budget admits a packet and the address is still
-        // unvalidated"* and pinned the roam itself emitting one.
+        // Deferring the challenge until output exists would mean the output
+        // arrives into a budget still capped at 3x the roaming packet and
+        // pays a round trip to escape: the challenge is the only packet that
+        // can validate, so it is the one thing sent promptly. An arming
+        // emits exactly **one** challenge (`owe_challenge` is cleared the
+        // moment it is sealed): 39 bytes against the 90 B floor the
+        // smallest arming funds, and against msg2's 107 on the accept path.
+        // There is no probe train.
         //
-        // §8.7 wins, on working rule 3's tiebreak: §7.3's no-deadlock proof
-        // depends on it. Boundary 1 was sound under ruling 168, where any
-        // ack-eliciting packet drew the ACK that validated — so waiting for
-        // real output cost nothing. Under ruling 208 an ACK proves
-        // **nothing**, and the only packet that can validate is one we
-        // choose to send. Deferring it until output exists means the output
-        // arrives into a budget still capped at 3× the roaming packet and
-        // pays a round trip to escape: **ruling 203's stall, one
-        // indirection later**, which is precisely what the test author
-        // named.
-        //
-        // The implementer's own counter-argument does not survive its own
-        // code: it feared *"an unprompted probe train on every pump"*, but
-        // `owe_challenge` is cleared the moment the challenge is sealed, so
-        // an arming emits exactly **one** — 39 bytes against the 90 B floor
-        // the smallest arming funds, and against msg2's 107 on the accept
-        // path. There is no train to fear.
-        // **[ruling 217, amended]** A *response* we owe is manufactured;
-        // a *challenge* is not.
-        //
-        // The first draft of 217 manufactured a packet for the challenge
-        // too, and was wrong twice. It hung the suite — `owe_challenge` is a
-        // local, `true` on every entry, so every pump emitted a fresh
-        // dedicated packet and nothing driving a pair to quiescence ever
-        // reached it. And the blind test author had already forbidden it in
-        // writing: §8.7 owes the challenge *"whenever §7.3's budget admits
-        // **a packet**"*, which is a rule about packets being built and
-        // **does not ask the pump to manufacture one**.
-        //
-        // Its two tests are consistent and I misread them as a conflict:
-        // the roam that must carry a challenge is ack-eliciting, so a reply
-        // packet exists for it to ride; the roam that must not is an empty
-        // keepalive, where no packet is built at all. What 217 correctly
-        // settles is the *ride-along* — §8.7's condition, not the
-        // contract's `!elicits`.
+        // A *response* we owe is manufactured; a *challenge* is not. The
+        // challenge is owed whenever the budget admits **a packet**, which
+        // is a rule about packets being built and does not ask the pump to
+        // manufacture one: `owe_challenge` is a local, `true` on every
+        // entry, so a dedicated packet per pump would emit a fresh one on
+        // every pump and nothing driving a pair to quiescence would ever
+        // settle. The roam that must carry a challenge is ack-eliciting, so
+        // a reply packet exists for it to ride; an empty keepalive builds no
+        // packet at all.
         if self.owed_path_response.is_some() {
             self.pump_path_frames(now);
         }
     }
 
-    /// §8.5 stage 2, first among the control frames — §7.3's two path
-    /// frames, **[ruling 208]**.
+    /// The two path frames, **first among the control frames**.
     ///
     /// Written once and called from both emission sites (the pump's loop and
     /// [`pump_path_frames`](Self::pump_path_frames)) so what is owed, and in
     /// what order, is stated in one place. `challenge` is the caller's
-    /// answer to §7.3's boundary conditions; the response has none — it is
-    /// owed unconditionally on receipt (§8.4).
+    /// answer to the boundary conditions; the response has none: it is
+    /// owed unconditionally on receipt.
     ///
     /// Nothing is discharged here. The obligations clear when the packet
     /// carrying them is **sent**, because every plan this participates in
     /// can still be refused by the budget or the window.
     fn pack_path_frames(&mut self, packing: &mut Packing, challenge: bool) -> PathPacked {
         let mut packed = PathPacked::default();
-        // Answering an obligation before raising one — §7.3: *"between
-        // themselves the order is free"*, and this is the conventional
-        // reading.
+        // Answering an obligation before raising one: between themselves
+        // the order is free, and this is the conventional reading.
         //
-        // **[ruling 250]** The sentence that stood here — *"they never
-        // contend: 14 B of header + 18 B of frames + a 16 B tag = 48 B,
-        // inside the 90 B floor the smallest arming funds"* — is a universal
-        // over **armed** budgets, and by the time this runs the budget has
-        // been spent down by whatever left since. It is not a licence to
-        // skip the room check, and none is skipped: each verb below refuses
-        // its frame when nine bytes do not remain, and the caller keeps
-        // owing what it could not pack. §7.3 now states the guarantee
-        // against the **remaining** room at pump time.
+        // The two frames fit together in the 90 B floor the smallest arming
+        // funds (14 B of header + 18 B of frames + a 16 B tag = 48 B), but
+        // that holds only for **armed** budgets, and by the time this runs
+        // the budget has been spent down by whatever left since. So the
+        // room check is never skipped: each verb below refuses its frame
+        // when nine bytes do not remain, and the caller keeps owing what it
+        // could not pack.
         if let Some(value) = self.owed_path_response
             && packing.path_response(value)
         {
@@ -3064,7 +2782,7 @@ impl<C: SessionKeys> Connection<C> {
             && let Some(value) = self.amplification.outstanding_challenge()
             && packing.path_challenge(value)
         {
-            // The "sent" half of §18.2's `slither::roam` row. Emitted
+            // The "sent" half of the `slither::roam` event pair. Emitted
             // **inside** the `packing` success, so it says the frame
             // reached the plaintext rather than that one was wanted: a
             // challenge that did not fit is not a challenge that was
@@ -3080,34 +2798,27 @@ impl<C: SessionKeys> Connection<C> {
         packed
     }
 
-    /// One packet carrying nothing but §7.3's path frames, for the one state
+    /// One packet carrying nothing but the path frames, for the one state
     /// left in which the pump's loop cannot carry them: an owed
-    /// `PATH_RESPONSE` the loop planned and a gate then refused
-    /// (**[ruling 217]**, and the call at the end of
-    /// [`pump_packets`](Self::pump_packets) is the only one). The loop's own
-    /// packet may be large enough for §14.5's window to refuse it while
-    /// admitting these 39 bytes; a *response* we owe is manufactured, a
-    /// *challenge* is not.
+    /// `PATH_RESPONSE` the loop planned and a gate then refused. The call at
+    /// the end of [`pump_packets`](Self::pump_packets) is the only caller.
+    /// The loop's own packet may be large enough for the congestion window
+    /// to refuse it while admitting these 39 bytes; a *response* we owe is
+    /// manufactured, a *challenge* is not.
     ///
-    /// **[RATIFIED 2026/08/17 — ruling 250]** The **other** call site is
-    /// gone. It was ruling 212(c)'s pre-pass — a dedicated datagram emitted
-    /// *above* a pending contested probe — and ruling 215 reversed 212(c) in
-    /// that half. The frames it carried now ride the probe's own packet
+    /// The challenge otherwise rides the contested probe's own packet
     /// ([`pump_contested_probe`](Self::pump_contested_probe)): one packet,
     /// one counter, one sent-map entry.
     ///
-    /// Returns nothing. It reported *"whether a challenge went out"* so the
-    /// deleted pre-pass could clear the pump's one-per-pump bound before the
-    /// loop ran; the surviving call site runs **after** the loop, so there is
-    /// nothing left to tell, and a return value no caller can act on is a
+    /// Returns nothing: the one call site runs **after** the loop, so there
+    /// is nothing left to tell, and a return value no caller can act on is a
     /// mechanism that reads as live and is not.
     ///
     /// Sealed `seal_quiet` and **counted** in the sent map: the frames are
-    /// ack-eliciting (§8.3) and §14.5's exemption list — PTO probes, the
-    /// contested probe *and the packet it builds* (ruling 250),
-    /// non-ack-eliciting control packets — does not name a path-frame packet
-    /// of its own, so this one is gated by the congestion window as well as
-    /// by the budget.
+    /// ack-eliciting and the congestion-window exemptions (PTO probes, the
+    /// contested probe *and the packet it builds*, non-ack-eliciting control
+    /// packets) do not name a path-frame packet of its own, so this one is
+    /// gated by the congestion window as well as by the budget.
     fn pump_path_frames(&mut self, now: Instant) {
         let mut packing = self.packing();
         let packed = self.pack_path_frames(&mut packing, true);
@@ -3125,7 +2836,7 @@ impl<C: SessionKeys> Connection<C> {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        // §7.4's quiet set: a challenge is not fresh application intent, so
+        // The quiet set: a challenge is not fresh application intent, so
         // it neither moves `last_send` nor suppresses a keepalive. It **is**
         // ack-eliciting, which arms the death clock on the answer.
         let sealed = match session.seal_quiet(now, &plaintext, true) {
@@ -3148,7 +2859,7 @@ impl<C: SessionKeys> Connection<C> {
             size,
             app_limited: false,
             path_gen: self.recovery.path_gen(),
-            // §8.7: neither frame is ever re-queued by loss detection. The
+            // Neither frame is ever re-queued by loss detection. The
             // challenge's reliability is the standing obligation above; the
             // response's is the peer's standing challenge.
             frames: Vec::new(),
@@ -3159,18 +2870,18 @@ impl<C: SessionKeys> Connection<C> {
         }
     }
 
-    /// §8.5 stage 1 — the owed ACK, derived from §7.2's window (§12.2).
+    /// The owed ACK, derived from the replay window.
     ///
-    /// `false` when none is **due** — **[ruling 271]** owed *or* pending —
-    /// when nothing has been received, or when not even the first block fits
-    /// the packet, in which case the ACK **stays due** and rides the next one.
+    /// `false` when none is **due** (owed *or* pending), when nothing has
+    /// been received, or when not even the first block fits the packet, in
+    /// which case the ACK **stays due** and rides the next one.
     fn pack_ack(&mut self, now: Instant, packing: &mut Packing) -> bool {
-        // **[ruling 271]** `is_ready`, not `is_owed`: a *pending* ACK rides
-        // this packet if one is being built. §12.4's *"an owed ACK rides the
-        // next outgoing packet"* is the cheapest ACK there is, and coalescing
-        // must not cost a piggyback. Whether a packet that would carry
-        // **only** this ACK is allowed to exist is decided in
-        // [`pump_packets`](Self::pump_packets), not here.
+        // `is_ready`, not `is_owed`: a *pending* ACK rides this packet if
+        // one is being built. An owed ACK riding the next outgoing packet is
+        // the cheapest ACK there is, and coalescing must not cost a
+        // piggyback. Whether a packet that would carry **only** this ACK is
+        // allowed to exist is decided in [`pump_packets`](Self::pump_packets),
+        // not here.
         if !self.ack.is_ready() {
             return false;
         }
@@ -3184,29 +2895,28 @@ impl<C: SessionKeys> Connection<C> {
         packing.ack(frame)
     }
 
-    /// §12.4: *"if none is pending, a standalone ACK packet is generated."*
+    /// If no packet is pending, a standalone ACK packet is generated.
     ///
-    /// Sealed `seal_quiet` (§7.4), **not** ack-eliciting — §12.4 says so in
-    /// terms, "no ACK-of-ACK loops" — never tracked for loss, and it
-    /// bypasses the congestion window (§14.5's third exemption).
+    /// Sealed `seal_quiet`, **not** ack-eliciting (no ACK-of-ACK loops),
+    /// never tracked for loss, and it bypasses the congestion window.
     fn transmit_pure_ack(&mut self, now: Instant) {
-        // **[ruling 203]** Sized to §7.3's room like the pump's own plan.
-        // Ruling 171 ranks pure ACKs **above** retransmissions and new
-        // application data under a scarce budget, so this is the one packet
-        // class that must not be the one left un-shrunk: a full-size ACK the
-        // room refuses stays owed while the data it outranks has already been
-        // sized down and left. `ack::derive` truncates newest-first, so a
-        // shrunken ACK drops the oldest ranges — *"exactly the ones prior
-        // ACKs most likely already carried"* (§12.2) — and drops the frame
-        // entirely, leaving it owed, when not even the first block fits.
+        // Sized to the budget's room like the pump's own plan. Pure ACKs
+        // rank **above** retransmissions and new application data under a
+        // scarce budget, so this is the one packet class that must not be
+        // the one left un-shrunk: a full-size ACK the room refuses stays
+        // owed while the data it outranks has already been sized down and
+        // left. `ack::derive` truncates newest-first, so a shrunken ACK
+        // drops the oldest ranges, exactly the ones prior ACKs most likely
+        // already carried, and drops the frame entirely, leaving it owed,
+        // when not even the first block fits.
         let mut packing = self.packing();
         if !self.pack_ack(now, &mut packing) {
             return;
         }
         let plaintext = packing.into_plaintext();
         let size = (constants::DATA_HEADER_LEN + plaintext.len() + constants::AEAD_TAG_LEN) as u64;
-        // §7.3 binds pure ACKs too — §14.5's third exemption is from the
-        // congestion window and from nothing else. The ACK stays **owed**,
+        // The budget binds pure ACKs too: the congestion-window exemption
+        // is from the window and from nothing else. The ACK stays **owed**,
         // so it rides the next packet the budget does admit.
         if !self.amplification.admits(size) {
             return;
@@ -3230,7 +2940,7 @@ impl<C: SessionKeys> Connection<C> {
         self.sync_liveness_timer();
     }
 
-    /// §14.5's admission gate: `bytes_in_flight + candidate_size <= cwnd`.
+    /// The congestion-window admission gate: `bytes_in_flight + candidate_size <= cwnd`.
     ///
     /// **`<=`, not `<`.** At `cwnd = 12 000` and 1200-byte datagrams the
     /// difference is nine admitted packets against ten.
@@ -3238,8 +2948,8 @@ impl<C: SessionKeys> Connection<C> {
         self.recovery.bytes_in_flight().saturating_add(size) <= self.congestion.window()
     }
 
-    /// Re-derive the `Liveness` deadline and §7.5's two keepalives from
-    /// §7.4's clocks.
+    /// Re-derive the `Liveness` deadline and the two keepalives from the
+    /// liveness clocks.
     ///
     /// None of the three is stored twice: each is a function of
     /// `last_authenticated_recv`, `last_send` and the arming flag, and this
@@ -3248,134 +2958,124 @@ impl<C: SessionKeys> Connection<C> {
     /// build that synchronised one without the others would arm a keepalive
     /// against a `last_send` that had already moved.
     ///
-    /// # §7.5's passive rule
+    /// # The passive rule
     ///
     /// With `S = last_send` (the **marking** clock) and
     /// `R = last_authenticated_recv`: arm `Keepalive` at `S + K_eff` iff
-    /// the receive-since-marking-send state is set (ruling 195).
+    /// the receive-since-marking-send state is set. The flag is used rather
+    /// than comparing `R > S`: the comparison is false when the two instants
+    /// coincide, which the driver's once-per-turn `now()` makes ordinary,
+    /// and a receive that cannot bootstrap the dance leaves a connection
+    /// that neither talks nor dies.
     ///
-    /// **[ruling 182]** `S` counts **marking sends only**, which is §7.4's
-    /// formal definition and *not* §7.5's prose *"has not sent"*. This is
-    /// the first case in this project where the formal rule held the intent
-    /// and the prose held the bug, and the reason is that the beacon's
-    /// soundness proof rests on *"every send that can establish `S > R` is a
-    /// marking send, so the death clock is armed there"* — which the prose
-    /// reading collapses into an immortal half-open session. A `seal_quiet`
-    /// send — a PTO probe, a credit frame, a retransmission, the contested
-    /// PING — therefore neither advances `S` nor suppresses the keepalive.
+    /// `S` counts **marking sends only**. The beacon's soundness rests on
+    /// every send that can establish `S > R` being a marking send, so the
+    /// death clock is armed there; counting every send would collapse into
+    /// an immortal half-open session. A `seal_quiet` send (a PTO probe, a
+    /// credit frame, a retransmission, the contested PING) therefore
+    /// neither advances `S` nor suppresses the keepalive.
     ///
-    /// # §7.5's beacon
+    /// # The beacon
     ///
     /// Arm `PersistentKeepalive` at `S + interval`. It re-arms from every
     /// marking send, is **not** reset by receives, and fires
-    /// **unconditionally** — it does not consult `R`.
+    /// **unconditionally**: it does not consult `R`.
     ///
     /// # The connection that emits nothing
     ///
     /// A connection with **no authenticated receive since install** has
-    /// `S == R` at the install (§7.4 pins both clocks there), so `R > S` is
-    /// false from the start: it transmits nothing and dies at install plus
-    /// its effective dead timeout. That is ruling 39's *"a connection with
-    /// no authenticated receive since install dies in silence"*, delivered
-    /// by the predicate rather than by a special case.
+    /// `S == R` at the install (both clocks are pinned there), so the
+    /// passive flag is clear from the start: it transmits nothing and dies
+    /// at install plus its effective dead timeout, delivered by the
+    /// predicate rather than by a special case.
     ///
-    /// # Neither keepalive is armed while one cannot leave (**F1**)
+    /// # Neither keepalive is armed while one cannot leave
     ///
     /// Both keepalive deadlines are functions of `last_send`, and
     /// [`transmit_keepalive`](Self::transmit_keepalive) **returns without
-    /// moving `last_send`** when §7.3's budget or a pending contested mark
-    /// holds the packet. Arming from `last_send` regardless put the deadline
-    /// at an instant already passed: the driver's `sleep_until` completed
-    /// immediately, `handle_timeout` re-fired the same timer, and the actor
-    /// spun at 100 % of one core — invisible on the wire (ruling 141) and
-    /// unreachable from `FlakyWire`, which models a network and not a CPU.
+    /// moving `last_send`** when the amplification budget or a pending
+    /// contested mark holds the packet. Arming from `last_send` regardless
+    /// would put the deadline at an instant already passed: the driver's
+    /// `sleep_until` would complete immediately, `handle_timeout` would
+    /// re-fire the same timer, and the actor would spin at 100 % of one
+    /// core, invisible on the wire.
     ///
     /// **Arming nothing is right and arming later is wrong.** Both holds
-    /// lift only on a **received** packet — the budget grows on `on_recv`,
-    /// the mark clears on an ACK covering its floor — so no future instant
+    /// lift only on a **received** packet (the budget grows on `on_recv`,
+    /// the mark clears on an ACK covering its floor), so no future instant
     /// is predictable and there is no correct deadline to arm. Every receive
     /// path ends in this function, so the timer is restored on the one event
     /// that can lift the hold. That is *held, not dropped* expressed in the
     /// timer table, and the resulting state is a connection that announces
-    /// `Timeout(None)` and parks: **quiet, not immortal** — at representable
+    /// `Timeout(None)` and parks: **quiet, not immortal** at representable
     /// anchors; the horizon note at the end of this comment is the one case
-    /// where that claim does not hold, and ruling 285 prices it.
+    /// where that claim does not hold.
     ///
     /// [`TimerKind::Liveness`] is deliberately **not** suppressed. The death
     /// clock keeps whatever `Liveness::deadline(D_eff)` returns; suppressing
     /// it too would turn a spinning connection into an immortal one, which
-    /// is the collapse ruling 182's beacon proof warns about and is strictly
-    /// worse than the spin.
+    /// is strictly worse than the spin.
     ///
-    /// # The vetoed keepalive arms the death clock (**[ruling 265]**)
+    /// # The vetoed keepalive arms the death clock
     ///
-    /// **The paragraph above is true only where
-    /// `Liveness::deadline(D_eff)` is `Some`, and that scope went unstated
-    /// for a slice** — working rule 8's exact shape, *a stated construction
-    /// with an unstated scope*. `armed` is cleared by every authenticated,
-    /// window-fresh receive, and `deadline(D_eff)` returns `None` while it
-    /// is clear (§7.4, `session.rs`). *Not suppressing* a `None` suppresses
-    /// nothing.
+    /// The suppression above is true only where `Liveness::deadline(D_eff)`
+    /// is `Some`. `armed` is cleared by every authenticated, window-fresh
+    /// receive, and `deadline(D_eff)` returns `None` while it is clear
+    /// (`session.rs`). *Not suppressing* a `None` suppresses nothing.
     ///
-    /// So the suppression above has a hole, and it is the one §7.5's own
-    /// soundness proof forbids. §7.4's death predicate has **two** conjuncts
-    /// — `now − last_authenticated_recv >= D_eff` **and** *"at least one
-    /// **arming** send has occurred since that last authenticated receive"*
-    /// — and the second is sound only because §7.5 promises an arming send
-    /// within `K_eff` of every receive. Ruling 182
-    /// states the promise as *"every send that can establish `S > R` is a
-    /// marking send, so the death clock is armed there"*. That quantifies
+    /// So the suppression has a hole. The death predicate has **two**
+    /// conjuncts, `now - last_authenticated_recv >= D_eff` **and** at least
+    /// one **arming** send has occurred since that last authenticated
+    /// receive, and the second is sound only because an arming send is
+    /// promised within `K_eff` of every receive. That promise quantifies
     /// over **sends**, and says nothing about a keepalive that is *owed and
     /// never sent*: the very receive that sets the passive debt clears
     /// `armed`, so the keepalive is owed **precisely** in the window where
-    /// the death clock is disarmed — and [`keepalive_can_leave`] can veto
-    /// it. Measured on a roamed connection whose budget one pure ACK
-    /// exhausts: `Timeout(None)`, **no timer armed at all**, alive and
-    /// silent at 60 s — 2.4 × the v1 `DEAD_TIMEOUT`. That is the immortal
-    /// half-open session, reached through a door ruling 182 did not enumerate.
+    /// the death clock is disarmed, and [`keepalive_can_leave`](Self::keepalive_can_leave) can veto it.
+    /// On a roamed connection whose budget one pure ACK exhausts the result
+    /// is `Timeout(None)`, **no timer armed at all**, alive and silent
+    /// indefinitely: an immortal half-open session.
     ///
     /// **The fix is an anchor, not a new timer.** A keepalive of either kind
-    /// that is owed and vetoed *is* the arming event §7.4's second conjunct
-    /// is waiting for, so the death clock is announced in its place, at
-    /// `last_authenticated_recv + D_eff` — exactly what
+    /// that is owed and vetoed *is* the arming event the second conjunct is
+    /// waiting for, so the death clock is announced in its place, at
+    /// `last_authenticated_recv + D_eff`, exactly what
     /// `Liveness::deadline(D_eff)` would return were `armed` set.
     ///
     /// **Why the backstop cannot misfire.** Both disjuncts of
     /// [`keepalive_can_leave`](Self::keepalive_can_leave) lift *only* on an
-    /// authenticated, window-fresh receive (the budget grows on `on_recv`,
-    /// ruling 169; the mark clears on an ACK covering its floor), and such a
-    /// receive **moves `last_authenticated_recv`** — so this deadline slides
-    /// with it and can fire only on a connection that has genuinely stopped
-    /// hearing from its peer. It is ruling 249's principle read in the other
-    /// direction: 249 withheld an announcement for output that cannot leave;
-    /// this supplies one for a *hold* that nothing else would ever end.
+    /// authenticated, window-fresh receive (the budget grows on `on_recv`;
+    /// the mark clears on an ACK covering its floor), and such a receive
+    /// **moves `last_authenticated_recv`**, so this deadline slides with it
+    /// and can fire only on a connection that has genuinely stopped hearing
+    /// from its peer. It is the principle of withholding an announcement
+    /// for output that cannot leave, read in the other direction: this
+    /// supplies one for a *hold* that nothing else would ever end.
     ///
     /// **The second disjunct is provably redundant and is written anyway.**
     /// `armed` is set by any marking **or** ack-eliciting send while the
     /// passive debt is cleared **only** by a marking one, so after a receive
     /// the state is `!armed && debt`, after an ack-eliciting quiet send
-    /// `armed && debt`, after a marking send `armed && !debt` — hence
-    /// `!armed` **implies** `debt` everywhere except §7.4's install pin
+    /// `armed && debt`, after a marking send `armed && !debt`; hence
+    /// `!armed` **implies** `debt` everywhere except the install pin
     /// (`armed && !debt`). The `or_else` arm therefore only ever runs with
     /// the debt already set, and naming the beacon costs nothing. It is
-    /// named because ruling 265 is stated over *"a keepalive, active or
-    /// passive"* and a reader must not have to re-derive the implication to
-    /// see that the code covers both.
+    /// named so that a reader need not re-derive the implication to see
+    /// that the code covers a keepalive of either kind.
     ///
-    /// # The backstop has a horizon (**[ruling 285]**)
+    /// # The backstop has a horizon
     ///
     /// Both the primary `deadline(D_eff)` and the `or_else` arm compute
     /// `last_authenticated_recv + D_eff` with checked arithmetic, so within
-    /// `D_eff` of the platform clock's horizon **both are `None`** — the
+    /// `D_eff` of the platform clock's horizon **both are `None`**: the
     /// backstop cannot cover a `None` it reproduces. `Keepalive` hangs off
     /// `last_send + K_eff` instead, which stays representable for a window
-    /// at least `D_eff − K_eff` wide: in that window the connection keeps
+    /// at least `D_eff - K_eff` wide: in that window the connection keeps
     /// sending passive keepalives with **no death clock armed**, and once
-    /// every anchor overflows it goes quiet *and* immortal. Ruling 285
-    /// prices and accepts this residue: it is reachable only within
-    /// `D_eff` of the horizon, no representable anchor can produce it, and
-    /// ruling 284 forbids every cheap escape (an invented earlier instant
-    /// most of all).
+    /// every anchor overflows it goes quiet *and* immortal. This residue is
+    /// accepted: it is reachable only within `D_eff` of the horizon, no
+    /// representable anchor can produce it, and every cheap escape (an
+    /// invented earlier instant most of all) is worse.
     fn sync_liveness_timer(&mut self) {
         if !self.lifecycle.is_live() {
             return;
@@ -3383,9 +3083,8 @@ impl<C: SessionKeys> Connection<C> {
         let clocks = self.session.as_ref().map(Session::liveness).copied();
         let can_leave = self.keepalive_can_leave();
 
-        // **[RATIFIED 2026/08/18 — ruling 265]** The backstop. `or_else`, so
-        // an armed clock is untouched and only the `None` this rule exists
-        // for is filled.
+        // The backstop. `or_else`, so an armed clock is untouched and only
+        // the `None` this rule exists for is filled.
         let owed = clocks.is_some_and(|l| l.owes_passive_keepalive())
             || self.persistent_keepalive.is_some();
         let dead_timeout = self.timing_profile.dead_timeout();
@@ -3398,10 +3097,10 @@ impl<C: SessionKeys> Connection<C> {
             });
         self.timers.set(TimerKind::Liveness, deadline);
 
-        // Ruling 195: the flag, not `R > S`. The comparison is false when
-        // the two instants coincide — which the driver's once-per-turn
-        // `now()` makes ordinary — and a receive that cannot bootstrap the
-        // dance leaves a connection that neither talks nor dies.
+        // The flag, not `R > S`: the comparison is false when the two
+        // instants coincide, which the driver's once-per-turn `now()` makes
+        // ordinary, and a receive that cannot bootstrap the dance leaves a
+        // connection that neither talks nor dies.
         let passive = clocks.filter(|l| l.owes_passive_keepalive() && can_leave);
         self.timers.set(
             TimerKind::Keepalive,
@@ -3420,7 +3119,7 @@ impl<C: SessionKeys> Connection<C> {
         );
     }
 
-    /// Whether §7.5's keepalive can leave right now (**F1**).
+    /// Whether a keepalive can leave right now.
     ///
     /// [`transmit_keepalive`](Self::transmit_keepalive)'s guard and
     /// [`sync_liveness_timer`](Self::sync_liveness_timer)'s arming condition
@@ -3432,17 +3131,17 @@ impl<C: SessionKeys> Connection<C> {
         !self.contested.is_pending() && self.amplification.admits(size)
     }
 
-    /// §7.5's keepalive, re-checked against what the rest of the evaluation
-    /// already sent (§16.5, ruling 174).
+    /// The keepalive, re-checked against what the rest of the evaluation
+    /// already sent.
     ///
-    /// *"`PersistentKeepalive` is evaluated last: any marking send the
-    /// instant produced re-arms it, so it does not fire redundantly."* The
-    /// same holds for the passive keepalive from the other side — a marking
+    /// `PersistentKeepalive` is evaluated last: any marking send the
+    /// instant produced re-arms it, so it does not fire redundantly. The
+    /// same holds for the passive keepalive from the other side: a marking
     /// send at this instant is `S = now`, which makes `R > S` false and
     /// **is** the thing the keepalive would have been sent to do.
     ///
     /// So a keepalive is owed only if nothing marking left in this
-    /// evaluation, and — for the passive one — only if §7.5's predicate
+    /// evaluation, and, for the passive one, only if the passive predicate
     /// still holds. A session already collected for teardown owes none
     /// either, which [`transmit_keepalive`](Self::transmit_keepalive)'s own
     /// liveness guard delivers.
@@ -3455,7 +3154,7 @@ impl<C: SessionKeys> Connection<C> {
             // both timers through `sync_liveness_timer`.
             return;
         }
-        // The beacon fires **unconditionally** — it does not consult `R` —
+        // The beacon fires **unconditionally**: it does not consult `R`,
         // so reaching here at all is enough for it. The passive rule
         // re-checks its own predicate.
         if !passive || liveness.owes_passive_keepalive() {
@@ -3467,29 +3166,29 @@ impl<C: SessionKeys> Connection<C> {
         self.sync_liveness_timer();
     }
 
-    /// §7.5's keepalive: §3.4's **empty plaintext**, sealed **marking**.
+    /// The keepalive: the **empty plaintext**, sealed **marking**.
     ///
-    /// A 16-byte tag-only ciphertext — a **30-byte datagram** — carrying no
-    /// frames at all, so it bypasses §8's layer entirely. It never enters
-    /// the sent map, is never ack-eliciting, never occupies the congestion
-    /// window (§8.7, §14.5) and is **never retransmitted**. It is admitted
-    /// to the peer's replay window and appears opportunistically in ACK
+    /// A 16-byte tag-only ciphertext, a **30-byte datagram**, carrying no
+    /// frames at all, so it bypasses the frame layer entirely. It never
+    /// enters the sent map, is never ack-eliciting, never occupies the
+    /// congestion window and is **never retransmitted**. It is admitted to
+    /// the peer's replay window and appears opportunistically in ACK
     /// ranges.
     ///
-    /// Serves both timers: §7.5 gives them one action and distinguishes them
-    /// only by when they arm.
+    /// Serves both timers: they have one action and differ only by when
+    /// they arm.
     fn transmit_keepalive(&mut self, now: Instant) {
         if !self.lifecycle.is_live() {
             return;
         }
         let size = (constants::DATA_HEADER_LEN + constants::AEAD_TAG_LEN) as u64;
-        // §7.3 binds **all** output, and a keepalive sits at rank 7 in
-        // §7.3's order — below CLOSE, both path frames, a pending contested
-        // probe, pure ACKs and PTO probes.
+        // The budget binds **all** output, and a keepalive sits at rank 7
+        // in the priority order, below CLOSE, both path frames, a pending
+        // contested probe, pure ACKs and PTO probes.
         //
-        // **F1:** this returns **without moving `last_send`**, which is
-        // exactly why `sync_liveness_timer` may not arm from `last_send`
-        // without asking the same question. One predicate, two callers.
+        // This returns **without moving `last_send`**, which is exactly why
+        // `sync_liveness_timer` may not arm from `last_send` without asking
+        // the same question. One predicate, two callers.
         if !self.keepalive_can_leave() {
             return;
         }
@@ -3520,52 +3219,25 @@ impl<C: SessionKeys> Connection<C> {
         self.sync_liveness_timer();
     }
 
-    /// §7.5's contested mark, taken by §6.4's refusal against a `None`
-    /// basis (ruling 36).
+    /// The replacement teardown, fired by the accept that replaces this
+    /// session.
     ///
-    /// # The four cases, exhaustively
-    ///
-    /// | current state | effect |
-    /// |---|---|
-    /// | `No`, connection `Live` | record the floor, state ⇒ `Pending`, trace. **No PING, no timer, no event.** |
-    /// | `No`, **closing or draining** | **total no-op** (ruling 179) |
-    /// | `Pending` | **total no-op** — floor unchanged |
-    /// | `Armed` | **total no-op** — floor unchanged, **deadline NOT re-armed** |
-    ///
-    /// The `Armed` row is a **security property**, not an optimisation:
-    /// re-arming on a second refusal would hand the attacker — who supplies
-    /// the `Intro`s — a way to postpone the verdict for ever.
-    ///
-    /// **[ruling 175]** There is **no cooldown**, and every re-mark records a
-    /// **fresh** floor. A live peer ACKs in ~1 RTT and clears the mark, so
-    /// the next refusal is a full second mark; ruling 43's *"one probe per
-    /// `KEEPALIVE_TIMEOUT`"* is superseded. The honest bound is *"at most one
-    /// probe per mark, at most one mark per uncontested refusal, and marks
-    /// cannot overlap"*.
-    ///
-    /// **[ruling 177]** The caller owes the *admission* precondition: only a
-    /// candidate proving the same static with a verifying tail tag may reach
-    /// here, or an attacker able to park mac1-valid rubbish provokes marks
-    /// with no key material at all.
-    /// §5.4's replacement teardown, fired by §6.4's replacing `accept()`.
-    ///
-    /// *"A fresh connection with fresh transport state on both sides … no
+    /// A fresh connection with fresh transport state on both sides: no
     /// stream, flow-control, recovery, or congestion state ever crosses a
-    /// handshake"* — so this connection dies **whole**, and in-flight stream
-    /// data on it is lost. §15.4's replaced row transmits **nothing**: there
-    /// is no CLOSE and no linger, because the peer is not the party being
-    /// told (it reconnected, and its new connection is already running).
+    /// handshake, so this connection dies **whole**, and in-flight stream
+    /// data on it is lost. It transmits **nothing**: there is no CLOSE and
+    /// no linger, because the peer is not the party being told (it
+    /// reconnected, and its new connection is already running).
     ///
     /// `Closed(Replaced)` is followed **within the same drain** by
-    /// `ToEndpoint::Retired` (§16.4, ruling 81's no-linger case).
+    /// `ToEndpoint::Retired` (the no-linger case).
     ///
     /// A second call, or one against a connection already dying with its own
-    /// cause, surfaces no second `Closed` (§16.4 emits it once) and only
+    /// cause, surfaces no second `Closed` (it is emitted once) and only
     /// takes the state away.
     pub(crate) fn replaced(&mut self, now: Instant) {
-        // The replaced row seals nothing (§15.4), so there is no instant to
-        // seal at — but §16.4 puts a `now` on every mutating call, and a
-        // signature that omits it is one a later slice has to widen.
+        // The replaced row seals nothing, so there is no instant to seal
+        // at, but every mutating call takes a `now`.
         let _ = now;
         if self.lifecycle.is_dead() {
             return;
@@ -3577,10 +3249,37 @@ impl<C: SessionKeys> Connection<C> {
         self.die(ConnectionLost::Replaced);
     }
 
+    /// The contested mark, taken by the refusal of a session replacement
+    /// against a `None` basis.
+    ///
+    /// # The four cases, exhaustively
+    ///
+    /// | current state | effect |
+    /// |---|---|
+    /// | `No`, connection `Live` | record the floor, state => `Pending`, trace. **No PING, no timer, no event.** |
+    /// | `No`, **closing or draining** | **total no-op** |
+    /// | `Pending` | **total no-op**: floor unchanged |
+    /// | `Armed` | **total no-op**: floor unchanged, **deadline NOT re-armed** |
+    ///
+    /// The `Armed` row is a **security property**, not an optimisation:
+    /// re-arming on a second refusal would hand the attacker, who supplies
+    /// the `Intro`s, a way to postpone the verdict for ever.
+    ///
+    /// There is **no cooldown**, and every re-mark records a **fresh**
+    /// floor. A live peer ACKs in ~1 RTT and clears the mark, so the next
+    /// refusal is a full second mark. The honest bound is at most one probe
+    /// per mark, at most one mark per uncontested refusal, and marks cannot
+    /// overlap.
+    ///
+    /// The caller owes the *admission* precondition: only a candidate
+    /// proving the same static with a verifying tail tag may reach here, or
+    /// an attacker able to park mac1-valid rubbish provokes marks with no
+    /// key material at all.
     pub(crate) fn mark_contested(&mut self, now: Instant) {
-        // **[ruling 179]** The carve-out, enforced on both sides: §6.4 takes
-        // the mark and §7.5 describes the state, and a rule enforced only in
-        // one of the two is a rule that gets missed.
+        // The closing/draining carve-out is enforced on both sides: the
+        // refusal takes the mark and the state is described elsewhere, and
+        // a rule enforced only in one of the two is a rule that gets
+        // missed.
         if !self.lifecycle.is_live() || !matches!(self.contested, Contested::No) {
             return;
         }
@@ -3594,132 +3293,119 @@ impl<C: SessionKeys> Connection<C> {
             "the connection is marked contested (§6.4's refusal against a None basis)"
         );
         // The transmission is a **separate** moment, and on an unvalidated
-        // address §7.3's budget can hold it — which is the whole of the
-        // pending gap. On a validated address the two coincide, and the
-        // pump below is where they do.
+        // address the budget can hold it, which is the whole of the pending
+        // gap. On a validated address the two coincide, and the pump below
+        // is where they do.
         self.pump(now);
         self.drain_events();
     }
 
-    /// §7.5's contested probe: the transmission, and the four things pinned
+    /// The contested probe: the transmission, and the four things pinned
     /// to that one instant.
     ///
-    /// §15.4: the probe's packet goes out *"at the first instant §7.3's
-    /// budget admits it, **which is also when the deadline arms and when
-    /// `Contested` is emitted**"*. So this sends the packet, arms
-    /// `TimerKind::Contested`, queues `ConnEvent::Contested` and traces — as
-    /// one step, never four.
+    /// The probe's packet goes out at the first instant the budget admits
+    /// it, **which is also when the deadline arms and when `Contested` is
+    /// emitted**. So this sends the packet, arms `TimerKind::Contested`,
+    /// queues `ConnEvent::Contested` and traces, as one step, never four.
     ///
     /// Returns `false` iff a mark is pending and the budget would not admit
-    /// the probe. **[ruling 171]** A pending probe *"takes priority over all
-    /// other output to an unvalidated address"* — ahead of ACKs, keepalives,
-    /// PTO probes, retransmissions and new Data — so a `false` stops the
-    /// pump dead rather than letting lower-priority output spend the budget
-    /// the probe is waiting for. §7.5's congestion-gate argument transfers
-    /// verbatim, and the budget cannot be waived, so priority is the only
-    /// lever: a probe the budget could delay past its own deadline *"would
-    /// silently convert congestion into a liveness verdict"*. **[ruling
-    /// 215]** `true` does **not** mean "nothing was sent": an admitted probe
-    /// returns `true` and the pump keeps building on the same pass.
+    /// the probe. A pending probe takes priority over all other output to an
+    /// unvalidated address (ahead of ACKs, keepalives, PTO probes,
+    /// retransmissions and new Data), so a `false` stops the pump dead
+    /// rather than letting lower-priority output spend the budget the probe
+    /// is waiting for. The budget cannot be waived, so priority is the only
+    /// lever: a probe the budget could delay past its own deadline would
+    /// silently convert congestion into a liveness verdict. `true` does
+    /// **not** mean "nothing was sent": an admitted probe returns `true` and
+    /// the pump keeps building on the same pass.
     ///
-    /// # One packet (**[RATIFIED 2026/08/17 — ruling 250]**)
+    /// # One packet
     ///
-    /// §7.3: *"The pump prefers **one packet**: the probe coalesces the owed
-    /// path frames when the remaining room at pump time admits the coalesced
-    /// size — 40 B with one 9 B path frame owed …, 49 B with both, which a
-    /// roam constructs (§13.6 keeps the owed `PATH_RESPONSE` and re-draws
-    /// the challenge at one instant) — and emits the bare 31 B PING
-    /// otherwise, the path frames following at their rank when room next
-    /// admits them; when room admits neither, nothing is emitted and no
-    /// `Pto` deadline is announced (§13.3, ruling 249)."*
+    /// The pump prefers **one packet**: the probe coalesces the owed path
+    /// frames when the remaining room at pump time admits the coalesced
+    /// size (40 B with one 9 B path frame owed, 49 B with both, which a roam
+    /// constructs because it keeps the owed `PATH_RESPONSE` and re-draws the
+    /// challenge at one instant), and emits the bare 31 B PING otherwise,
+    /// the path frames following at their rank when room next admits them.
+    /// When room admits neither, nothing is emitted and no `Pto` deadline is
+    /// announced.
     ///
     /// That is **one** counter, **one** sent-map entry and one charge
-    /// against the budget. Ruling 221's deletion of ruling 217's
-    /// `dedicated_sent` machinery is not resurrected: this rides the
+    /// against the budget. There is no dedicated side packet: this rides the
     /// ordinary seal path and the probe takes the floor counter again.
     ///
     /// `owe_challenge` is the pump's one-per-pump bound, read **and**
     /// written: a challenge this packet carries is not offered again below.
     ///
-    /// ## Pump time, not arming time (working rule 8)
+    /// ## Pump time, not arming time
     ///
-    /// §7.3's *"the budget holds both and always does: 40 B against a 90 B
-    /// floor"* is a universal over **armed** budgets and says nothing about
-    /// **remaining** ones — by the time this runs the budget has been spent
+    /// The guarantee that the budget holds both frames (40 B against a 90 B
+    /// floor) is a universal over **armed** budgets and says nothing about
+    /// **remaining** ones: by the time this runs the budget has been spent
     /// down by whatever left since. The coalesced size is therefore checked
-    /// against [`packing`](Self::packing)'s room (ruling 207(c)'s seam,
-    /// which already sizes every packet to what the budget will admit),
-    /// never asserted from the arming-instant floor.
+    /// against [`packing`](Self::packing)'s room, which already sizes every
+    /// packet to what the budget will admit, never asserted from the
+    /// arming-instant floor.
     ///
     /// The arithmetic is **composed, never transcribed**, in the style
     /// [`probe_can_leave`](Self::probe_can_leave) uses: one PING byte plus
     /// nine per owed path frame, in *plaintext* units, because that is what
-    /// `Packing` budgets in (ruling 207(c)'s trap — [`Amplification::room`]
-    /// is in **datagram** bytes and the two differ by 30).
+    /// `Packing` budgets in ([`Amplification::room`] is in **datagram**
+    /// bytes and the two differ by 30).
     ///
-    /// ## §14.5's exemption covers the packet as built
+    /// ## The congestion exemption covers the packet as built
     ///
-    /// *"[AMENDED 2026/08/17 — ruling 250] The exemption covers the probe's
-    /// packet **as built**: a probe that coalesces the owed
-    /// `PATH_RESPONSE`/`PATH_CHALLENGE` (§7.3) remains exempt — the packet
-    /// exists because the probe demanded it, the piggyback adds at most 18 B
-    /// of frames, and gating the merged packet would starve the challenge at
-    /// collapsed cwnd exactly where a roam makes it owed."* So this path
-    /// consults [`Amplification::admits`] and **not** [`admits`](Self::admits)
-    /// — which is what it did before the path frames joined, and the
-    /// dedicated packet they arrive from was cwnd-gated and is gone.
+    /// A probe that coalesces the owed `PATH_RESPONSE`/`PATH_CHALLENGE`
+    /// remains exempt from the congestion window: the packet exists because
+    /// the probe demanded it, the piggyback adds at most 18 B of frames, and
+    /// gating the merged packet would starve the challenge at a collapsed
+    /// window exactly where a roam makes it owed. So this path consults
+    /// [`Amplification::admits`] and **not** [`admits`](Self::admits).
     fn pump_contested_probe(&mut self, now: Instant, owe_challenge: &mut bool) -> bool {
         let Contested::Pending { floor } = self.contested else {
             return true;
         };
 
-        // **[ruling 203/207(c)]** Sized to §7.3's *remaining* room, like
-        // every other packet the pump builds. Before ruling 250 this was
-        // `Packing::new()` — full size — which was harmless only because the
-        // plan was a single byte.
+        // Sized to the *remaining* budget room, like every other packet
+        // the pump builds.
         let mut packing = self.packing();
         // Which path frames are owed **now**. The challenge is owed on
         // exactly the terms the loop below states: the one-per-pump bound,
-        // and an arming that has not been disarmed. There is no §8.7
-        // *"something else is owed"* disjunct to check here, because a
-        // pending contested probe **is** that something — this packet is
-        // output waiting on exactly this budget.
+        // and an arming that has not been disarmed. There is no "something
+        // else is owed" disjunct to check here, because a pending
+        // contested probe **is** that something: this packet is output
+        // waiting on exactly this budget.
         //
-        // **[round 41 item 8 — 2026/08/18]** The loop's `offer` used to name
-        // that state literally, as `contested.is_pending()`. That disjunct
-        // is deleted: the loop cannot observe `Pending` at all, because this
-        // function either finds no mark and returns `true`, or sends and
-        // leaves `Armed`, or holds and returns `false` — which returns from
-        // the pump. It was equally unreachable before ruling 250 (the 212(c)
-        // pre-pass ran first, this ran second), so nothing about the
-        // deletion created it. **This** is the site where §8.7's condition
-        // is discharged for a connection carrying a mark, and the coalescing
-        // below is how.
+        // The pump's loop cannot observe `Pending` at all: this function
+        // either finds no mark and returns `true`, or sends and leaves
+        // `Armed`, or holds and returns `false`, which returns from the
+        // pump. **This** is the site where the challenge is offered for a
+        // connection carrying a mark, and the coalescing below is how.
         let response_owed = self.owed_path_response.is_some();
         let challenge_owed = *owe_challenge && self.amplification.outstanding_challenge().is_some();
         let owed = usize::from(response_owed) + usize::from(challenge_owed);
         const PATH_FRAME_LEN: usize = 1 + frame::PATH_CHALLENGE_LEN;
         let coalesced = 1 + owed * PATH_FRAME_LEN;
-        // All or nothing over the **owed set**, which is what §7.3 prices:
-        // 40 B with one owed, 49 B with both. A room that admits only part
-        // of the set leaves the whole of it to ranks 3 and 4, where it is
-        // offered again the moment room next admits it.
+        // All or nothing over the **owed set**: 40 B with one owed, 49 B
+        // with both. A room that admits only part of the set leaves the
+        // whole of it to ranks 3 and 4, where it is offered again the
+        // moment room next admits it.
         let path = if owed > 0 && packing.room() >= coalesced {
             self.pack_path_frames(&mut packing, challenge_owed)
         } else {
             PathPacked::default()
         };
-        // Not a `debug_assert`: the plan is bounded by the remaining room
-        // now, so a room below the PING's own datagram is reachable — and
-        // an empty plaintext is §3.4's keepalive, not a probe. §7.3's
-        // *"when room admits neither, nothing is emitted"*.
+        // Not a `debug_assert`: the plan is bounded by the remaining room,
+        // so a room below the PING's own datagram is reachable, and an
+        // empty plaintext is the keepalive, not a probe. When room admits
+        // neither, nothing is emitted.
         if !packing.ping() {
             return false;
         }
         let plaintext = packing.into_plaintext();
         let size = (constants::DATA_HEADER_LEN + plaintext.len() + constants::AEAD_TAG_LEN) as u64;
-        // **[ruling 207(a)]** The predicate does not move. Sizing to the
-        // room only means the answer is now normally *yes*.
+        // The predicate does not move. Sizing to the room only means the
+        // answer is now normally *yes*.
         if !self.amplification.admits(size) {
             return false;
         }
@@ -3727,7 +3413,7 @@ impl<C: SessionKeys> Connection<C> {
         let Some(session) = self.session.as_mut() else {
             return false;
         };
-        // §7.4's quiet set: the probe is not fresh application intent, so it
+        // The quiet set: the probe is not fresh application intent, so it
         // does not move `last_send` and cannot suppress a keepalive. It
         // **is** ack-eliciting, which arms the death deadline.
         let sealed = match session.seal_quiet(now, &plaintext, true) {
@@ -3745,33 +3431,32 @@ impl<C: SessionKeys> Connection<C> {
         self.amplification.on_sent(size);
         self.sync_liveness_timer();
 
-        // **[ruling 43]** The probe is exempt from §14.5's admission gate and
-        // is nonetheless **counted in the sent map and in
-        // `bytes_in_flight`** — or loss recovery would hold a packet in
-        // flight it could not see. **[ruling 250]** **One** entry, for the
-        // coalesced packet as a whole.
+        // The probe is exempt from the congestion admission gate and is
+        // nonetheless **counted in the sent map and in `bytes_in_flight`**,
+        // or loss recovery would hold a packet in flight it could not see.
+        // **One** entry, for the coalesced packet as a whole.
         self.recovery.on_sent(SentPacket {
             counter: sealed.counter,
             time_sent: now,
             size,
             app_limited: false,
             path_gen: self.recovery.path_gen(),
-            // §8.7: neither path frame is ever re-queued by loss detection,
-            // and a PING is not retransmittable either — so a coalesced
-            // packet carries no retransmittable frames and this stays empty.
-            // The challenge's reliability is §8.7's standing obligation, the
+            // Neither path frame is ever re-queued by loss detection, and
+            // a PING is not retransmittable either, so a coalesced packet
+            // carries no retransmittable frames and this stays empty. The
+            // challenge's reliability is the standing obligation, the
             // response's is the peer's standing challenge, and the probe's
             // is `Contested`'s own deadline.
             frames: Vec::new(),
         });
         self.congestion.on_sent(now, size);
 
-        // **[ruling 208]** Discharged on the **send**, never on the plan:
-        // every early return above leaves both obligations owed.
+        // Discharged on the **send**, never on the plan: every early
+        // return above leaves both obligations owed.
         //
-        // The response is discharged by one emission (§8.7); the challenge
-        // is **not** — it stands for as long as the arming does. What clears
-        // is the pump's one-per-pump bound, which is why this is the pump's
+        // The response is discharged by one emission; the challenge is
+        // **not**: it stands for as long as the arming does. What clears is
+        // the pump's one-per-pump bound, which is why this is the pump's
         // local and not a field.
         if path.response.is_some() {
             self.owed_path_response = None;
@@ -3786,18 +3471,17 @@ impl<C: SessionKeys> Connection<C> {
             armed_at: now,
             deadline,
         };
-        // **[ruling 285]** The verdict timer's only arming site, and
-        // `as_instant()` is `None` within `K_eff` of the platform clock
-        // horizon: the verdict is then armed-but-unannounced, nothing else
-        // converts an unanswered probe into `die(TimedOut)`, and §6.8's
-        // restart-resolution bound is unenforced in that window — while
-        // authenticated traffic that keeps arriving keeps `Liveness` from
-        // reaping the zombie either. Priced and accepted: reachable only
-        // that close to the horizon, and ruling 284 forbids inventing an
-        // earlier instant.
+        // The verdict timer's only arming site, and `as_instant()` is
+        // `None` within `K_eff` of the platform clock horizon: the verdict
+        // is then armed-but-unannounced, nothing else converts an
+        // unanswered probe into `die(TimedOut)`, and the restart-resolution
+        // bound is unenforced in that window, while authenticated traffic
+        // that keeps arriving keeps `Liveness` from reaping the zombie
+        // either. Accepted: reachable only that close to the horizon, and
+        // inventing an earlier instant is worse.
         self.timers.set(TimerKind::Contested, deadline.as_instant());
-        // Pushed straight to the drain rather than through `events`: §8.1
-        // pins the order *`Transmit` then `Event(Contested)`*, and this is
+        // Pushed straight to the drain rather than through `events`: the
+        // order is `Transmit` then `Event(Contested)`, and this is
         // reached from inside the pump, after the callers that drain
         // `events`.
         self.outputs
@@ -3812,22 +3496,21 @@ impl<C: SessionKeys> Connection<C> {
 
     /// Entering closing or draining disarms every timer but `CloseLinger`.
     ///
-    /// §15.2 drops the state `Loss`, `Pto` and `AckDelay` act on, and says
-    /// nothing about the other four. A surviving `Liveness` would fire
-    /// mid-linger and produce a **second** `Closed` behind a latch that is
-    /// already resolved — which is the invariant `closed()` rests on.
+    /// The state `Loss`, `Pto` and `AckDelay` act on is dropped, and the
+    /// other four timers have no work in a post-mortem state. A surviving
+    /// `Liveness` would fire mid-linger and produce a **second** `Closed`
+    /// behind a latch that is already resolved, which is the invariant
+    /// `closed()` rests on.
     ///
-    /// **[ruling 285]** `until` is the post-mortem state's "never moved
-    /// once set" deadline, so this is also `CloseLinger`'s only arming
-    /// site. When the anchor sits within `CLOSE_LINGER` of the platform
-    /// clock horizon, `as_instant()` is `None` and the connection holds
-    /// **zero** armed timers: the only self-driven path to
-    /// `ToEndpoint::Retired` never runs, and the endpoint's index route
-    /// and guard-entry pin are retained for the endpoint's life. Priced
-    /// and accepted: ruling 284's "a later transition recomputes it"
-    /// escape cannot apply to a deadline that is never moved, and every
-    /// cheap alternative — an invented earlier instant most of all — is
-    /// what 284 exists to forbid.
+    /// `until` is the post-mortem state's "never moved once set" deadline,
+    /// so this is also `CloseLinger`'s only arming site. When the anchor
+    /// sits within `CLOSE_LINGER` of the platform clock horizon,
+    /// `as_instant()` is `None` and the connection holds **zero** armed
+    /// timers: the only self-driven path to `ToEndpoint::Retired` never
+    /// runs, and the endpoint's index route and guard-entry pin are
+    /// retained for the endpoint's life. Accepted: a later transition
+    /// cannot recompute a deadline that is never moved, and every cheap
+    /// alternative (an invented earlier instant most of all) is worse.
     fn enter_post_mortem_timers(&mut self) {
         let until = self
             .lifecycle
@@ -3852,21 +3535,21 @@ impl<C: SessionKeys> Connection<C> {
     }
 }
 
-/// §7.5's admissible persistent-keepalive band, as one function.
+/// The admissible persistent-keepalive band, as one function.
 ///
 /// | argument | result |
 /// |---|---|
-/// | `None` | `Ok(())` — the beacon is disabled |
-/// | `Duration::ZERO` … `999 ms` | `Err(KeepaliveTooShort)` |
-/// | **`1 s` exactly** | **`Ok(())`** — the floor is **inclusive** (ruling 42) |
+/// | `None` | `Ok(())`: the beacon is disabled |
+/// | `Duration::ZERO` ... `999 ms` | `Err(KeepaliveTooShort)` |
+/// | **`1 s` exactly** | **`Ok(())`**: the floor is **inclusive** |
 /// | anything from `1 s` up to the effective dead timeout | `Ok(())` |
-/// | the effective dead timeout exactly | **`Err(KeepaliveTooLong)`** — the ceiling is **exclusive** (rulings 40, 282) |
+/// | the effective dead timeout exactly | **`Err(KeepaliveTooLong)`**: the ceiling is **exclusive** |
 /// | anything above that timeout | `Err(KeepaliveTooLong)` |
 ///
-/// Written once and used twice — the core's setter and the shell's — so the
+/// Written once and used twice (the core's setter and the shell's), so the
 /// band cannot be stated in two places and drift. The ceiling is the
 /// connection's effective dead timeout and gets **no second value** that can
-/// drift from the stamped [`TimingProfile`] (rulings 63, 282).
+/// drift from the stamped [`TimingProfile`].
 pub(crate) fn validate_persistent_keepalive(
     interval: Option<Duration>,
     dead_timeout: Duration,
@@ -3883,31 +3566,20 @@ pub(crate) fn validate_persistent_keepalive(
     Ok(())
 }
 
-/// §16.2's acknowledgement snapshot — opaque, and taken at one instant.
+/// The acknowledgement snapshot: opaque, and taken at one instant.
 ///
-/// *"every byte handed to the connection at this instant … Bytes written
-/// after the call do not extend it."* The snapshot is therefore a **value**:
-/// a `(stream, offset)` pair per live send half, frozen. Re-reading the
-/// streams' current offsets at each poll instead is the implementation that
-/// never terminates under a writer loop — the case §16.2 spells out.
+/// It covers every byte handed to the connection at that instant; bytes
+/// written after the call do not extend it. The snapshot is therefore a
+/// **value**: a `(stream, offset)` pair per live send half, frozen.
+/// Re-reading the streams' current offsets at each poll instead is the
+/// implementation that never terminates under a writer loop.
 ///
 /// Empty iff nothing had been written, in which case it is settled
 /// immediately.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AckSnapshot(Vec<(StreamRef, u64)>);
 
-/// One item of the connection core's drain. §16.4.
-///
-/// **[corrected 2026/08/18 — ruling 264]** *This said the only `ConnEvent`s
-/// this core could construct were `Established` and `Closed`, and that the
-/// rest "will each arrive with the section that defines them". They have:
-/// [`ConnEvent`] below carries **fourteen** variants and this file emits
-/// them. The paragraph was a slice-scoped absence note that outlived its
-/// slice — the shape ruling 264 swept the crate for.*
-///
-/// The counting rule ruling 259(i) states for §16.2/§16.4: fourteen
-/// variants, eleven verb-served, three notification-fillers, and every
-/// future variant lands in exactly one of the two lists.
+/// One item of the connection core's drain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConnOutput {
     /// Send this datagram.
@@ -3921,31 +3593,30 @@ pub(crate) enum ConnOutput {
     Timeout(Option<Instant>),
 }
 
-/// A connection event. §16.4.
+/// A connection event.
 ///
 /// The stream-naming variants are keyed by [`StreamRef`] and **not** by
-/// [`StreamId`] — **ruling 95's amendment**. If they keyed by the wire id,
-/// the shell could not match a wakeup to its waker before establishment,
-/// which is exactly when §16.9 says work is in flight.
+/// [`StreamId`]. If they keyed by the wire id, the shell could not match a
+/// wakeup to its waker before establishment, which is exactly when work is
+/// in flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ConnEvent {
     /// The session is installed; the shell resolves `Connecting`.
     Established,
     /// A peer-opened stream is claimable through `accept(dir)`.
     ///
-    /// **[RATIFIED 2026/08/15 — ruling 99]** **One per newly-opened
-    /// stream.** §9.2's implicit open of index 5 opens six streams and emits
-    /// six events; `accept(dir)` returns one stream per call, so one event
-    /// for six would force the shell to loop `accept()` until `None` on
-    /// every wake or lose five — a lost-wakeup that manifests only under the
-    /// reordering the tests inject. A frame above §10.4's cumulative limit
-    /// emits **zero** and kills the connection, which is what bounds the
-    /// burst.
+    /// **One per newly-opened stream.** The implicit open of index 5 opens
+    /// six streams and emits six events; `accept(dir)` returns one stream
+    /// per call, so one event for six would force the shell to loop
+    /// `accept()` until `None` on every wake or lose five, a lost wakeup
+    /// that manifests only under the reordering the tests inject. A frame
+    /// above the cumulative stream limit emits **zero** and kills the
+    /// connection, which is what bounds the burst.
     StreamOpened {
         /// Which direction became claimable.
         dir: Dir,
     },
-    /// MAX_STREAMS credit arrived and actually raised the limit (§10.4).
+    /// MAX_STREAMS credit arrived and actually raised the limit.
     StreamsAvailable {
         /// The direction whose allowance grew.
         dir: Dir,
@@ -3955,94 +3626,88 @@ pub(crate) enum ConnEvent {
         /// The stream.
         r: StreamRef,
     },
-    /// Stream or connection credit arrived for a blocked writer (§10.3).
+    /// Stream or connection credit arrived for a blocked writer.
     StreamWritable {
         /// The stream.
         r: StreamRef,
     },
-    /// The send half is fully acknowledged — §9.7's `DataRecvd`.
-    ///
-    /// **Never fires in slice 4**: reaching `DataRecvd` needs §12's ACK
-    /// processing, which is slice 5. That is the slice boundary, not a
-    /// defect.
+    /// The send half is fully acknowledged: `DataRecvd`.
     StreamFinished {
         /// The stream.
         r: StreamRef,
     },
-    /// The peer reset the stream (§9.6).
+    /// The peer reset the stream.
     StreamReset {
         /// The stream.
         r: StreamRef,
         /// The peer's application code.
         error_code: u64,
     },
-    /// Connection-level send credit arrived and actually raised the limit
-    /// (§10.3).
+    /// Connection-level send credit arrived and actually raised the limit.
     ///
-    /// **[ruling 150]** Minted for `send_message`, which is the one verb
-    /// that can be refused for connection credit while holding **no
-    /// stream**: `StreamWritable { r }` fires only for a half with a blocked
-    /// writer, and a message refused before its `open` has no half to name.
+    /// Minted for `send_message`, which is the one verb that can be refused
+    /// for connection credit while holding **no stream**:
+    /// `StreamWritable { r }` fires only for a half with a blocked writer,
+    /// and a message refused before its `open` has no half to name.
     /// Without this event a blocked `send_message` is woken by nothing.
     ///
     /// A companion to `StreamWritable`, not a replacement: MAX_DATA emits
     /// both, one per blocked half and one for the connection.
     SendCreditAvailable,
-    /// A complete message is claimable through `recv_message()`. §16.4.
+    /// A complete message is claimable through `recv_message()`.
     ///
-    /// **One per uni stream that becomes complete while unclaimed** — the
-    /// one-per-item discipline ruling 99 fixed for `StreamOpened`. Not one
+    /// **One per uni stream that becomes complete while unclaimed**, the
+    /// one-per-item discipline `StreamOpened` follows. Not one
     /// per STREAM frame, not one for a stream `accept_uni()` has already
     /// claimed, and never one for a locally-*sent* message.
     MessageReadable,
-    /// A datagram is claimable through `recv_datagram()`. §16.4.
+    /// A datagram is claimable through `recv_datagram()`.
     ///
     /// **One per DATAGRAM frame admitted to the receive queue**, including
     /// one that evicted an older datagram: the queue went full → full, but a
     /// **new** item is claimable. Never one for the evicted datagram, and
     /// never one for a locally-*sent* datagram.
     DatagramReadable,
-    /// §7.3's roam committed: `from` is the previous anchor, `to` the new
+    /// The roam committed: `from` is the previous anchor, `to` the new
     /// one.
     ///
     /// Fires only where **the peer** moved. Our own rebind is invisible to
     /// us — we did not change where we send — so a local `AddressMoved` is
-    /// something that can never happen (§7.3, S19).
+    /// something that can never happen.
     AddressMoved {
         /// The anchor the session left.
         from: SocketAddr,
         /// The anchor it moved to.
         to: SocketAddr,
     },
-    /// §7.5's contested probe **went out** (rulings 45/46).
+    /// The contested probe **went out**.
     ///
-    /// **Never at the mark.** The two instants separate whenever §7.3's
-    /// budget holds the PING, which is exactly when the connection has just
-    /// roamed to an unvalidated address; on a validated one they coincide.
-    /// A unit variant, and permanently so: ruling 46 removed
-    /// `under_probe: bool` because *"the three real states (marked-pending,
-    /// probing, cleared) do not map onto one bool at all."*
+    /// **Never at the mark.** The two instants separate whenever the
+    /// amplification budget holds the PING, which is exactly when the
+    /// connection has just roamed to an unvalidated address; on a validated
+    /// one they coincide. A unit variant, and permanently so: the three real
+    /// states (marked-pending, probing, cleared) do not map onto one bool
+    /// at all.
     Contested,
-    /// An ACK covered the probe floor; the mark cleared (ruling 41).
+    /// An ACK covered the probe floor; the mark cleared.
     ///
-    /// Emitted **only where `Contested` was** (ruling 176): a mark cleared
+    /// Emitted **only where `Contested` was**: a mark cleared
     /// while still pending emits neither.
     ContestCleared,
-    /// The connection ended, with §18.1's cause. Emitted **once**.
+    /// The connection ended, with its cause. Emitted **once**.
     ///
     /// Not `Copy`, and neither is [`ConnOutput`] any more:
     /// `ConnectionLost::PeerClosed` carries the peer's reason phrase, which
-    /// is `Vec<u8>` because §8.4 carries it as bytes.
+    /// is `Vec<u8>` because the CLOSE frame carries it as bytes.
     Closed(ConnectionLost),
 }
 
-/// Whether the core took the whole payload. §9.8.
+/// Whether the core took the whole payload.
 ///
-/// **[RATIFIED 2026/08/16 — ruling 163]** *"Not now"* is **not an error**,
-/// so §18.1 stays closed: `MessageError` is exhaustive, already shipped and
-/// pinned by `tests/spec_errors.rs` — `TooLarge` and `ConnectionLost`,
-/// nothing else — and adding a variant would be a breaking change to a
-/// taxonomy that is closed by process. It is reported in the **success**
+/// *"Not now"* is **not an error**: `MessageError` is exhaustive, already
+/// shipped and pinned by `tests/spec_errors.rs` (`TooLarge` and
+/// `ConnectionLost`, nothing else), and adding a variant would be a
+/// breaking change to a closed taxonomy. It is reported in the **success**
 /// type instead, which is what this core already does twice over:
 /// [`write`](Connection::write)'s `Ok(0)` and [`accept`](Connection::accept)'s
 /// `None` both mean *the state is not ready*, and neither is an error
@@ -4050,7 +3715,7 @@ pub(crate) enum ConnEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SendMessage {
     /// Admitted in full: a uni stream was opened, every byte entered send
-    /// state, and the FIN rides the final data frame (ruling 153).
+    /// state, and the FIN rides the final data frame.
     Sent,
     /// **Nothing happened — a total no-op.** No stream opened, no index
     /// spent, no byte buffered, no event queued, and the caller's payload
@@ -4058,12 +3723,12 @@ pub(crate) enum SendMessage {
     ///
     /// # The invariant, and why it is load-bearing
     ///
-    /// Ruling 150 chose atomic admission precisely so a dropped
-    /// `send_message` future cannot leave a **FIN-less half-written uni
-    /// stream** behind, which against a message-mode receiver would
-    /// *manufacture* the failure S30 exists to diagnose. A `Blocked` that
-    /// had already opened a stream reintroduces that by the back door — so
-    /// it is delivered by **ordering** and not by cleanup:
+    /// Admission is atomic precisely so a dropped `send_message` future
+    /// cannot leave a **FIN-less half-written uni stream** behind, which
+    /// against a message-mode receiver would *manufacture* the failure the
+    /// message mode exists to diagnose. A `Blocked` that had already opened
+    /// a stream reintroduces that by the back door, so it is delivered by
+    /// **ordering** and not by cleanup:
     /// [`send_message`](Connection::send_message) tests connection credit
     /// **before** `Streams::open`, and `Streams::open` itself returns
     /// `Err(StreamsExhausted)` above its first mutation. There is no
@@ -4072,21 +3737,18 @@ pub(crate) enum SendMessage {
     /// # It carries no reason, deliberately
     ///
     /// The shell parks in one `message_senders` set fed by three wake
-    /// sources — `ConnEvent::StreamsAvailable { dir: Dir::Uni }`, ruling
-    /// 150's `ConnEvent::SendCreditAvailable`, and the death latch — so
-    /// naming the cause would buy the caller nothing and cost a second slot
-    /// to release.
+    /// sources (`ConnEvent::StreamsAvailable { dir: Dir::Uni }`,
+    /// `ConnEvent::SendCreditAvailable`, and the death latch), so naming
+    /// the cause would buy the caller nothing and cost a second slot to
+    /// release.
     Blocked,
 }
 
-/// A two-core smoke check for the §9/§10 machinery.
+/// A two-core smoke check for the stream and flow-control machinery.
 ///
-/// **Not the slice's acceptance tests** — those are written independently by
-/// the test author (working rule 6) and live in a file this implementer
-/// never touches. This exists because the transmit pump, the codec and the
-/// receive path have no other in-file exercise: everything else in the four
-/// new modules is unit-testable against its own state, and the *seam between
-/// them* is not.
+/// This exists because the transmit pump, the codec and the receive path
+/// have no other in-file exercise: everything else in the stream modules is
+/// unit-testable against its own state, and the *seam between them* is not.
 ///
 /// It builds two real `Connection`s over one real hiss handshake and hands
 /// each one the other's datagrams, so every assertion here is a wire
@@ -4162,21 +3824,20 @@ mod smoke {
     }
 
     /// Two established `Connection`s over one real IK handshake: `a` is
-    /// §6.7's initiator, `b` the acceptor, so §9.1's parity is directly
+    /// the initiator, `b` the acceptor, so stream-ID parity is directly
     /// assertable.
-    /// Two **dialled** cores, installed through §16.4's `Install`.
     ///
-    /// Built this way rather than through `Connection::established` — which
-    /// is what it used to be, and is one line shorter — because that
-    /// constructor **is** §6.4's accept path, and since slice 7 it arms
-    /// §7.3's anti-amplification budget from the accepted msg1's anchor.
-    /// A budgeted core sends at most 3 × 196 bytes before the peer answers,
-    /// which is correct for an accepted connection and wrong for a fixture
-    /// whose subject is §9/§10's machinery: every multi-packet write below
+    /// Two **dialled** cores, installed through `Install`. Built this way
+    /// rather than through `Connection::established`, because that
+    /// constructor **is** the accept path and arms the anti-amplification
+    /// budget from the accepted msg1's anchor. A budgeted core sends at
+    /// most 3 x 196 bytes before the peer answers, which is correct for an
+    /// accepted connection and wrong for a fixture whose subject is the
+    /// stream and flow-control machinery: every multi-packet write below
     /// would be measuring the budget rather than the fill.
     ///
     /// A `connect()`-created connection starts validated, so this is the
-    /// pair with no §7.3 state at all — and it is also what
+    /// pair with no budget state at all; it is also what
     /// `testfix::Pair::installed_at` builds, for the same reason.
     fn pair(now: Instant) -> (Connection<Suite>, Connection<Suite>) {
         let (a_session, b_session) = sessions();
@@ -4218,10 +3879,10 @@ mod smoke {
     /// Shuttle datagrams **both ways** until neither core has anything left
     /// to send, returning every event each produced.
     ///
-    /// [`deliver`] cannot serve §12: it drains the receiver for its *events*
-    /// and discards its datagrams, so the ACK the receiver owes never
-    /// reaches the sender. The §12/§13 loop is a round trip by construction
-    /// and needs a round-trip fixture.
+    /// [`deliver`] cannot serve the ACK and recovery tests: it drains the
+    /// receiver for its *events* and discards its datagrams, so the ACK the
+    /// receiver owes never reaches the sender. That loop is a round trip by
+    /// construction and needs a round-trip fixture.
     fn exchange(
         a: &mut Connection<Suite>,
         b: &mut Connection<Suite>,
@@ -4247,26 +3908,25 @@ mod smoke {
         panic!("the two cores never went quiet");
     }
 
-    /// [`exchange`], then §12.4's **drain boundary**, then [`exchange`]
+    /// [`exchange`], then the receive **drain boundary**, then [`exchange`]
     /// again.
     ///
-    /// **[RATIFIED 2026/08/18 — ruling 271]** `exchange` shuttles until
-    /// neither core has a datagram left to *build*, and a coalesced ACK is
-    /// precisely the thing that has not been built at that point: it sits
-    /// `pending` behind an `AckDelay` armed at `now` itself, which
-    /// [`shell::driver`](crate::shell)'s `biased` `select!` fires the
-    /// instant the socket empties. Nothing in the core names that instant —
-    /// the driver's loop *is* the receive drain — so a fixture that shuttles
-    /// to quiescence has to supply it.
+    /// `exchange` shuttles until neither core has a datagram left to
+    /// *build*, and a coalesced ACK is precisely the thing that has not been
+    /// built at that point: it sits `pending` behind an `AckDelay` armed at
+    /// `now` itself, which [`shell::driver`](crate::shell)'s `biased`
+    /// `select!` fires the instant the socket empties. Nothing in the core
+    /// names that instant (the driver's loop *is* the receive drain), so a
+    /// fixture that shuttles to quiescence has to supply it.
     ///
     /// Without it the ACK never leaves, and every test downstream of one
-    /// reads as a §12.5 failure rather than as a missing boundary: this is
-    /// working rule 13, *the fixture bounds the coverage*, arriving as a
-    /// fixture that cannot express a state the protocol now requires.
+    /// reads as an ACK-processing failure rather than as a missing
+    /// boundary.
     ///
     /// Only the **already-due** deadline is fired, and only `AckDelay`: a
     /// deadline in the future belongs to the test's own clock, and firing
-    /// one here would silently advance a §13 timer the caller is measuring.
+    /// one here would silently advance a recovery timer the caller is
+    /// measuring.
     fn settle(
         a: &mut Connection<Suite>,
         b: &mut Connection<Suite>,
@@ -4300,8 +3960,8 @@ mod smoke {
         events
     }
 
-    /// §9.1's parity, end to end: the initiator's first bidi stream is id 0
-    /// and the acceptor's is id 1 — and both cores agree.
+    /// Stream-ID parity, end to end: the initiator's first bidi stream is
+    /// id 0 and the acceptor's is id 1, and both cores agree.
     #[test]
     fn stream_id_parity_comes_from_the_installed_role() {
         let now = Instant::now();
@@ -4319,8 +3979,8 @@ mod smoke {
         assert_eq!(b.stream_id(ub).map(StreamId::as_u64), Some(3));
     }
 
-    /// A write on one core arrives, in order, as a read on the other — the
-    /// whole of §9.5's happy path through the real codec and the real AEAD.
+    /// A write on one core arrives, in order, as a read on the other: the
+    /// whole happy path through the real codec and the real AEAD.
     #[test]
     fn bytes_written_on_one_core_are_read_on_the_other() {
         let now = Instant::now();
@@ -4358,7 +4018,7 @@ mod smoke {
         );
     }
 
-    /// §9.6's reset crosses the wire and surfaces as `ReadError::Reset`.
+    /// A reset crosses the wire and surfaces as `ReadError::Reset`.
     #[test]
     fn a_reset_crosses_the_wire_and_surfaces_to_the_reader() {
         let now = Instant::now();
@@ -4420,14 +4080,14 @@ mod smoke {
         assert_eq!(got, payload);
     }
 
-    /// §8.5's round-robin: two streams with data pending both make progress
+    /// Round-robin: two streams with data pending both make progress
     /// inside one fill pass, rather than one starving the other.
     ///
-    /// The contention has to be *built*: §16.7 makes `write` seal
-    /// synchronously, so two sequential writes on a live connection never
-    /// contend — the first has already gone out. Writing **before the
-    /// install** (§16.9) queues both and makes the install's pump the first
-    /// fill pass that sees two ready streams.
+    /// The contention has to be *built*: `write` seals synchronously, so two
+    /// sequential writes on a live connection never contend, because the
+    /// first has already gone out. Writing **before the install** queues
+    /// both and makes the install's pump the first fill pass that sees two
+    /// ready streams.
     #[test]
     fn the_fill_serves_streams_round_robin() {
         let now = Instant::now();
@@ -4474,35 +4134,26 @@ mod smoke {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // Slice 5's seam — §12 ↔ §13 ↔ §14, over two real cores
+    // The seam between ACK, recovery and congestion, over two real cores
     // ═══════════════════════════════════════════════════════════════════
     //
-    // The acceptance tests for §12, §13 and §14 are written independently
-    // by two blind authors (working rule 6) in `tests_ack.rs` and
-    // `tests_recovery.rs`, which this implementer never sees. These five
-    // exist for the same reason the four above do: the *seam* between the
-    // ACK derivation, the sent-packet map and the transmit pump has no
-    // other exercise, because each of the three is unit-testable against
-    // its own state and their junction is not.
-
-    /// The whole feedback loop this slice exists to close: the receiver
-    /// owes an ACK (§12.4), packs it (§12.2), the sender's map resolves it
-    /// (§12.5), and §9.7's `DataRecvd` is finally reachable.
+    // These tests exist because the *seam* between the ACK derivation, the
+    // sent-packet map and the transmit pump has no other exercise: each of
+    // the three is unit-testable against its own state and their junction
+    // is not.
+    /// The whole feedback loop: the receiver owes an ACK, packs it, the
+    /// sender's map resolves it, and the send half reaches `DataRecvd`.
     ///
     /// `StreamFinished` **cannot** fire without every one of those working,
     /// which is what makes one assertion cover the seam.
     ///
-    /// **[ruling 271]** The middle of this test is the delayed-ACK policy
-    /// being real rather than nominal, and that is where it moved. It used
-    /// to assert `AckDelay == Some(now + MAX_ACK_DELAY)` — the odd packet
-    /// out waiting on the 25 ms timer. Under coalescing the flight is
-    /// several packets, so the 2nd of them re-arms at `now` itself and
-    /// every later one folds in: the deadline is `Some(now)`, already due,
-    /// and the pump has deliberately declined to build the ACK-only
-    /// datagram it would have built before. The defect class is unchanged
-    /// and so is its shape — **a build that ACKed every packet has an empty
-    /// timer here and settles a step early**, passing every completion
-    /// test — only the instant asserted moved from `+25 ms` to `+0`.
+    /// The middle of this test is the delayed-ACK policy being real rather
+    /// than nominal. Under coalescing the flight is several packets, so the
+    /// 2nd of them re-arms `AckDelay` at `now` itself and every later one
+    /// folds in: the deadline is `Some(now)`, already due, and the pump has
+    /// deliberately declined to build an ACK-only datagram. **A build that
+    /// ACKed every packet has an empty timer here and settles a step
+    /// early**, passing every completion test.
     #[test]
     fn an_ack_drains_the_sent_map_and_completes_the_send_half() {
         let now = Instant::now();
@@ -4519,15 +4170,15 @@ mod smoke {
             "§13.5: an ack-eliciting packet is tracked the moment it is sealed"
         );
 
-        // A → B: the data. B owes an ACK (§12.4 — the first ack-eliciting
-        // packet has no previous greatest, so it is immediate). B → A: it.
+        // A -> B: the data. B owes an ACK (the first ack-eliciting packet
+        // has no previous greatest, so it is immediate). B -> A: it.
         let (mut events, _) = exchange(&mut a, &mut b, now);
 
-        // §12.4, and this is the delayed-ACK policy being real rather than
-        // nominal: B has taken A's whole flight without emitting an ACK for
-        // it, and `AckDelay` — armed at `now` itself by the 2nd packet, and
-        // re-armed no later by any of the rest — is what carries it. A build
-        // that ACKed every packet has an empty timer here and settles a step
+        // The delayed-ACK policy being real rather than nominal: B has
+        // taken A's whole flight without emitting an ACK for it, and
+        // `AckDelay`, armed at `now` itself by the 2nd packet and re-armed
+        // no later by any of the rest, is what carries it. A build that
+        // ACKed every packet has an empty timer here and settles a step
         // early, and passes every completion test.
         assert_eq!(
             b.timer(TimerKind::AckDelay),
@@ -4557,32 +4208,26 @@ mod smoke {
         );
     }
 
-    /// §12.4's two triggers are distinguishable, which is the whole point of
-    /// replacing the immediate-ACK-per-packet policy.
+    /// The two delayed-ACK triggers are distinguishable, which is the whole
+    /// point of replacing the immediate-ACK-per-packet policy.
     ///
     /// An **in-order** first ack-eliciting packet must *not* draw an
     /// immediate ACK; it arms `AckDelay` at exactly `MAX_ACK_DELAY`. A build
     /// that kept the old policy passes every completion test and fails this.
     ///
-    /// **[RATIFIED 2026/08/18 — ruling 271]** This test was named
-    /// `the_second_in_order_packet_draws_the_ack_the_first_only_arms_the_timer`,
-    /// and the second packet no longer draws the ACK: §12.4's every-2nd
-    /// trigger **re-arms `AckDelay` at `now` itself** — a deadline already
-    /// due — and the emission happens when that fires, which at the core
-    /// seam is `handle_timeout(now)` and at the driver is the `select!`
-    /// finding the socket empty.
+    /// The second packet does not draw the ACK either: the every-2nd trigger
+    /// **re-arms `AckDelay` at `now` itself**, a deadline already due, and
+    /// the emission happens when that fires, which at the core seam is
+    /// `handle_timeout(now)` and at the driver is the `select!` finding the
+    /// socket empty.
     ///
-    /// The distinguishability the test exists for is *intact and sharper*:
-    /// the two triggers are now told apart by the **instant** `AckDelay`
-    /// carries, `now + MAX_ACK_DELAY` against `now`, where before the second
-    /// was told apart by a datagram. Neither packet transmits, so dropping
-    /// either timer assertion would leave two indistinguishable arrivals and
-    /// a test that asserts nothing — working rule 9's degenerate case,
-    /// reachable here by *deleting* rather than by weakening.
+    /// The two triggers are told apart by the **instant** `AckDelay`
+    /// carries, `now + MAX_ACK_DELAY` against `now`. Neither packet
+    /// transmits, so dropping either timer assertion would leave two
+    /// indistinguishable arrivals and a test that asserts nothing.
     ///
     /// The final `handle_timeout` half is not decoration either: without it
-    /// this test passes a build that arms correctly and never emits, which
-    /// is the one shape coalescing makes easy to write.
+    /// this test passes a build that arms correctly and never emits.
     #[test]
     fn the_first_in_order_packet_arms_the_timer_and_the_second_makes_it_due_now() {
         let now = Instant::now();
@@ -4590,7 +4235,7 @@ mod smoke {
         let _ = drain(&mut a);
         let _ = drain(&mut b);
 
-        // Counter 0 is out-of-order by §12.4's own vacuous clause (no
+        // Counter 0 is out-of-order by the trigger's own vacuous clause (no
         // previous greatest), so it draws an immediate ACK and seeds the
         // state. From counter 1 onwards arrivals are in order.
         let r = a.open(Dir::Uni).expect("uni");
@@ -4640,11 +4285,10 @@ mod smoke {
         );
     }
 
-    /// §13.3's arming precondition, from **both** sides.
+    /// The PTO arming precondition, from **both** sides.
     ///
     /// A build that leaves `Pto` armed on an empty map self-sustains a probe
-    /// train at ~20 packets/s — §13.3 names that failure itself — and no
-    /// completion test can see it.
+    /// train at ~20 packets/s, and no completion test can see it.
     #[test]
     fn the_pto_is_armed_only_while_something_is_in_flight() {
         let now = Instant::now();
@@ -4670,15 +4314,15 @@ mod smoke {
         );
     }
 
-    /// §13.4's probe rescues a flight that §13.2 cannot even judge.
+    /// The PTO probe rescues a flight that the loss walk cannot even judge.
     ///
     /// With the only data packet lost outright, nothing has ever been
-    /// acknowledged, so `largest_acked` is `None` and §13.2's walk declares
-    /// nothing — **only the PTO can move this connection**. The probe is a
-    /// bare PING (§13.4's "else": the bytes are `unacked`, not *pending*),
-    /// it is tracked despite being gate-exempt (ruling 43, §17.5), and the
-    /// ACK it elicits is what finally lifts `largest_acked` above the lost
-    /// counter so §13.2's packet threshold can fire.
+    /// acknowledged, so `largest_acked` is `None` and the loss walk declares
+    /// nothing: **only the PTO can move this connection**. The probe is a
+    /// bare PING (the bytes are `unacked`, not *pending*), it is tracked
+    /// despite being gate-exempt, and the ACK it elicits is what finally
+    /// lifts `largest_acked` above the lost counter so the packet threshold
+    /// can fire.
     #[test]
     fn a_firing_pto_probes_a_flight_loss_detection_cannot_yet_judge() {
         let now = Instant::now();
@@ -4689,9 +4333,9 @@ mod smoke {
         let r = a.open(Dir::Uni).expect("uni");
         a.write(now, r, b"payload").expect("write");
         a.finish(now, r).expect("finish");
-        // Two datagrams, because §16.7 seals inside the call that triggers
-        // it: `write` sealed the bytes and `finish` sealed the FIN. Neither
-        // ever reaches B.
+        // Two datagrams, because sealing happens inside the call that
+        // triggers it: `write` sealed the bytes and `finish` sealed the
+        // FIN. Neither ever reaches B.
         let (lost, _) = drain(&mut a);
         assert_eq!(lost.len(), 2);
 
@@ -4707,8 +4351,8 @@ mod smoke {
         );
 
         // The probe reaches B, which has seen nothing else. Its ACK carries
-        // a `largest` above the lost counter, and from there §13.2 does the
-        // rest without any further prompting.
+        // a `largest` above the lost counter, and from there the loss walk
+        // does the rest without any further prompting.
         b.handle_datagram(deadline, v4(1), &probes[0]);
         let _ = exchange(&mut a, &mut b, deadline);
 
@@ -4724,15 +4368,14 @@ mod smoke {
         );
     }
 
-    /// §14.5's admission gate and **ruling 134**, which are the same seam
-    /// seen from the two sides.
+    /// The congestion admission gate, seen from both sides.
     ///
-    /// `write()` accepts everything §10's credit admits — the window defers
-    /// the *seal*, never the acceptance — and the gate then holds the
+    /// `write()` accepts everything flow-control credit admits (the window
+    /// defers the *seal*, never the acceptance) and the gate then holds the
     /// surplus off the wire until an acknowledgement makes room. A build
     /// that gated `write()` instead fails the first assertion; one that
-    /// gated on plaintext rather than the datagram (ruling 136) overshoots
-    /// the window by 30 bytes a packet and fails the third.
+    /// gated on plaintext rather than the datagram overshoots the window by
+    /// 30 bytes a packet and fails the third.
     #[test]
     fn the_window_defers_the_seal_and_never_the_acceptance() {
         let now = Instant::now();
@@ -4772,7 +4415,7 @@ mod smoke {
         );
 
         // The peer acknowledges, the window re-opens, and the rest follows
-        // with no further application involvement — the property the gate
+        // with no further application involvement, the property the gate
         // exists to provide.
         let mut clock = now;
         for _ in 0..64 {
@@ -4780,15 +4423,11 @@ mod smoke {
             if a.bytes_in_flight() == 0 {
                 break;
             }
-            // §12.4 holds the batch's ACK on `AckDelay`; step past it.
-            //
-            // **[ruling 271]** This read *"the odd packet's ACK"*, which is
-            // the pre-271 shape: one ACK per two packets left at most one
-            // straggler on the timer. Coalescing puts the **whole** batch
-            // there, on a deadline armed at `now` rather than at
-            // `now + 25 ms`. Stepping by `MAX_ACK_DELAY` fires either — a
-            // due deadline is still due later — so the loop is unchanged;
-            // only the sentence explaining it was wrong.
+            // The batch's ACK is held on `AckDelay`; step past it.
+            // Coalescing puts the **whole** batch there, on a deadline
+            // armed at `now` rather than at `now + 25 ms`. Stepping by
+            // `MAX_ACK_DELAY` fires either, since a due deadline is still
+            // due later.
             clock += constants::MAX_ACK_DELAY;
             a.handle_timeout(clock);
             b.handle_timeout(clock);
@@ -4807,18 +4446,16 @@ mod smoke {
         assert_eq!(got, payload, "every accepted byte was eventually sealed");
     }
 
-    /// §16.2's snapshot settles on **acknowledgement**, not on writing.
+    /// The acknowledgement snapshot settles on **acknowledgement**, not on
+    /// writing.
     ///
     /// A build whose snapshot is "all streams' current offsets, re-read at
     /// each poll" never terminates under a writer loop, and one that settles
     /// at `write()` settles before the bytes have left.
     ///
-    /// **[ruling 271]** Nothing here is about §12.4, and nothing here
-    /// changed except the fixture: `exchange` alone now goes quiet with B's
-    /// ACK still `pending`, so A is never told and the snapshot never
-    /// settles. [`settle`] adds the drain boundary the driver supplies, and
-    /// the failure it repairs is worth naming — a §16.2 assertion went red
-    /// for a §12.4 reason, with no §12 vocabulary anywhere in the panic.
+    /// `exchange` alone goes quiet with B's ACK still `pending`, so A is
+    /// never told and the snapshot never settles. [`settle`] adds the drain
+    /// boundary the driver supplies.
     #[test]
     fn a_snapshot_settles_only_once_its_bytes_are_acknowledged() {
         let now = Instant::now();
@@ -4840,7 +4477,7 @@ mod smoke {
             "the bytes are in flight, not acknowledged"
         );
 
-        // Bytes written *after* the call do not extend the snapshot (§16.2),
+        // Bytes written *after* the call do not extend the snapshot,
         // so this second write must not keep it from settling.
         a.write(now, r, &vec![4u8; 4_000]).expect("write");
         a.flush(now);
@@ -4851,13 +4488,13 @@ mod smoke {
         );
     }
 
-    /// §16.9: a stream opened before establishment keeps its handle across
-    /// the install, writes queued early leave once a session exists, and the
+    /// A stream opened before establishment keeps its handle across the
+    /// install, writes queued early leave once a session exists, and the
     /// wire id appears only afterwards.
     ///
-    /// **Ruling 95's trap**, from the other side: a core that returned an
-    /// internal index *typed as* `StreamId` and remapped at install would
-    /// pass "open early" and "write late" separately and fail exactly this.
+    /// A core that returned an internal index *typed as* `StreamId` and
+    /// remapped at install would pass "open early" and "write late"
+    /// separately and fail exactly this.
     #[test]
     fn an_early_opened_stream_keeps_its_handle_across_install() {
         let now = Instant::now();

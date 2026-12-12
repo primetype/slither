@@ -1,29 +1,28 @@
-//! Ruling 302's endpoint-wide token bucket on inbound message 1s.
+//! The endpoint-wide token bucket on inbound message 1s
+//! (`docs/spec/06-admission.md` AD-2).
 //!
 //! **One bucket per endpoint, on every suite**, charged once for each
 //! complete, mac1-valid message 1 *before* it is queued or read. On the DH
 //! family a complete message 1 is one `PKT_HANDSHAKE_INIT` packet that has
-//! passed §3.1's exact-length gate and mac1; on the KEM family it will be a
+//! passed the exact-length gate and mac1; on the KEM family it is a
 //! message 1 reassembled from mac1-valid fragments, charged at the
-//! reassembly's exit by the slice that builds it. Either way the charge is
+//! reassembly's exit. Either way the charge is
 //! [`Endpoint::charge_message1`](super::Endpoint::charge_message1), and
-//! nowhere else: a retry of a parked entry is **not** charged (ruling 293),
-//! and the initiator's handling of message 2 is not charged.
+//! nowhere else: a retry of a parked entry is **not** charged, and the initiator's handling of message 2 is not charged.
 //!
 //! An empty bucket drops the message **silently**: no reply, no error, no
 //! queue entry, no trace, and nothing recorded about its source. A drop is
-//! a drop of *well-formed* traffic, not §3.1's malformed tier. The one
+//! a drop of *well-formed* traffic, not the malformed tier. The one
 //! thing it leaves behind is an endpoint-wide count
 //! ([`IntroBucket::dropped`]), keyed on nothing.
 //!
 //! # What it holds, and what it does not
 //!
-//! Ruling 302's state — a token count and the instant of the last refill —
-//! plus the two settings and the drop count: constant size, whatever the
-//! traffic. **Nothing is keyed on the source address, the claimed static or
-//! `sender_index`**: §6.1's forbidden "rate-limit bucket" is one keyed on
-//! those, and this is not that (ruling 302 item 3): the bucket adds no
-//! structure keyed on the source, the claimed static or `sender_index`.
+//! A token count and the instant of the last refill, plus the two settings
+//! and the drop count: constant size, whatever the traffic. **Nothing is
+//! keyed on the source address, the claimed static or `sender_index`**: a
+//! per-source rate-limit bucket would be state an attacker could grow, and
+//! this is not that.
 //!
 //! # No timer
 //!
@@ -61,7 +60,7 @@
 //!
 //! * **burst `0`** admits nothing, ever: every inbound message 1 is dropped
 //!   and counted, and only outbound dials still work, except one that
-//!   crosses the peer's own dial and loses §6.6's tie-break: the peer's
+//!   crosses the peer's own dial and loses the tie-break: the peer's
 //!   crossing message 1 is dropped here like any other, so this endpoint
 //!   never answers it (at any burst, an empty bucket delays such an open
 //!   until a retransmit of that message 1 finds a token);
@@ -76,7 +75,7 @@ use std::time::{Duration, Instant};
 /// Nanoseconds in one second, for the refill arithmetic (module docs).
 const NANOS_PER_SEC: u128 = 1_000_000_000;
 
-/// Ruling 302's bucket. Crate-private: the public surface is the two
+/// The bucket. Crate-private: the public surface is the two
 /// [`Config`](crate::config::Config) settings and the drop count.
 #[derive(Debug, Clone)]
 pub(crate) struct IntroBucket {

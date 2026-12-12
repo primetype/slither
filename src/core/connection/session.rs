@@ -1,29 +1,29 @@
-//! §7 — the transport session: counters, the replay window, the liveness
-//! clocks, and the two seal paths.
+//! The transport session: counters, the replay window, the liveness clocks,
+//! and the two seal paths (`docs/spec/07-session.md` SE-1 to SE-5, SE-8).
 //!
-//! Everything here is *per session*, and §7.8 makes that the same scope as
-//! *per connection*: **a connection has exactly one session for its whole
+//! Everything here is *per session*, which is the same scope as *per
+//! connection*: **a connection has exactly one session for its whole
 //! life**. There is deliberately no re-install path, no session swap and no
-//! survival matrix — the cheapest thing in this slice to get wrong by
+//! survival matrix, which would be the cheapest thing here to get wrong by
 //! helpfulness.
 //!
 //! # What is hiss's and what is slither's
 //!
-//! The counter (§7.1) and the epoch ratchet (§7.7) are **hiss's**, entirely.
+//! The counter and the epoch ratchet are **hiss's**, entirely.
 //! `into_datagram_with_epoch` gives a pair whose keys ratchet on a
 //! counter-derived schedule with no wire signalling, retaining the current
 //! and immediately-preceding epoch keys and committing a future epoch only
 //! after the tag verifies. Slither's obligation here is a **negative** one:
-//! do not drive it, and **do not chase epochs** (§7.7). Nothing in this file
+//! do not drive it, and **do not chase epochs**. Nothing in this file
 //! computes an epoch, and nothing recovers from a stale one — a straggler
 //! more than one epoch back is an ordinary decryption failure and an
 //! ordinary silent drop.
 //!
-//! The anti-replay window (§7.2) is **slither's**, entirely: hiss's
+//! The anti-replay window is **slither's**, entirely: hiss's
 //! `decrypt_at` imposes neither monotonicity nor uniqueness and will open
 //! one counter repeatedly, by design.
 //!
-//! # The ordering rule that is the whole of §7.2
+//! # The ordering rule
 //!
 //! **AEAD first, then the window check, then the window mark, then
 //! deliver.** A window check before `decrypt_at` would let an off-path
@@ -40,18 +40,18 @@ use crate::constants;
 use crate::core::EstablishedSession;
 use crate::packet::{DataHeader, SessionKeys};
 
-/// Words in the §7.2 bitmap: `REPLAY_WINDOW` bits, 256 B per connection.
+/// Words in the replay bitmap: `REPLAY_WINDOW` bits, 256 B per connection.
 const REPLAY_WORDS: usize = constants::REPLAY_WINDOW / 64;
 
 const _: () = assert!(constants::REPLAY_WINDOW.is_multiple_of(64));
 const _: () = assert!(REPLAY_WORDS == 32);
 
-/// §7.2's anti-replay window: a greatest authenticated counter **plus** a
+/// The anti-replay window: a greatest authenticated counter **plus** a
 /// `REPLAY_WINDOW`-bit sliding bitmap.
 ///
 /// # The indexing, and why it is offset by one
 ///
-/// §7.2 describes "a greatest authenticated counter **plus** the 2048-bit
+/// The window is "a greatest authenticated counter **plus** the 2048-bit
 /// bitmap", and drops "a duplicate, or a counter **more than** 2048 behind
 /// the greatest". Those two sentences fix the layout between them: the
 /// greatest is held in its own field, so the bitmap's 2048 bits are free to
@@ -65,12 +65,12 @@ const _: () = assert!(REPLAY_WORDS == 32);
 ///
 /// # This is also the ACK record
 ///
-/// §7.2, ratified: *"The ACK record stays **fused** to this window (§12.2):
-/// the window is the single received-packet record — reuse, don't
-/// duplicate."* [`greatest`](ReplayWindow::greatest) and
-/// [`ranges_desc`](ReplayWindow::ranges_desc) are what slice 5 derives an
-/// ACK from; they exist now, with tests, so that the fusion rule cannot be
-/// broken later by an accessor that was never provided.
+/// The ACK record stays **fused** to this window: the window is the single
+/// received-packet record, so reuse it, don't duplicate it.
+/// [`greatest`](ReplayWindow::greatest) and
+/// [`ranges_desc`](ReplayWindow::ranges_desc) are what an ACK is derived
+/// from; they exist with tests so that the fusion rule cannot be broken
+/// later by an accessor that was never provided.
 #[derive(Debug, Clone)]
 pub(crate) struct ReplayWindow {
     greatest: Option<u64>,
@@ -93,14 +93,14 @@ impl ReplayWindow {
     }
 
     /// The greatest authenticated counter, or `None` if nothing has been
-    /// received. §12.2's ACK derivation starts here.
+    /// received. The ACK derivation starts here.
     pub(crate) fn greatest(&self) -> Option<u64> {
         self.greatest
     }
 
     /// Whether `counter` would be accepted — **without** marking it.
     ///
-    /// Not on the receive path: §7.2's rule is check-**and**-mark in one
+    /// Not on the receive path: the rule is check-**and**-mark in one
     /// step after the AEAD. This exists so a test can separate the two.
     pub(crate) fn would_accept(&self, counter: u64) -> bool {
         match self.greatest {
@@ -115,7 +115,7 @@ impl ReplayWindow {
         }
     }
 
-    /// §7.2's post-AEAD check-then-mark. `true` means **fresh**: deliver it,
+    /// The post-AEAD check-then-mark. `true` means **fresh**: deliver it,
     /// and let it drive liveness and roaming.
     ///
     /// Must be called only after `decrypt_at` has authenticated the packet.
@@ -151,11 +151,10 @@ impl ReplayWindow {
     }
 
     /// The received counters as ranges, **newest-first and descending** —
-    /// §12.2's construction order.
+    /// the ACK construction order.
     ///
     /// The `MAX_ACK_RANGES` and packet-capacity truncation sit on top of
-    /// this, in slice 5; this is the raw derivation and nothing consumes it
-    /// yet.
+    /// this; this is the raw derivation.
     pub(crate) fn ranges_desc(&self) -> impl Iterator<Item = RangeInclusive<u64>> + '_ {
         RangesDesc {
             window: self,
@@ -237,63 +236,59 @@ impl Iterator for RangesDesc<'_> {
     }
 }
 
-/// §7.4's two clocks.
+/// The two liveness clocks (`docs/spec/07-session.md` SE-5).
 ///
-/// *"The connection is dead when `now − last_authenticated_recv >= D_eff`
+/// The connection is dead when `now − last_authenticated_recv >= D_eff`
 /// **and** at least one **arming** send has occurred since that last
-/// authenticated receive."*
+/// authenticated receive.
 ///
 /// The death deadline is **derived** from `last_authenticated_recv` rather
-/// than stored, which is what makes §7.4's "is **not** re-armed by
-/// subsequent sends" true by construction rather than by discipline: no
-/// send moves the deadline, it only flips the arming flag, so "the send
-/// clock never defers death, it only enables it" cannot be implemented
-/// wrongly here.
+/// than stored, which makes "the deadline is **not** re-armed by subsequent
+/// sends" true by construction rather than by discipline: no send moves
+/// the deadline, it only flips the arming flag, so the send clock never
+/// defers death, it only enables it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Liveness {
     last_authenticated_recv: Instant,
     last_send: Instant,
     armed: bool,
-    /// **[RATIFIED 2026/08/16 — ruling 195]** §7.5's passive predicate, as
-    /// **state rather than arithmetic**.
+    /// The passive keepalive predicate, as **state rather than arithmetic**.
     ///
-    /// §7.5 states the rule two ways in one sentence: the prose is *"a side
-    /// that **has received since it last sent**"* — a flag — and the formal
-    /// rule is `R > S` — a comparison. They agree everywhere except when
-    /// the two instants are **equal**, and equal is reachable: the shell
-    /// driver caches `now()` **once per turn**, so a receive and a send
-    /// handled in one turn share an `Instant`. Under `start_paused` nothing
-    /// advances between install and a first exchange, so it happens every
-    /// time — leaving `R == S`, no keepalive (the comparison is false) and
-    /// no death (`armed` is false): SECV5-2's **immortal half-open
-    /// session**, which ruling 39's install pin exists to prevent.
+    /// It can be stated two ways: in prose, *a side that **has received
+    /// since it last sent*** (a flag), and formally, `R > S` (a comparison).
+    /// They agree everywhere except when the two instants are **equal**, and
+    /// equal is reachable: the shell driver caches `now()` **once per turn**,
+    /// so a receive and a send handled in one turn share an `Instant`. Under
+    /// `start_paused` nothing advances between install and a first exchange,
+    /// so it happens every time, leaving `R == S`: no keepalive (the
+    /// comparison is false) and no death (`armed` is false), an **immortal
+    /// half-open session**, which the install pin exists to prevent.
     ///
     /// `R >= S` is **not** the repair: at install `R == S` deliberately, so
     /// it would make an idle-from-install connection keepalive at once and
     /// destroy the 25 s reap. The comparison cannot separate *"nothing
     /// received since install"* from *"received at the same instant as
-    /// install"* — it is the wrong instrument, and the prose named the
-    /// right one.
+    /// install"*; the flag can.
     received_since_marking_send: bool,
 }
 
 impl Liveness {
-    /// §7.4's install pin: both clocks at the install instant, and the
-    /// death deadline **already armed**.
+    /// The install pin: both clocks at the install instant, and the death
+    /// deadline **already armed**.
     ///
-    /// *"the handshake is the arming event, so the rule's second conjunct
-    /// holds from install onward and no subsequent send is needed to enable
-    /// it."* This is what makes "a half-open session is reaped by liveness"
-    /// a fact rather than an implementation choice — without it a session
-    /// that receives nothing would be held **forever**, since §7.6 is
-    /// deleted and liveness is the only reaper.
+    /// The handshake is the arming event, so the second conjunct of the death
+    /// rule holds from install onward and no subsequent send is needed to
+    /// enable it. This is what makes "a half-open session is reaped by
+    /// liveness" a fact rather than an implementation choice: without it a
+    /// session that receives nothing would be held **forever**, since
+    /// liveness is the only reaper.
     pub(crate) fn pinned_at_install(now: Instant) -> Self {
         Self {
             last_authenticated_recv: now,
             last_send: now,
             armed: true,
-            // Ruling 39: the dance must **not** bootstrap from the install
-            // alone — a connection that carries nothing emits nothing and
+            // The keepalive dance must **not** bootstrap from the install
+            // alone: a connection that carries nothing emits nothing and
             // is reaped at its effective dead timeout.
             received_since_marking_send: false,
         }
@@ -302,26 +297,23 @@ impl Liveness {
     /// The death deadline, if armed.
     ///
     /// `last_authenticated_recv + dead_timeout`, fired at the deadline
-    /// rather than strictly after it. See §7.4 and
-    /// `.slices/03-skeleton/IMPLEMENTATION.md` F2 for the boundary wording
-    /// this reads against.
+    /// rather than strictly after it.
     pub(crate) fn deadline(&self, dead_timeout: Duration) -> Option<Instant> {
         self.armed
             .then(|| self.last_authenticated_recv.checked_add(dead_timeout))
             .flatten()
     }
 
-    /// Record a send. `marking` is §7.4's `seal`; `ack_eliciting` is
-    /// §8.7's per-packet property.
+    /// Record a send. `marking` is the seal kind; `ack_eliciting` is the
+    /// per-packet property.
     ///
-    /// *"A send **arms** the death deadline if **either** it is a marking
-    /// send … **or** it carries any ack-eliciting frame, whether or not it
-    /// marks; the two triggers are independent and either alone
-    /// suffices."*
+    /// A send **arms** the death deadline if **either** it is a marking send
+    /// **or** it carries any ack-eliciting frame, whether or not it marks;
+    /// the two triggers are independent and either alone suffices.
     fn on_send(&mut self, now: Instant, marking: bool, ack_eliciting: bool) {
         if marking {
             self.last_send = now;
-            // Ruling 195: a marking send is what the passive keepalive
+            // A marking send is what the passive keepalive
             // would have been sent to do, so it clears the debt — whether
             // or not the clock has advanced since the receive that set it.
             self.received_since_marking_send = false;
@@ -331,20 +323,19 @@ impl Liveness {
         }
     }
 
-    /// §7.2's authenticated, window-fresh receive: the anchor moves and the
+    /// An authenticated, window-fresh receive: the anchor moves and the
     /// deadline is disarmed until the next arming send.
     fn on_authenticated_fresh_recv(&mut self, now: Instant) {
         self.last_authenticated_recv = now;
         self.armed = false;
-        // Ruling 195: §7.5's *"has received since it last sent"*, recorded
-        // as the fact it is. This is the whole of the passive predicate.
+        // "Has received since it last sent", recorded as the fact it is. This is the whole of the passive predicate.
         self.received_since_marking_send = true;
     }
 
-    /// §7.5's `last_send` — the marking clock. Read by slice 7's keepalive;
-    /// exposed now because the two seal paths are otherwise
-    /// indistinguishable, which is exactly the degenerate implementation
-    /// (`seal_quiet` as an alias for `seal`) a slice-3 test must separate.
+    /// The marking clock, read by the keepalive. Exposed because the two
+    /// seal paths are otherwise indistinguishable, which is exactly the
+    /// degenerate implementation (`seal_quiet` as an alias for `seal`) a test
+    /// must separate.
     pub(crate) fn last_send(&self) -> Instant {
         self.last_send
     }
@@ -354,8 +345,8 @@ impl Liveness {
         self.last_authenticated_recv
     }
 
-    /// **[RATIFIED 2026/08/16 — ruling 195]** §7.5's passive predicate:
-    /// *"a side that has received since it last sent"*.
+    /// The passive keepalive predicate: a side that has received since it
+    /// last made a marking send.
     ///
     /// **Use this, never `last_authenticated_recv() > last_send()`.** The
     /// comparison is the same predicate everywhere the two instants differ
@@ -372,41 +363,41 @@ impl Liveness {
     }
 }
 
-/// A sealed Data packet: §16.7's `(counter, bytes)`.
+/// A sealed Data packet: `(counter, bytes)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sealed {
-    /// The counter the packet was sealed under — the packet number (§7.1).
+    /// The counter the packet was sealed under — the packet number.
     pub(crate) counter: u64,
     /// `header ‖ ciphertext ‖ tag`, ready for the wire.
     pub(crate) datagram: Vec<u8>,
 }
 
-/// A seal that did not happen. §7.9 — **connection death, no rekey escape**.
+/// A seal that did not happen: **connection death, no rekey escape**.
 ///
 /// One variant on purpose: hiss distinguishes `NonceOverflow` from
 /// `MessageTooLong` and `OutputBufferTooSmall`, but the latter two are *our*
-/// bugs (an oversized frame plan, an undersized output buffer) and §18.1's
-/// closed taxonomy has no variant for them. They are `debug_assert`ed at the
+/// bugs (an oversized frame plan, an undersized output buffer) and the
+/// closed error taxonomy has no variant for them. They are `debug_assert`ed at the
 /// call site and otherwise take the same terminal path, because a transport
 /// that panics on a send is worse than one that dies loudly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SealFailed;
 
-/// The installed transport session: hiss's seal/open pair, §7.2's window
-/// and §7.4's clocks.
+/// The installed transport session: hiss's seal/open pair, the replay window
+/// and the liveness clocks.
 pub(crate) struct Session<C: SessionKeys> {
     established: EstablishedSession<C>,
     replay: ReplayWindow,
     liveness: Liveness,
-    /// T7's injection seam: nonce exhaustion is ~1.8 × 10¹⁹ seals away and
-    /// hiss's `set_counter_for_test` is internal to hiss, so §7.9's path is
-    /// unreachable without one.
+    /// Injection seam: nonce exhaustion is ~1.8 × 10¹⁹ seals away and
+    /// hiss's `set_counter_for_test` is internal to hiss, so the seal-failure
+    /// path is unreachable without one.
     #[cfg(test)]
     fail_next_seal: bool,
 }
 
 impl<C: SessionKeys> Session<C> {
-    /// Install a completed session, pinning §7.4's clocks (§5.4, §7.8).
+    /// Install a completed session, pinning the liveness clocks.
     pub(crate) fn install(now: Instant, established: EstablishedSession<C>) -> Self {
         Self {
             established,
@@ -417,7 +408,7 @@ impl<C: SessionKeys> Session<C> {
         }
     }
 
-    /// The completed session §16.4's `Install` carried.
+    /// The completed session the `Install` carried.
     pub(crate) fn established(&self) -> &EstablishedSession<C> {
         &self.established
     }
@@ -425,54 +416,50 @@ impl<C: SessionKeys> Session<C> {
     /// The completed session back by value, dropping this session's window
     /// and clocks.
     ///
-    /// For ruling 291's confirmation only (slice S5): an unconfirmed KEM
-    /// responder session is opened through a `Session` of its own, and at
-    /// its first opened, window-fresh record its halves move into the
-    /// connection born at confirmation, which installs them afresh at the
-    /// confirmation instant (ruling 296 item 7).
+    /// For KEM confirmation only: an unconfirmed KEM responder session is
+    /// opened through a `Session` of its own, and at its first opened,
+    /// window-fresh record its halves move into the connection born at
+    /// confirmation, which installs them afresh at the confirmation instant.
     pub(crate) fn into_established(self) -> EstablishedSession<C> {
         self.established
     }
 
-    /// §7.3's roam: move §5.6's anchor, returning the address it left.
+    /// A roam: move the anchor, returning the address it left.
     ///
     /// Deliberately **narrow** rather than a blanket `established_mut()`.
     /// The anchor is the only field of an established session that ever
-    /// moves — the cipher states, both indices and §7.7's epoch are fixed
-    /// for the session's life (§7.8) — and a `&mut` to the whole struct
+    /// moves — the cipher states, both indices and the epoch are fixed
+    /// for the session's life, and a `&mut` to the whole struct
     /// would be a second way to reach them.
     ///
     /// The caller owns the predicate: this performs no check at all, because
-    /// §7.3's four conjuncts and §15.2's lifecycle carve-out are stated
-    /// where the packet is, not where the field is.
+    /// the roam conditions and the lifecycle carve-out are evaluated where
+    /// the packet is, not where the field is.
     pub(crate) fn roam_to(&mut self, addr: SocketAddr) -> SocketAddr {
         std::mem::replace(&mut self.established.anchor, addr)
     }
 
-    /// §7.2's window — also §12.2's received-packet record.
+    /// The replay window, which is also the received-packet record.
     pub(crate) fn replay(&self) -> &ReplayWindow {
         &self.replay
     }
 
-    /// §7.4's clocks.
+    /// The liveness clocks.
     pub(crate) fn liveness(&self) -> &Liveness {
         &self.liveness
     }
 
-    /// The counter the next successful seal will use (§7.1).
+    /// The counter the next successful seal will use.
     ///
     /// Reading it after a mutating call is how a test tells a synchronous
-    /// seal (§16.7) from one deferred into `poll_output()`.
+    /// seal from one deferred into `poll_output()`.
     pub(crate) fn next_counter(&self) -> u64 {
         C::next_counter(&self.established.seal)
     }
 
-    /// §7.4's **marking** seal: fresh application intent, or the keepalive.
-    ///
-    /// Unused in slice 3a — every seal this slice performs is a CLOSE,
-    /// which §7.4 puts in the quiet set. It exists because the two paths
-    /// are one function apart and a slice that shipped only the quiet one
-    /// would leave slice 4 to invent the marking rule from prose.
+    /// The **marking** seal: fresh application intent, or the keepalive.
+    /// Pure ACKs, probes, retransmissions and CLOSE take the quiet path
+    /// instead.
     pub(crate) fn seal(
         &mut self,
         now: Instant,
@@ -482,7 +469,7 @@ impl<C: SessionKeys> Session<C> {
         self.seal_inner(now, plaintext, true, ack_eliciting)
     }
 
-    /// §7.4's **quiet** seal: pure ACKs, PTO probes, retransmissions, the
+    /// The **quiet** seal: pure ACKs, PTO probes, retransmissions, the
     /// credit frames, RESET_STREAM, and CLOSE.
     ///
     /// Identical on the wire — same sealed Data packet, same counter
@@ -509,12 +496,11 @@ impl<C: SessionKeys> Session<C> {
         );
 
         // ── plan ────────────────────────────────────────────────────────
-        // §3.4: the header is the AEAD associated data, so it must be
-        // built before the seal — which is exactly what `next_counter()`
-        // exists for (Appendix A.2). Nothing here mutates hiss state.
+        // The header is the AEAD associated data, so it must be built before
+        // the seal, which is exactly what `next_counter()` exists for. Nothing here mutates hiss state.
         let counter = self.next_counter();
         if counter == u64::MAX {
-            // §7.9, proactively: `u64::MAX` is reserved for `Rekey()` and
+            // Proactively: `u64::MAX` is reserved for `Rekey()` and
             // will never be used, so the session is already exhausted.
             return Err(SealFailed);
         }
@@ -540,8 +526,7 @@ impl<C: SessionKeys> Session<C> {
             Ok(out) => out,
             Err(_error) => {
                 // hiss guarantees the counter did not advance and nothing
-                // was written, which is §16.7's "on seal failure nothing
-                // moved" for free.
+                // was written, so on seal failure nothing moved, for free.
                 debug_assert_eq!(
                     self.next_counter(),
                     counter,
@@ -557,9 +542,8 @@ impl<C: SessionKeys> Session<C> {
         datagram.truncate(header.len() + written);
 
         // ── commit ──────────────────────────────────────────────────────
-        // Only reached on seal success. In this slice the whole commit is
-        // §7.4's clock update; slices 4–6 add the dequeue, the pending-ACK
-        // clear, `on_sent` and the recovery timers **here**.
+        // Only reached on seal success. The commit is the liveness clock
+        // update.
         self.liveness.on_send(now, marking, ack_eliciting);
 
         Ok(Sealed {
@@ -568,12 +552,13 @@ impl<C: SessionKeys> Session<C> {
         })
     }
 
-    /// Open a received Data packet, §7.2's ordering exactly.
+    /// Open a received Data packet: AEAD first, then the window check and
+    /// mark.
     ///
     /// `Some(plaintext)` means **authenticated and window-fresh**: deliver
     /// it, and let it drive liveness. `None` is a silent drop — a forgery, a
     /// straggler more than one epoch back, a duplicate, or a counter beyond
-    /// the window's tail. §7.2 gives all of those one behaviour, and this
+    /// the window's tail. All of those get one behaviour, and this
     /// function's caller cannot tell them apart, deliberately.
     ///
     /// The plaintext lands in `scratch`, which the caller owns: the frame
@@ -588,7 +573,7 @@ impl<C: SessionKeys> Session<C> {
     ) -> Option<&'a [u8]> {
         let plaintext_len = ciphertext.len().checked_sub(constants::AEAD_TAG_LEN)?;
         if plaintext_len > constants::MAX_PLAINTEXT {
-            // §3.5's cap. §3.1's gate already bounds the datagram, so this
+            // The datagram gate already bounds the size, so this
             // is unreachable through the endpoint; it is here because
             // `handle_datagram` takes bytes, not a gate result.
             return None;
@@ -610,16 +595,15 @@ impl<C: SessionKeys> Session<C> {
 
         // Only now: the window check, and the mark.
         if !self.replay.check_and_mark(counter) {
-            // §18.2's `slither::replay` carries exactly this: "replay-window
+            // `slither::replay` carries exactly this: "replay-window
             // rejections". It is the one post-AEAD drop with an operator
-            // target — §3.1's pre-AEAD gate is the crate's silent tier and
+            // target; the pre-AEAD gate is the crate's silent tier and
             // an AEAD failure is named by no target at all, because a
             // forgery and a straggler more than one epoch back are
-            // indistinguishable at the hiss surface (§7.7).
+            // indistinguishable at the hiss surface.
             //
             // `debug`, not `warn`: ordinary reordering past the window's
-            // tail reaches here on a healthy path, and §18.2 fixes the
-            // target rather than the level.
+            // tail reaches here on a healthy path.
             tracing::debug!(
                 target: "slither::replay",
                 counter,
@@ -629,16 +613,16 @@ impl<C: SessionKeys> Session<C> {
             return None;
         }
 
-        // And only now does liveness advance — §7.2: "No replayed packet
-        // ever moves the endpoint or refreshes liveness."
+        // And only now does liveness advance: no replayed packet ever moves
+        // the endpoint or refreshes liveness.
         self.liveness.on_authenticated_fresh_recv(now);
 
         scratch.truncate(written);
         Some(&scratch[..written])
     }
 
-    /// T7's seal-failure injection: the next seal fails as if the counter
-    /// were exhausted (§7.9).
+    /// Seal-failure injection: the next seal fails as if the counter
+    /// were exhausted.
     #[cfg(test)]
     pub(crate) fn fail_next_seal(&mut self) {
         self.fail_next_seal = true;
@@ -651,7 +635,7 @@ mod tests {
 
     use super::*;
 
-    // ── §7.2, the window ────────────────────────────────────────────────
+    // ── the window ────────────────────────────────────────────────
 
     #[test]
     fn a_fresh_window_accepts_anything_once() {
@@ -676,7 +660,7 @@ mod tests {
         );
     }
 
-    /// §7.2's lower edge, from **both** sides. Testing only the rejected
+    /// The window's lower edge, from **both** sides. Testing only the rejected
     /// side leaves the window collapsible to a much smaller one with
     /// nothing red.
     #[test]
@@ -739,7 +723,7 @@ mod tests {
         }
     }
 
-    // ── §12.2's derivation input ────────────────────────────────────────
+    // ── the ACK derivation input ────────────────────────────────────────
 
     #[test]
     fn ranges_desc_is_empty_before_anything_is_received() {
@@ -768,7 +752,7 @@ mod tests {
         assert_eq!(w.ranges_desc().collect::<Vec<_>>(), vec![0..=2]);
     }
 
-    /// The alternating worst case §12.2 names: it is what forces the
+    /// The alternating worst case: it is what forces the
     /// newest-first truncation, so the derivation input must produce it.
     #[test]
     fn ranges_desc_handles_the_alternating_worst_case() {
@@ -782,7 +766,7 @@ mod tests {
         assert_eq!(ranges[31], 0..=0);
     }
 
-    // ── §7.4, the clocks ────────────────────────────────────────────────
+    // ── the clocks ────────────────────────────────────────────────
 
     #[test]
     fn install_pins_both_clocks_and_arms_the_deadline() {
@@ -949,7 +933,7 @@ mod transport_tests {
         (Session::install(now, i), Session::install(now, r))
     }
 
-    /// Hand a sealed datagram to the peer, through §3.1's gate — the same
+    /// Hand a sealed datagram to the peer, through the datagram gate, the same
     /// path `handle_datagram` takes, so the header the seal built is the
     /// header the AEAD is fed.
     fn deliver<'a>(
@@ -970,8 +954,8 @@ mod transport_tests {
     }
 
     /// The seal builds the header **before** the seal and passes it as the
-    /// AD verbatim (§3.4), the counter it carries is the one hiss used
-    /// (§7.1), and the peer's gate can route and open it.
+    /// AD verbatim, the counter it carries is the one hiss used
+    ///, and the peer's gate can route and open it.
     #[test]
     fn a_sealed_packet_opens_at_the_peer() {
         let (mut i, mut r) = established_pair();
@@ -999,7 +983,7 @@ mod transport_tests {
         );
     }
 
-    /// §7.2's post-AEAD rule, from the side that separates it: a **forged**
+    /// The post-AEAD rule, from the side that separates it: a **forged**
     /// packet at counter `c` must not burn `c`, so the genuine packet at
     /// `c` still arrives.
     #[test]
@@ -1027,7 +1011,7 @@ mod transport_tests {
     }
 
     /// A replay of a genuine packet is dropped **after** decryption,
-    /// without delivery — and does not refresh liveness (§7.2).
+    /// without delivery — and does not refresh liveness.
     #[test]
     fn a_replay_is_dropped_and_does_not_refresh_liveness() {
         let (mut i, mut r) = established_pair();
@@ -1049,7 +1033,7 @@ mod transport_tests {
         );
     }
 
-    /// §3.4's keepalive shape: an empty plaintext seals to a 30-byte
+    /// The keepalive shape: an empty plaintext seals to a 30-byte
     /// datagram and opens to nothing.
     #[test]
     fn an_empty_plaintext_is_a_thirty_byte_datagram() {
@@ -1066,7 +1050,7 @@ mod transport_tests {
         );
     }
 
-    /// Out-of-order delivery opens: hiss imposes no monotonicity and §7.2's
+    /// Out-of-order delivery opens: hiss imposes no monotonicity and the
     /// window admits anything inside it, once.
     #[test]
     fn packets_open_out_of_order_once_each() {
@@ -1095,7 +1079,7 @@ mod transport_tests {
         assert_eq!(r.replay().ranges_desc().collect::<Vec<_>>(), vec![0..=2]);
     }
 
-    /// §7.9's injection seam: the seal fails, **nothing is written, and
+    /// The injection seam: the seal fails, **nothing is written, and
     /// nothing moved** — the counter is where it was.
     #[test]
     fn an_injected_seal_failure_moves_nothing() {
@@ -1124,8 +1108,7 @@ mod transport_tests {
 
     /// The two seal paths are identical on the wire and differ only in
     /// `last_send` — the assertion that separates `seal_quiet` from an
-    /// alias for `seal`. Slice 4 owes the other half: a marking seal of a
-    /// first-transmission STREAM frame **advances** it.
+    /// alias for `seal`.
     #[test]
     fn seal_quiet_does_not_mark_and_seal_does() {
         let (mut i, _r) = established_pair();

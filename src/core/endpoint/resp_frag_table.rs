@@ -1,31 +1,27 @@
-//! The initiator's message-2 reassembly table (ruling 289, *Reassembly at
-//! the initiator*; ruling 299 item 1). Slice S6.
+//! The initiator's message-2 reassembly table
+//! (`docs/spec/05-handshake-kem.md` HK-3).
 //!
 //! One table per KEM dial **attempt**: it is created empty when the
 //! attempt is built and cleared at that attempt's completion, at the next
 //! retry, at the give-up, at a cancel and at the acknowledgement. A
 //! `RESP_FRAG` reaches it only after the endpoint has checked that its
 //! `receiver_index` names the current attempt of a live pending dial and
-//! that its mac1 verifies under **our** static (ruling 289: "a `RESP_FRAG`
-//! [is keyed] on the initiator's").
+//! that its mac1 verifies under **our** static (a `RESP_FRAG` is keyed on
+//! the initiator's static).
 //!
 //! Keyed on the pair (`receiver_index`, the responder's `sender_index`),
-//! with no source address (ruling 299 item 1: "Fragments of two different
-//! message 2s never mix"). A partial spends nothing; the first **complete**
-//! message is returned and the caller spends the attempt on it (ruling 299
-//! item 2).
+//! with no source address: fragments of two different message 2s never
+//! mix. A partial spends nothing; the first **complete** message is
+//! returned and the caller spends the attempt on it.
 //!
-//! **The bound and the lifetime are PROVISIONAL, not a decision**: ruling
-//! 289 leaves "the bound on partials per pending dial" to be "fixed by
-//! measurement before implementation", and no measurement has fixed it
-//! yet. At most [`RESP_PARTIALS_PER_ATTEMPT`] partials are held, the least
-//! complete evicted (on a tie, the one with the oldest last refresh, the
-//! tie-break ruling 289 item 5 takes for the responder's table), and a
-//! partial older than [`kem::RESP_PARTIAL_TTL`] is never completed and is
-//! removed at the next fragment. The ageing is **lazy**, checked when a
-//! fragment arrives, so the table adds no deadline and no step to ruling
-//! 76's ordered list; the memory it can hold is bounded by the cap and
-//! freed at the latest at the next retry.
+//! At most [`RESP_PARTIALS_PER_ATTEMPT`] partials are held, the least
+//! complete evicted (on a tie, the one with the oldest last refresh, as in
+//! the responder's table), and a partial older than
+//! [`kem::RESP_PARTIAL_TTL`] is never completed and is removed at the next
+//! fragment. The ageing is **lazy**, checked when a fragment arrives, so
+//! the table adds no deadline and no step to the ordered output list; the
+//! memory it can hold is bounded by the cap and freed at the latest at the
+//! next retry.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -33,7 +29,7 @@ use std::time::{Duration, Instant};
 use crate::constants::kem;
 use crate::packet::fragment::{chunk_len, chunk_offset, frag_count};
 
-/// Two partials per attempt, PROVISIONAL (see the module documentation):
+/// Two partials per attempt (see the module documentation):
 /// as many as one source may hold in the responder's table
 /// (`FRAG_PARTIALS_PER_SOURCE`), an answered message 1 and an answered
 /// duplicate of it.

@@ -1,39 +1,25 @@
-//! §8 — the frame layer: the codec, the table, and the packing order.
+//! The frame layer (`docs/spec/08-frames.md`): the codec, the table, and the
+//! packing order.
 //!
-//! This is the *inner* wire. §2–§4's outer packet is [`crate::packet`] and
-//! is complete; everything here lives inside a sealed Data packet's
-//! plaintext, which the AEAD has already authenticated and whose exact
-//! length the AEAD supplies (§8.2 — there is no packet-level length
-//! prefix).
+//! This is the *inner* wire. The outer packet is [`crate::packet`];
+//! everything here lives inside a sealed Data packet's plaintext, which the
+//! AEAD has already authenticated and whose exact length the AEAD supplies
+//! (FR-2 — there is no packet-level length prefix).
 //!
-//! # Four frames, and why the table still has fourteen rows
-//!
-//! Slice 3 implements PADDING (`0x00`), PING (`0x01`), ACK (`0x02`) and
-//! CLOSE (`0x1c`). ACK is **codec only** here: §12's derivation and
-//! processing are slice 5, so a received ACK parses and is then ignored.
-//!
-//! PADDING is not optional. §8.2 makes an unrecognised type a
-//! `PROTOCOL_VIOLATION` kill, and §8.4 says of PADDING that "any number may
-//! appear anywhere" — so a codec that implemented three frames would kill a
-//! connection on a legal packet.
+//! # The classifiers cover the whole table
 //!
 //! The **classifiers** ([`is_ack_eliciting`], [`retransmission`]) cover all
-//! fourteen rows of §8.3 — twelve at slice 3, plus §7.3's two path frames
-//! (**[ruling 208]**) — including the types the parser cannot yet
-//! build. That is deliberate and it is the only way they are testable:
-//! every frame slice 3 builds is in the `never` retransmission class and
-//! PING is the only ack-eliciting one among them, so a two-arm classifier
-//! would be correct-by-accident for the whole slice. Slices 4–6 add parse
-//! arms; they must not need to touch the classifiers.
+//! fourteen rows of the frame table (FR-3), including any type the parser
+//! does not build. That keeps them independently testable: a classifier
+//! restricted to the frames the parser builds would be correct by accident.
 //!
-//! The parser and the classifiers therefore disagree, on purpose, about
-//! what "known" means: the classifiers answer for the ratified table, the
-//! parser answers for what this build can apply. Every type the parser does
-//! not implement takes §8.2's unknown-type path.
+//! PADDING is not optional: an unrecognised type is a `PROTOCOL_VIOLATION`
+//! kill (FR-2), and any number of PADDING frames may appear anywhere, so a
+//! codec without it would kill a connection on a legal packet.
 //!
 //! # Parse-then-apply is literal
 //!
-//! §8.2: *"**Parse the whole plaintext first, then apply.**"* [`parse`]
+//! The whole plaintext is parsed first, then applied (FR-2). [`parse`]
 //! returns a `Vec<Frame>` and applies nothing. A streaming
 //! parse-and-apply loop would pass every test that only checks "an unknown
 //! type produces `ProtocolViolation`", and would differ observably on a
@@ -47,76 +33,73 @@ use crate::varint::{self, VarInt};
 
 use super::stream_id::StreamId;
 
-/// §8.5's round-robin quantum — *"one quantum per stream per fill pass, the
-/// quantum size **implementation-defined**"*.
+/// The round-robin quantum: one quantum per stream per fill pass, its size
+/// implementation-defined (`docs/spec/08-frames.md` FR-6).
 ///
 /// It lives here and **not** in [`crate::constants`] on purpose: a value in
-/// that table is asserted by `tests/spec_constants.rs`, which would turn an
+/// that table is asserted by the constants tests, which would turn an
 /// implementation-defined choice into a wire pin by accident. 1 KiB is a
 /// little under one packet's plaintext, so a single stream still fills a
 /// packet in one pass while two streams alternate within one.
 pub(super) const STREAM_FILL_QUANTUM: usize = 1024;
 
-// Ruling 270's conforming-frame hypothesis, guarded where it can drift:
-// slither-as-sender must fill frames at least as large as the minimum its
-// own receiver's credit-derived reassembly ceiling assumes conforming
+// The conforming-frame hypothesis, guarded where it can drift: this
+// sender must fill frames at least as large as the minimum its own
+// receiver's credit-derived reassembly ceiling assumes conforming
 // (`REASSEMBLY_MIN_CONFORMING_FRAME`). Lowering this quantum below that
-// constant would silently carry slither's own saturating sender outside
-// the guarantee ruling 270 proves — this assertion makes that a compile
-// error instead (review finding F1, 2026/08/18).
+// constant would silently carry this sender's own saturating streams
+// outside the reassembly guarantee — this assertion makes that a compile
+// error instead.
 const _: () =
     assert!(STREAM_FILL_QUANTUM as u64 >= crate::constants::REASSEMBLY_MIN_CONFORMING_FRAME);
 
-/// §8.4's fixed body width for `PATH_CHALLENGE`/`PATH_RESPONSE`: **eight
-/// opaque bytes, not a varint**. **[ruling 208]**
+/// The fixed body width for `PATH_CHALLENGE`/`PATH_RESPONSE`: **eight
+/// opaque bytes, not a varint** (`docs/spec/08-frames.md` FR-4).
 ///
-/// It lives here rather than in [`crate::constants`] for the same reason
-/// [`STREAM_FILL_QUANTUM`] does not — except inverted: this one *is* wire,
-/// and it is already pinned there by the §1.6 const assertion and by the
-/// frame's own round-trip tests. A second name for it in the constants
+/// It lives here rather than in [`crate::constants`] for the opposite reason
+/// to [`STREAM_FILL_QUANTUM`]: this one *is* wire, and it is already pinned
+/// by a const assertion and by the frame's own round-trip tests. A second name for it in the constants
 /// table would be a second place to change it.
 pub(super) const PATH_CHALLENGE_LEN: usize = 8;
 
-/// A parsed frame. §8.3, §8.4.
+/// A parsed frame (`docs/spec/08-frames.md` FR-3, FR-4).
 ///
-/// The types this build does not implement are **absent rather than
-/// stubbed**, following this module tree's precedent: a variant is a claim
-/// that the layer can produce and consume the thing. Slice 4 adds §9's and
-/// §10's six; §11's DATAGRAM arrives with slice 6.
+/// A variant is a claim that the layer can produce and consume the thing,
+/// so a type this build does not implement is **absent rather than
+/// stubbed**.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Frame {
-    /// `0x00` — a single byte, no fields, any number anywhere. §8.4.
+    /// `0x00` — a single byte, no fields, any number anywhere.
     Padding,
-    /// `0x01` — the type byte alone. Ack-eliciting. §8.4, §13.4.
+    /// `0x01` — the type byte alone. Ack-eliciting.
     Ping,
-    /// `0x02` — §12's acknowledgement. Codec only in this slice.
+    /// `0x02` — an acknowledgement.
     Ack(Ack),
-    /// `0x04` — §9.6's abrupt abandonment of a send half.
+    /// `0x04` — abrupt abandonment of a send half.
     ResetStream(ResetStream),
-    /// `0x08`–`0x0f` — §9.5's labelled byte range.
+    /// `0x08`–`0x0f` — a labelled byte range.
     Stream(Stream),
-    /// `0x10` — §10.3's connection-level credit grant.
+    /// `0x10` — a connection-level credit grant.
     MaxData(u64),
-    /// `0x11` — §10.3's stream-level credit grant.
+    /// `0x11` — a stream-level credit grant.
     MaxStreamData(MaxStreamData),
-    /// `0x12` — §10.4's cumulative bidirectional stream allowance.
+    /// `0x12` — the cumulative bidirectional stream allowance.
     MaxStreamsBidi(u64),
-    /// `0x13` — §10.4's cumulative unidirectional stream allowance.
+    /// `0x13` — the cumulative unidirectional stream allowance.
     MaxStreamsUni(u64),
-    /// `0x1a` — §7.3's return-routability challenge, eight opaque bytes.
-    /// Ack-eliciting. **[ruling 208]**
+    /// `0x1a` — a return-routability challenge, eight opaque bytes.
+    /// Ack-eliciting.
     PathChallenge([u8; 8]),
     /// `0x1b` — `0x1a`'s eight bytes, echoed verbatim. Ack-eliciting.
-    /// **[ruling 208]**
     PathResponse([u8; 8]),
-    /// `0x1c` — §15's teardown signal.
+    /// `0x1c` — the teardown signal.
     Close(Close),
-    /// `0x30`/`0x31` — §11's unreliable payload. §8.4.
+    /// `0x30`/`0x31` — an unreliable payload.
     Datagram(Datagram),
 }
 
 impl Frame {
-    /// This frame's §8.3 type code.
+    /// This frame's type code.
     pub(crate) fn type_code(&self) -> u64 {
         match self {
             Frame::Padding => constants::FRAME_PADDING,
@@ -135,7 +118,7 @@ impl Frame {
         }
     }
 
-    /// Whether this frame is ack-eliciting (§8.3's column).
+    /// Whether this frame is ack-eliciting.
     pub(crate) fn is_ack_eliciting(&self) -> bool {
         is_ack_eliciting(self.type_code())
     }
@@ -151,8 +134,8 @@ impl Frame {
                 1 + varint_len(*max)
             }
             Frame::MaxStreamData(grant) => 1 + grant.body_len(),
-            // **[ruling 208]** Nine bytes, fixed: the one-byte type code
-            // (both codes are far below 64, §8.1) and eight opaque bytes
+            // Nine bytes, fixed: the one-byte type code
+            // (both codes are far below 64) and eight opaque bytes
             // with no length prefix.
             Frame::PathChallenge(_) | Frame::PathResponse(_) => 1 + PATH_CHALLENGE_LEN,
             Frame::Close(close) => 1 + close.body_len(),
@@ -160,14 +143,13 @@ impl Frame {
         }
     }
 
-    /// Whether this frame extends to the end of the plaintext — §8.5's
-    /// *"at most one … per packet, in final position"*.
+    /// Whether this frame extends to the end of the plaintext — at most one
+    /// per packet, in final position (`docs/spec/08-frames.md` FR-6).
     ///
     /// Two frame types can wear the form and [`Packing`] enforces the rule
     /// for both from here, which is why the check is a property of the
-    /// **frame** and never of a fill loop: slice 6 adds DATAGRAM as a second
-    /// contributor to stage 3, and a duplicated check is the one that
-    /// drifts.
+    /// **frame** and never of a fill loop: a duplicated check is the one
+    /// that drifts.
     pub(crate) fn extends_to_end(&self) -> bool {
         match self {
             Frame::Stream(s) => !s.len_present,
@@ -176,10 +158,10 @@ impl Frame {
         }
     }
 
-    /// Append this frame's wire encoding to `out`. §8.4.
+    /// Append this frame's wire encoding to `out`.
     ///
-    /// The type code is a varint like every other field (§8.1), and every
-    /// code in §8.3's table is below 64, so each occupies one byte.
+    /// The type code is a varint like every other field, and every code in
+    /// the frame table is below 64, so each occupies one byte.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         varint::encode(
             VarInt::new(self.type_code()).expect("§8.3's type codes are all far below 2⁶² − 1"),
@@ -203,17 +185,17 @@ impl Frame {
     }
 }
 
-/// §8.4's DATAGRAM — §11's unreliable payload, in its two forms.
+/// A DATAGRAM frame — an unreliable payload, in its two forms.
 ///
 /// `type(0x30) ‖ data(to the end of the plaintext)` or
 /// `type(0x31) ‖ length ‖ data`.
 ///
 /// **The `0x30` form is not an optimisation.** `MAX_DATAGRAM_PAYLOAD` is
-/// 1169 = `MAX_PLAINTEXT` − 1 and is *defined by* that form (§11.2): the
-/// same payload as `0x31` needs `1 + 2 + 1169 = 1172` bytes and does not
-/// fit a packet at all, so a build emitting only `0x31` can never send the
-/// ratified maximum — and the failure is silent, the datagram simply never
-/// fitting and eventually being evicted (ruling 155).
+/// 1169 = `MAX_PLAINTEXT` − 1 and is *defined by* that form
+/// (`docs/spec/11-datagrams.md` DG-2): the same payload as `0x31` needs
+/// `1 + 2 + 1169 = 1172` bytes and does not fit a packet at all, so a build
+/// emitting only `0x31` can never send the maximum — and the failure is
+/// silent, the datagram simply never fitting and eventually being evicted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Datagram {
     /// The payload.
@@ -225,7 +207,7 @@ pub(crate) struct Datagram {
 }
 
 impl Datagram {
-    /// The type code, with §8.4's one flag bit applied.
+    /// The type code, with the one flag bit applied.
     pub(crate) fn type_code(&self) -> u64 {
         if self.len_present {
             constants::FRAME_DATAGRAM_LEN
@@ -251,8 +233,8 @@ impl Datagram {
 
     /// Parse a DATAGRAM body. `ty` carries the LEN bit.
     ///
-    /// §8.4's second structural error — *"a `0x30` frame that is not the
-    /// packet's final frame"* — is **not decidable here** and is not
+    /// The structural error *"a `0x30` frame that is not the packet's final
+    /// frame"* is **not decidable here** and is not
     /// attempted here: a `0x30` body consumes the remainder by definition,
     /// so after this returns the cursor is at the end and the loop
     /// terminates. See [`parse`] for where the check would have to live and
@@ -273,12 +255,12 @@ impl Datagram {
     }
 }
 
-/// §8.4's RESET_STREAM: `type(0x04) ‖ stream_id ‖ error_code ‖ final_size`.
+/// A RESET_STREAM frame: `type(0x04) ‖ stream_id ‖ error_code ‖ final_size`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResetStream {
     /// The stream being abandoned.
     pub(crate) id: StreamId,
-    /// §9.6's application code.
+    /// The application's error code.
     pub(crate) error_code: u64,
     /// The number of bytes the stream would have carried.
     pub(crate) final_size: u64,
@@ -311,7 +293,7 @@ impl ResetStream {
     }
 }
 
-/// §8.4's STREAM frame — the labelled byte range of §9.5.
+/// A STREAM frame — a labelled byte range.
 ///
 /// The three flag bits are carried explicitly rather than derived, so a
 /// parse-then-encode round trip is byte-identical for any frame a peer sent:
@@ -328,7 +310,7 @@ pub(crate) struct Stream {
     /// Whether the `LEN` bit is set. When clear the data extends to the end
     /// of the plaintext.
     pub(crate) len_present: bool,
-    /// §9.5: FIN pins the final size as this frame's end offset.
+    /// FIN pins the final size as this frame's end offset.
     pub(crate) fin: bool,
     /// The bytes.
     pub(crate) data: Vec<u8>,
@@ -338,11 +320,11 @@ impl Stream {
     /// A frame this implementation emits: `LEN` always present, `OFF` only
     /// when it carries information.
     ///
-    /// slither never emits the `¬LEN` form. §8.5 bounds it (*"at most
-    /// one"*) rather than requiring it, and the one or two bytes it saves
-    /// are not worth a stage-ordering hazard that only misfires once slice 6
-    /// adds a second fill contributor. [`Packing`] still enforces the rule,
-    /// so slice 6 inherits it rather than rebuilding it.
+    /// This implementation never emits the `¬LEN` form. The protocol bounds
+    /// it (at most one per packet) rather than requiring it, and the one or
+    /// two bytes it saves are not worth a stage-ordering hazard when a
+    /// second frame type competes for the final position. [`Packing`] still
+    /// enforces the rule.
     pub(crate) fn new(id: StreamId, offset: u64, data: Vec<u8>, fin: bool) -> Self {
         Self {
             id,
@@ -354,7 +336,7 @@ impl Stream {
         }
     }
 
-    /// The type code with §8.4's three flag bits applied.
+    /// The type code with the three flag bits applied.
     pub(crate) fn type_code(&self) -> u64 {
         let mut ty = constants::FRAME_STREAM_BASE;
         if self.off_present {
@@ -409,8 +391,8 @@ impl Stream {
             let len = usize::try_from(len).map_err(|_| Structural::LengthOverrun)?;
             cursor.bytes(len)?.to_vec()
         } else {
-            // §8.4: *"the data extends to the end of the plaintext, and the
-            // frame must be the packet's final frame."* Consuming the rest
+            // The data extends to the end of the plaintext, and the frame
+            // must be the packet's final frame. Consuming the rest
             // is what makes the second clause hold by construction — see
             // this module's docs on the sender-side rule it really is.
             let rest = cursor.rest().to_vec();
@@ -418,8 +400,8 @@ impl Stream {
             rest
         };
 
-        // §8.4: *"`offset + length` exceeding 2⁶² − 1"* is structural. Every
-        // downstream comparison in §9/§10 is then inside the varint domain.
+        // `offset + length` exceeding 2⁶² − 1 is structural. Every
+        // downstream comparison is then inside the varint domain.
         let end = offset
             .checked_add(data.len() as u64)
             .filter(|end| *end <= VarInt::MAX_VALUE)
@@ -440,7 +422,7 @@ impl Stream {
     }
 }
 
-/// §8.4's MAX_STREAM_DATA: `type(0x11) ‖ stream_id ‖ max`.
+/// A MAX_STREAM_DATA frame: `type(0x11) ‖ stream_id ‖ max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MaxStreamData {
     /// The stream the grant applies to.
@@ -467,12 +449,12 @@ impl MaxStreamData {
     }
 }
 
-/// §8.4's ACK, as its wire fields.
+/// An ACK frame, as its wire fields.
 ///
-/// Held verbatim rather than as a decoded range set: slice 3 is the codec
-/// and a round trip must be byte-identical. §12's semantics — what an ACK
-/// means, when one is owed, how one is derived from §7.2's window — are
-/// slice 5's.
+/// Held verbatim rather than as a decoded range set, so a round trip is
+/// byte-identical. What an ACK means, when one is owed and how one is
+/// derived from the receive window are the recovery layer's concern
+/// (`docs/spec/12-recovery.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ack {
     /// The largest counter this ACK acknowledges.
@@ -488,7 +470,7 @@ pub(crate) struct Ack {
 
 impl Ack {
     /// The acknowledged counter ranges, **newest-first, descending** —
-    /// §12.2's construction order, read back.
+    /// the order in which an ACK is constructed, read back.
     ///
     /// Only meaningful on an ACK that has been validated by [`parse`] or
     /// built from a validated window; [`Ack::validate`] is what excludes
@@ -505,7 +487,7 @@ impl Ack {
         out
     }
 
-    /// §8.4's two structural error cases for ACK.
+    /// The two structural error cases for ACK.
     ///
     /// *"`range_count` > `MAX_ACK_RANGES` (64); any range descending below
     /// counter zero."* The descent is QUIC's: each additional pair starts
@@ -531,7 +513,7 @@ impl Ack {
         Ok(())
     }
 
-    /// The encoded length in bytes, type code included — §12.2's
+    /// The encoded length in bytes, type code included — the
     /// packet-capacity truncation measures with this after every candidate
     /// pair, because a `(gap, range)` pair's own width depends on its
     /// values.
@@ -594,10 +576,10 @@ impl Ack {
     }
 }
 
-/// §8.4's CLOSE.
+/// A CLOSE frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Close {
-    /// §15.3's registry code, or an application code ≥ `0x10`.
+    /// A protocol error code, or an application code ≥ `0x10`.
     pub(crate) code: u64,
     /// At most [`CLOSE_REASON_MAX`](crate::constants::CLOSE_REASON_MAX)
     /// bytes. SHOULD be UTF-8, carried as bytes.
@@ -608,19 +590,16 @@ impl Close {
     /// A CLOSE, with `reason` truncated to `CLOSE_REASON_MAX` and `code`
     /// capped at the varint maximum.
     ///
-    /// §8.4: *"an implementation must not be able to **produce** the
-    /// over-length case it must kill on receipt."* §16.2 truncates at the
-    /// handle; truncating here as well means no path through the core can
-    /// build one, including the handle-free core tests.
+    /// An implementation must not be able to **produce** the over-length
+    /// case it must kill on receipt. The handle truncates; truncating here
+    /// as well means no path through the core can build one, including the
+    /// handle-free core tests.
     ///
-    /// The `code` cap is **ruling 86**, and it lives here rather than in
-    /// the encoder for one reason: it is the same rule as `reason`'s and
-    /// belongs beside it. §16.2's `close(code: u64, …)` takes a bare
-    /// `u64`, so a caller can hand it a value no varint encodes; §8.1's
-    /// stated-consequence list named ACK `largest`, stream offsets and
-    /// final sizes and **omitted this one** until ruling 86 added it.
+    /// The `code` cap lives here rather than in the encoder because it is
+    /// the same rule as `reason`'s and belongs beside it. `close()` takes a
+    /// bare `u64`, so a caller can hand it a value no varint encodes.
     /// Capping rather than refusing keeps `close()` infallible, which
-    /// §15.2's teardown requires.
+    /// teardown requires.
     pub(crate) fn new(code: u64, reason: &[u8]) -> Self {
         let n = reason.len().min(constants::CLOSE_REASON_MAX);
         Self {
@@ -655,16 +634,17 @@ impl Close {
     }
 }
 
-/// §8.2's structural failure class — a **signalled death**.
+/// The structural failure class — a **signalled death**
+/// (`docs/spec/08-frames.md` FR-2).
 ///
 /// Every variant is answered identically on the wire: one trace on
 /// `slither::frames`, CLOSE with `PROTOCOL_VIOLATION`, the closing state,
 /// and `ConnectionLost::ProtocolViolation { code }`. The variants exist for
-/// the trace, which is operator-visible contract (§18.2) — not for a
+/// the trace, which operators rely on — not for a
 /// per-case behaviour, of which there is exactly one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Structural {
-    /// A type code outside §8.3's table, or one reserved (`0x05`) or not
+    /// A type code outside the frame table, or one reserved (`0x05`) or not
     /// implemented by this build.
     #[error("unknown frame type {0:#x}")]
     UnknownType(u64),
@@ -683,46 +663,45 @@ pub(crate) enum Structural {
     /// CLOSE's `reason_len` exceeded `CLOSE_REASON_MAX`.
     #[error("CLOSE reason_len {0} exceeds CLOSE_REASON_MAX")]
     CloseReasonTooLong(u64),
-    /// A STREAM frame's `offset + length` exceeded 2⁶² − 1. §8.4.
+    /// A STREAM frame's `offset + length` exceeded 2⁶² − 1.
     #[error("a STREAM frame's offset + length exceeds 2⁶² − 1")]
     StreamOffsetOverflow,
     /// MAX_STREAMS' `max` exceeded 2⁶⁰ — unrepresentable as a stream index.
-    /// §8.4. The boundary is `>`, not `≥`.
+    /// The boundary is `>`, not `≥`.
     #[error("MAX_STREAMS max {0} exceeds 2⁶⁰")]
     MaxStreamsTooLarge(u64),
-    /// §8.4's *"a `0x30` frame that is not the packet's final frame"* — a
-    /// frame followed something that extends to the end of the plaintext.
+    /// *A `0x30` frame that is not the packet's final frame* — a frame
+    /// followed something that extends to the end of the plaintext.
     ///
     /// **Unreachable against this parser, and minted anyway.** An
     /// extends-to-end body consumes the remainder *by definition*, so a
     /// following frame is absorbed into its data and is unobservable: the
-    /// error §8.4 states on the receiver is really a **sender**
-    /// prohibition wearing a receiver's clothes (`PLAN-6.md` §6 U-3, §7
-    /// C-6). It exists so the rule is nameable in the trace §18.2 makes
-    /// operator contract, and so the day a body parser gains a bound the
+    /// error stated on the receiver is really a **sender** prohibition
+    /// wearing a receiver's clothes. It exists so the rule is nameable in
+    /// the trace, and so the day a body parser gains a bound the
     /// guard is already the thing that fires.
     #[error("a frame follows one that extends to the end of the plaintext")]
     TrailingFrame,
 }
 
-/// §8.2's parse phase: the **whole** plaintext, applying nothing.
+/// The parse phase: the **whole** plaintext, applying nothing.
 ///
-/// The caller applies the returned frames only if this returns `Ok` —
-/// §8.2: *"Nothing from the packet is applied (no ACK scheduling, no state
-/// change beyond the already-performed replay mark)."*
+/// The caller applies the returned frames only if this returns `Ok`:
+/// nothing from the packet is applied (no ACK scheduling, no state change
+/// beyond the already-performed replay mark) when parsing fails
+/// (`docs/spec/08-frames.md` FR-2).
 ///
-/// An empty plaintext never reaches here: it is §3.4's keepalive and
-/// bypasses the frame layer entirely. Passing one in yields an empty frame
-/// list rather than an error, because "no frames" is not a structural
-/// failure — the short-circuit belongs at the receive path, where §3.4 puts
-/// it, and is not duplicated here as a second opinion.
+/// An empty plaintext never reaches here: it is a keepalive and bypasses
+/// the frame layer entirely (`docs/spec/07-session.md` SE-5). Passing one
+/// in yields an empty frame list rather than an error, because "no frames"
+/// is not a structural failure — the short-circuit belongs at the receive
+/// path and is not duplicated here as a second opinion.
 pub(crate) fn parse(plaintext: &[u8]) -> Result<Vec<Frame>, Structural> {
     let mut frames = Vec::new();
     let mut cursor = Cursor::new(plaintext);
 
     while !cursor.is_empty() {
-        // §8.5: *"at most one extends-to-end frame … in final position"*.
-        // Reaching here with one already parsed means a frame followed it.
+        // At most one extends-to-end frame, in final position. Reaching here with one already parsed means a frame followed it.
         //
         // **This is dead by construction and deliberately written.** Both
         // extends-to-end bodies (¬LEN STREAM and `0x30` DATAGRAM) consume
@@ -733,7 +712,7 @@ pub(crate) fn parse(plaintext: &[u8]) -> Result<Vec<Frame>, Structural> {
         if frames.last().is_some_and(Frame::extends_to_end) {
             return Err(Structural::TrailingFrame);
         }
-        // The type code is itself a varint (§8.1, §8.3's note on the gaps).
+        // The type code is itself a varint (`docs/spec/08-frames.md` FR-1).
         let ty = cursor.varint()?;
         let frame = match ty {
             constants::FRAME_PADDING => Frame::Padding,
@@ -761,10 +740,10 @@ pub(crate) fn parse(plaintext: &[u8]) -> Result<Vec<Frame>, Structural> {
             }
             constants::FRAME_MAX_STREAMS_BIDI | constants::FRAME_MAX_STREAMS_UNI => {
                 let max = cursor.varint()?;
-                // §8.4's one structural error for MAX_STREAMS. The boundary
-                // is `>`, not `≥`: §10.4's *"opening stream index `i`
-                // requires cumulative limit > `i`"* makes 2⁶⁰ exactly the
-                // limit that admits the largest representable index.
+                // The one structural error for MAX_STREAMS. The boundary is
+                // `>`, not `≥`: opening stream index `i` requires a
+                // cumulative limit > `i`, which makes 2⁶⁰ exactly the limit
+                // that admits the largest representable index.
                 if max > super::stream_id::MAX_STREAMS_CEILING {
                     return Err(Structural::MaxStreamsTooLarge(max));
                 }
@@ -774,12 +753,11 @@ pub(crate) fn parse(plaintext: &[u8]) -> Result<Vec<Frame>, Structural> {
                     Frame::MaxStreamsUni(max)
                 }
             }
-            // **[ruling 208]** §8.4: *"fewer than 8 bytes remain in the
-            // plaintext after the type byte"* is the **only** structural
-            // error either frame has, and it is the existing
-            // [`Structural::LengthOverrun`] — §8.2 answers every structural
-            // failure identically and the variants exist for the trace, so a
-            // new one would be an invention. Exactly eight bytes are taken:
+            // Fewer than 8 bytes remaining after the type byte is the **only**
+            // structural error either frame has, and it is the existing
+            // [`Structural::LengthOverrun`] — every structural failure is
+            // answered identically and the variants exist for the trace, so
+            // a new one would add nothing. Exactly eight bytes are taken:
             // a ninth belongs to the next frame, not to this one.
             ty @ (constants::FRAME_PATH_CHALLENGE | constants::FRAME_PATH_RESPONSE) => {
                 let mut value = [0u8; PATH_CHALLENGE_LEN];
@@ -800,8 +778,8 @@ pub(crate) fn parse(plaintext: &[u8]) -> Result<Vec<Frame>, Structural> {
                 cursor.advance(used);
                 Frame::Datagram(datagram)
             }
-            // Everything else — §8.3's `0x05` reserved row and any code
-            // outside the table — is §8.2's unknown type.
+            // Everything else — the reserved `0x05` and any code outside the
+            // table — is an unknown type.
             other => return Err(Structural::UnknownType(other)),
         };
         frames.push(frame);
@@ -810,23 +788,22 @@ pub(crate) fn parse(plaintext: &[u8]) -> Result<Vec<Frame>, Structural> {
     Ok(frames)
 }
 
-/// Whether a packet carrying these frames is ack-eliciting (§8.7).
+/// Whether a packet carrying these frames is ack-eliciting.
 ///
-/// *"A packet is ack-eliciting iff it contains at least one ack-eliciting
-/// frame."*
+/// A packet is ack-eliciting iff it contains at least one ack-eliciting
+/// frame (`docs/spec/08-frames.md` FR-7).
 pub(crate) fn packet_is_ack_eliciting(frames: &[Frame]) -> bool {
     frames.iter().any(Frame::is_ack_eliciting)
 }
 
-/// §8.3's ack-eliciting column, as a pure function of the type code.
+/// The ack-eliciting column of the frame table (`docs/spec/08-frames.md`
+/// FR-3), as a pure function of the type code.
 ///
-/// Table-driven over **all fourteen rows** — §8.3's twelve plus ruling
-/// 208's `PATH_CHALLENGE`/`PATH_RESPONSE` — including the types this slice
-/// cannot construct; see the module docs for why that is the only way this
-/// is testable at all.
+/// Table-driven over **all fourteen rows**, including any type the parser
+/// cannot construct; see the module docs.
 ///
 /// A code outside the table is not ack-eliciting because it is not a frame:
-/// receiving one is §8.2's structural failure and the packet is never
+/// receiving one is a structural failure and the packet is never
 /// applied. The answer here is unreachable for such a code and is `false`
 /// rather than a panic, because a panic reachable from a received packet is
 /// the wrong failure for a transport.
@@ -841,9 +818,8 @@ pub(crate) fn is_ack_eliciting(ty: u64) -> bool {
         | constants::FRAME_MAX_STREAM_DATA
         | constants::FRAME_MAX_STREAMS_BIDI
         | constants::FRAME_MAX_STREAMS_UNI => true,
-        // **[ruling 208]** Load-bearing twice over (§8.4): it is what puts
-        // the challenge in the sent map so §7.3's death clock arms on it,
-        // and it is what makes the response elicit the peer's own ACK.
+        // Load-bearing twice over: it is what puts the challenge in the
+        // sent map so the path-validation death clock arms on it, and it is what makes the response elicit the peer's own ACK.
         constants::FRAME_PATH_CHALLENGE | constants::FRAME_PATH_RESPONSE => true,
         constants::FRAME_CLOSE => false,
         constants::FRAME_DATAGRAM | constants::FRAME_DATAGRAM_LEN => true,
@@ -851,11 +827,11 @@ pub(crate) fn is_ack_eliciting(ty: u64) -> bool {
     }
 }
 
-/// §8.7's three retransmission classes.
+/// The three retransmission classes (`docs/spec/08-frames.md` FR-7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Retransmission {
     /// STREAM: un-ACKed sub-ranges return to the pending set and are
-    /// re-framed on fresh counters.
+    /// re-framed on fresh packet numbers.
     Ranges,
     /// The frame's *identity* re-queues and carries the freshest value.
     Regenerate,
@@ -864,11 +840,11 @@ pub(crate) enum Retransmission {
     Never,
 }
 
-/// §8.3's retransmission column, as a pure function of the type code.
+/// The retransmission column of the frame table, as a pure function of the
+/// type code.
 ///
-/// `None` for a code outside the table, and for `0x05` — which §8.3 marks
-/// reserved with a `—` in every column, so answering for it would be an
-/// invention.
+/// `None` for a code outside the table, and for the reserved `0x05`, which
+/// has no row to answer for.
 pub(crate) fn retransmission(ty: u64) -> Option<Retransmission> {
     match ty {
         constants::FRAME_PADDING | constants::FRAME_PING | constants::FRAME_ACK => {
@@ -880,55 +856,49 @@ pub(crate) fn retransmission(ty: u64) -> Option<Retransmission> {
         | constants::FRAME_MAX_STREAM_DATA
         | constants::FRAME_MAX_STREAMS_BIDI
         | constants::FRAME_MAX_STREAMS_UNI => Some(Retransmission::Regenerate),
-        // **[ruling 208]** `never` — **plus a standing obligation** (§8.7,
-        // ruling 212(d)). Neither frame is ever re-queued by loss
-        // detection: the challenge is re-offered by §7.3's pump for as long
-        // as the arming stands, and a lost response is asked for again by
-        // the peer's still-standing challenge. "Never retransmitted" here
-        // does not mean "sent once and lost forever", which §7.3's
-        // no-deadlock argument could not survive.
+        // `never` — **plus a standing obligation**. Neither frame is ever
+        // re-queued by loss detection: the challenge is re-offered by the
+        // pump for as long as the arming stands, and a lost response is asked
+        // for again by the peer's still-standing challenge. "Never
+        // retransmitted" here does not mean "sent once and lost forever",
+        // which the path-validation no-deadlock argument could not survive.
         constants::FRAME_PATH_CHALLENGE | constants::FRAME_PATH_RESPONSE => {
             Some(Retransmission::Never)
         }
-        // §8.7 lists CLOSE under `never`; §8.3's column calls the same
-        // thing "linger rule (§15.2)". They agree: CLOSE is never
-        // *loss*-retransmitted, and the linger's reply is a separate
-        // mechanism that does not run through loss recovery.
+        // CLOSE is never *loss*-retransmitted; the linger's reply
+        // (`docs/spec/13-close.md` CL-1) is a separate mechanism that does
+        // not run through loss recovery.
         constants::FRAME_CLOSE => Some(Retransmission::Never),
         constants::FRAME_DATAGRAM | constants::FRAME_DATAGRAM_LEN => Some(Retransmission::Never),
         _ => None,
     }
 }
 
-/// §8.5's packing order, expressed as stages that can only run forwards.
+/// The packing order (`docs/spec/08-frames.md` FR-6), expressed as stages
+/// that can only run forwards.
 ///
-/// *"Within a packet the sender packs in this order: the ACK first (if
-/// owed), then control frames — **[AMENDED 2026/08/16 — ruling 208]**
-/// `PATH_RESPONSE` and `PATH_CHALLENGE` **first among the control frames**,
-/// then credit grants, RESET_STREAM, CLOSE — then STREAM and DATAGRAM fill,
-/// then PING last if a probe still owes ack-eliciting content."*
+/// Within a packet the sender packs the ACK first (if owed), then control
+/// frames — `PATH_RESPONSE` and `PATH_CHALLENGE` **first among the control
+/// frames**, then credit grants, RESET_STREAM, CLOSE — then STREAM and
+/// DATAGRAM fill, then PING last if a probe still owes ack-eliciting
+/// content.
 ///
-/// **§8.5 and §7.3's priority order answer different questions.** §8.5
-/// decides byte placement inside a packet whose size is already settled;
-/// §7.3 decides which class of output gets a scarce budget at all. That is
-/// why the path frames sit inside stage 2 here while ranking above the pure
-/// ACK there: a packet carrying both carries both.
-///
-/// Slice 3 has three of those stages' contents (ACK, CLOSE, PING). The
-/// missing middle is slice 4's STREAM fill and slice 6's DATAGRAM fill:
-/// they insert a stage here, between [`control`](Packing::control) and
-/// [`ping`](Packing::ping), rather than rewriting the order.
+/// **Byte placement and output priority answer different questions.** The
+/// order decides byte placement inside a packet whose size is already
+/// settled; the path-validation rules decide which class of output gets a
+/// scarce budget at all. That is why the path frames sit inside the control
+/// stage here while ranking above the pure ACK there: a packet carrying both
+/// carries both. The fill stage sits between [`control`](Packing::control)
+/// and [`ping`](Packing::ping).
 pub(crate) struct Packing {
     frames: Vec<Frame>,
     used: usize,
     budget: usize,
     stage: Stage,
-    /// §8.5's *"at most one extends-to-end frame … per packet, in final
-    /// position"*.
+    /// At most one extends-to-end frame per packet, in final position.
     ///
-    /// **§12.3's seam:** the rule is a property of the **stage**, not of
-    /// STREAM. Slice 6 adds DATAGRAM as a second contributor to the same
-    /// stage; a check living in the stream fill loop would be duplicated
+    /// The rule is a property of the **stage**, not of STREAM: DATAGRAM is a
+    /// second contributor to the same stage, and a check living in the stream fill loop would be duplicated
     /// there, and the duplicate would be the one that drifts.
     extends_to_end: bool,
 }
@@ -942,23 +912,23 @@ enum Stage {
 }
 
 impl Packing {
-    /// A packet plan with `MAX_PLAINTEXT` of room (§8.6).
+    /// A packet plan with `MAX_PLAINTEXT` of room.
     pub(crate) fn new() -> Self {
         Self::bounded(constants::MAX_PLAINTEXT)
     }
 
-    /// A packet plan bounded by something **smaller** than §8.6's budget.
+    /// A packet plan bounded by something **smaller** than `MAX_PLAINTEXT`.
     ///
-    /// **[ruling 203]** §7.3's remaining anti-amplification room is the one
-    /// such bound today. The pump sizes what it *builds* to what the budget
+    /// The remaining anti-amplification room is the one such bound today
+    /// (`docs/spec/07-session.md` SE-7). The pump sizes what it *builds* to what the budget
     /// will admit instead of building at full size and discovering the
     /// refusal, because a refusal is a **hold**: the packet that would have
     /// escaped the budget in one round trip is the one the full-size build
     /// never emits.
     ///
-    /// `budget` is a **plaintext** length — ruling 207(c)'s units, not the
-    /// datagram's — and is clamped to `MAX_PLAINTEXT`, so this can only ever
-    /// shrink a packet and never widen §8.6's bound.
+    /// `budget` is a **plaintext** length, not the datagram's, and is clamped
+    /// to `MAX_PLAINTEXT`, so this can only ever shrink a packet and never
+    /// widen that bound.
     pub(crate) fn bounded(budget: usize) -> Self {
         Self {
             frames: Vec::new(),
@@ -969,7 +939,7 @@ impl Packing {
         }
     }
 
-    /// Stage 1 — the ACK, if one is owed (§12.3).
+    /// Stage 1 — the ACK, if one is owed.
     pub(crate) fn ack(&mut self, ack: Ack) -> bool {
         self.push(Stage::Ack, Frame::Ack(ack))
     }
@@ -979,12 +949,12 @@ impl Packing {
         self.push(Stage::Control, frame)
     }
 
-    /// Stage 2, **first among the control frames** — §7.3's challenge.
+    /// Stage 2, **first among the control frames** — the path challenge.
     ///
-    /// **[ruling 208, §8.5 as amended]** *"Packing the path frames ahead of
-    /// every other control frame is what keeps the frame that **ends** the
-    /// scarcity inside the packet the scarcity allowed, rather than trimmed
-    /// out of it by a credit grant."* It is emphatically **not**
+    /// Packing the path frames ahead of every other control frame is what
+    /// keeps the frame that **ends** the scarcity inside the packet the
+    /// scarcity allowed, rather than trimmed out of it by a credit grant. It
+    /// is emphatically **not**
     /// [`Stage::Ping`]: that stage is last, and under a room clamped near
     /// 39 bytes, last is nowhere.
     ///
@@ -999,24 +969,24 @@ impl Packing {
         self.push(Stage::Control, Frame::PathResponse(value))
     }
 
-    /// Stage 3 — the STREAM and DATAGRAM fill (§8.5).
+    /// Stage 3 — the STREAM and DATAGRAM fill.
     pub(crate) fn fill(&mut self, frame: Frame) -> bool {
         self.push(Stage::Fill, frame)
     }
 
-    /// Stage 3 — one DATAGRAM, in whichever of §8.4's two forms fits.
+    /// Stage 3 — one DATAGRAM, in whichever of its two forms fits.
     ///
     /// `false` leaves `data` unpacked and this packet untouched; the caller
     /// keeps it queued for the next one.
     ///
-    /// **The form is chosen, not fixed** (ruling 155, `PLAN-6.md` §4.2):
+    /// **The form is chosen, not fixed:**
     ///
     /// 1. `0x31` when the length varint also fits — it leaves the packet
     ///    open, so the STREAM fill can still use the remaining room;
     /// 2. otherwise `0x30`, which extends to the end and therefore closes
-    ///    the packet. This branch is what makes the ratified maximum
-    ///    reachable at all: 1169 bytes need `1 + 2 + 1169 = 1172 >
-    ///    MAX_PLAINTEXT` in the `0x31` form (§11.2), so a build without it
+    ///    the packet. This branch is what makes the maximum reachable at
+    ///    all: 1169 bytes need `1 + 2 + 1169 = 1172 > MAX_PLAINTEXT` in the
+    ///    `0x31` form (`docs/spec/11-datagrams.md` DG-2), so a build without it
     ///    silently never sends a maximum-size datagram;
     /// 3. otherwise nothing fits and the datagram waits.
     ///
@@ -1051,7 +1021,7 @@ impl Packing {
         self.push(Stage::Ping, Frame::Ping)
     }
 
-    /// Bytes still available under §8.6's budget.
+    /// Bytes still available under the budget.
     pub(crate) fn room(&self) -> usize {
         self.budget.saturating_sub(self.used)
     }
@@ -1062,11 +1032,10 @@ impl Packing {
     /// **The two answers are opposites and a caller must not collapse
     /// them** — `None` is *"no frame of any size fits"*, `Some(0)` is *"a
     /// frame fits, with no payload"*, which is reachable only at
-    /// `room() == fixed + 1` and is exactly the width of §9.5's empty
-    /// FIN-bearing frame. **[ruling 257]** `Streams::fill` read them
-    /// through `unwrap_or(0)` and guarded only the second, so a bare FIN
-    /// against a full packet was built and handed to
-    /// [`fill`](Packing::fill), which could only refuse it.
+    /// `room() == fixed + 1` and is exactly the width of an empty
+    /// FIN-bearing frame. Reading both through `unwrap_or(0)` and guarding
+    /// only the second would build a bare FIN against a full packet and
+    /// hand it to [`fill`](Packing::fill), which could only refuse it.
     ///
     /// Written here because the length varint's own width depends on the
     /// payload length it describes — the one place in the codec where a
@@ -1081,7 +1050,7 @@ impl Packing {
     /// (`0x30`) DATAGRAM, chosen only when `varint_len(n) + n > body`, so
     /// it always leaves `body - n < varint_len(n) <= 2` bytes — below the
     /// `fixed >= 2` of any STREAM frame, which makes this return `None`
-    /// anyway. **[ruling 257]** Add a third extends-to-end contributor, or
+    /// anyway. Add a third extends-to-end contributor, or
     /// start emitting the ¬LEN STREAM form
     /// [`Stream::new`](Stream::new) declines, and that accident stops
     /// holding: the flag must then move into this query rather than being
@@ -1129,7 +1098,7 @@ impl Packing {
         );
         self.stage = stage;
 
-        // §8.5: an extends-to-end frame is final, so nothing may follow it,
+        // An extends-to-end frame is final, so nothing may follow it,
         // and there is at most one.
         if self.extends_to_end {
             return false;
@@ -1152,7 +1121,7 @@ impl Packing {
 
 /// A parse cursor over the plaintext.
 ///
-/// Every overrun check in §8.2's structural class lives here, so no frame
+/// Every overrun check in the structural class lives here, so no frame
 /// parser above rewrites one and gets it wrong once.
 struct Cursor<'a> {
     buf: &'a [u8],
@@ -1200,11 +1169,8 @@ impl<'a> Cursor<'a> {
 ///
 /// Values above 2⁶² − 1 are saturated rather than refused: every field
 /// slither *produces* is either a counter, a length bounded by
-/// `MAX_PLAINTEXT`, or an application-chosen CLOSE code, and §16.2's
-/// `close(code, reason)` takes a bare `u64` with no documented cap. See
-/// `.slices/03-skeleton/IMPLEMENTATION.md` — §8.1's "stated consequence"
-/// list names ACK `largest`, stream offsets and final sizes, and omits the
-/// CLOSE code.
+/// `MAX_PLAINTEXT`, or an application-chosen CLOSE code, and
+/// `close(code, reason)` takes a bare `u64` with no documented cap.
 fn to_varint(v: u64) -> VarInt {
     VarInt::new(v).unwrap_or(VarInt::MAX)
 }
@@ -1241,7 +1207,7 @@ mod tests {
         assert_eq!(bytes, vec![0x01]);
     }
 
-    /// **[ruling 208]** §8.4's two fixed-width frames: nine bytes each, the
+    /// The two fixed-width path frames: nine bytes each, the
     /// eight opaque bytes carried verbatim and in order.
     #[test]
     fn the_path_frames_round_trip_as_nine_fixed_bytes() {
@@ -1257,7 +1223,7 @@ mod tests {
         }
     }
 
-    /// §8.4: "any number may appear anywhere" — before, between and after.
+    /// Any number may appear anywhere — before, between and after.
     #[test]
     fn padding_may_appear_anywhere() {
         let plaintext = vec![0x00, 0x00, 0x01, 0x00, 0x01, 0x00];
@@ -1302,7 +1268,7 @@ mod tests {
         );
     }
 
-    /// §8.4: `close()` truncates at the handle — and the core must not be
+    /// `close()` truncates at the handle — and the core must not be
     /// able to produce the over-length case it kills on receipt.
     #[test]
     fn close_new_truncates_at_close_reason_max() {
@@ -1362,7 +1328,7 @@ mod tests {
         assert_eq!(round_trip(&Frame::Ack(ack.clone())), vec![Frame::Ack(ack)]);
     }
 
-    /// §12.2's newest-first descending order, read back off the wire.
+    /// The newest-first descending order, read back off the wire.
     #[test]
     fn ack_ranges_are_descending_and_newest_first() {
         let ack = Ack {
@@ -1432,8 +1398,8 @@ mod tests {
         assert_eq!(parse(&bytes).unwrap_err(), Structural::VarintOverrun);
     }
 
-    /// §8.3's `0x05` is reserved, "not implemented: like any unknown type,
-    /// receiving it is a structural failure".
+    /// `0x05` is reserved: like any unknown type, receiving it is a
+    /// structural failure.
     #[test]
     fn the_reserved_type_is_an_unknown_type() {
         assert_eq!(
@@ -1444,7 +1410,7 @@ mod tests {
 
     /// `0x3f` is one byte and unassigned; `0x7f` is the first byte of a
     /// **two**-byte varint (prefix `01`), so on its own it is a truncated
-    /// varint rather than an unknown type — both are §8.2's structural
+    /// varint rather than an unknown type — both are structural
     /// class, and the distinction is the trace's, not the wire's.
     #[test]
     fn an_unknown_type_is_structural() {
@@ -1461,7 +1427,7 @@ mod tests {
     /// A **valid** frame followed by an unknown type is still a structural
     /// failure, and the valid frame is not returned — this is the
     /// assertion that separates parse-then-apply from a streaming
-    /// parse-and-apply loop (§8.2).
+    /// parse-and-apply loop.
     #[test]
     fn a_valid_frame_before_an_unknown_type_is_not_applied() {
         let mut bytes = Vec::new();
@@ -1470,20 +1436,20 @@ mod tests {
         assert_eq!(parse(&bytes).unwrap_err(), Structural::UnknownType(0x3f));
     }
 
-    /// A non-minimal varint type code is legal (§8.1: a receiver accepts
+    /// A non-minimal varint type code is legal (a receiver accepts
     /// any length), so a two-byte-encoded PING is a PING.
     #[test]
     fn a_non_minimally_encoded_type_code_still_parses() {
         assert_eq!(parse(&[0x40, 0x01]).unwrap(), vec![Frame::Ping]);
     }
 
-    /// §8.3's ack-eliciting column, **every row** — including the types
-    /// this slice cannot construct. A two-arm classifier is correct
-    /// by accident for the whole of slice 3; this is what separates them.
+    /// The ack-eliciting column, **every row** — including the types the
+    /// parser cannot construct. A classifier covering only the parsed frames
+    /// is correct by accident; this is what separates them.
     ///
-    /// **[ruling 208]** §8.3 gained two rows and so did this table. Both
-    /// are `true`, and both are load-bearing: the challenge's arms §7.3's
-    /// death clock, the response's elicits the peer's ACK.
+    /// Both path frames are `true`, and both are load-bearing: the
+    /// challenge's arms the path-validation death clock, the response's
+    /// elicits the peer's ACK.
     #[test]
     fn ack_eliciting_matches_the_whole_of_table_8_3() {
         let expected: &[(u64, bool)] = &[
@@ -1520,7 +1486,7 @@ mod tests {
         }
     }
 
-    /// §8.7's three classes, every row of §8.3.
+    /// The three classes, every row of the frame table.
     #[test]
     fn retransmission_classes_match_the_whole_of_table_8_3() {
         use Retransmission::*;
@@ -1560,7 +1526,7 @@ mod tests {
         assert!(packet_is_ack_eliciting(&loud));
     }
 
-    /// §8.5's order, as the packer produces it: ACK, then CLOSE, then PING.
+    /// The packing order, as the packer produces it: ACK, then CLOSE, then PING.
     #[test]
     fn packing_emits_ack_then_control_then_ping() {
         let mut packing = Packing::new();
@@ -1591,7 +1557,7 @@ mod tests {
         );
     }
 
-    /// §8.6's budget: the packer refuses a frame that would not fit rather
+    /// The budget: the packer refuses a frame that would not fit rather
     /// than truncating one.
     #[test]
     fn packing_refuses_a_frame_that_would_overrun_max_plaintext() {

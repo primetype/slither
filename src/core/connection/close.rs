@@ -1,12 +1,13 @@
-//! §15 — CLOSE, the post-mortem states, and the linger's reply rule.
+//! CLOSE, the post-mortem states, and the linger's reply rule
+//! (`docs/spec/13-close.md` CL-1, CL-2).
 //!
-//! §15.1: *"Only the **authenticated, in-seal** CLOSE exists — nothing
-//! unauthenticated can kill a connection; the reserved cleartext close
-//! packet type (`0x04`) stays dead."*
+//! Only the **authenticated, in-seal** CLOSE exists: nothing unauthenticated
+//! can kill a connection, and the reserved cleartext close packet type
+//! (`0x04`) stays dead.
 //!
 //! # Three post-mortem states, not two
 //!
-//! §15.2 reads as two paragraphs and specifies three behaviours:
+//! The close rules read as two paragraphs and specify three behaviours:
 //!
 //! | State | Entered by | Emits on inbound | Local surface |
 //! |---|---|---|---|
@@ -14,22 +15,21 @@
 //! | **draining** | the peer's CLOSE, received while alive | **nothing** | `PeerClosed { code, reason }` |
 //! | closing → draining | a CLOSE arriving while closing | nothing thereafter | unchanged |
 //!
-//! The third row is §15.2's *"two closing endpoints go quiet rather than
-//! ping-ponging replies at 1 Hz for the linger."*
+//! The third row is the rule that two closing endpoints go quiet rather than
+//! ping-ponging replies at 1 Hz for the linger.
 //!
 //! # The linger clock does not restart
 //!
-//! §15.2 says the drain runs for "**the same** `CLOSE_LINGER`" and does not
-//! say whether a CLOSE arriving mid-linger restarts it. It does not: a
-//! restart lets an authenticated peer hold our post-mortem state open
-//! indefinitely by re-CLOSEing at 4.9 s, which is an unbounded hold against
-//! state §17.5 exists to bound, and §16.5's governing principle is that
-//! state removal comes first.
+//! The drain runs for "**the same** `CLOSE_LINGER`", which leaves open
+//! whether a CLOSE arriving mid-linger restarts it. It does not: a restart
+//! lets an authenticated peer hold our post-mortem state open indefinitely
+//! by re-CLOSEing at 4.9 s, which is an unbounded hold against state the
+//! connection bounds elsewhere, and state removal comes first.
 //!
 //! # What the reply rate is anchored on
 //!
-//! §15.2 caps **replies** at one CLOSE per second and is silent on whether
-//! the CLOSE that opened the closing state starts that clock. It does not:
+//! Replies are capped at one CLOSE per second, which leaves open whether the
+//! CLOSE that opened the closing state starts that clock. It does not:
 //! `last_reply` begins `None`, so the first authenticated, window-fresh
 //! packet after `close()` is always answered. The alternative would make a
 //! peer that speaks inside the first second get no reply at all, which is
@@ -42,13 +42,13 @@ use crate::core::Deadline;
 
 use super::frame::Close;
 
-/// Where a connection is in §15's lifecycle.
+/// Where a connection is in the close lifecycle.
 pub(crate) enum Lifecycle {
     /// Alive: the ordinary state.
     Live,
-    /// §15.2's **closing**: we sent a CLOSE and owe rate-limited replies.
+    /// **Closing**: we sent a CLOSE and owe rate-limited replies.
     Closing(Closing),
-    /// §15.2's **draining**: reply-free, discarding late packets.
+    /// **Draining**: reply-free, discarding late packets.
     Draining {
         /// The `CloseLinger` expiry. Never moved once set.
         until: Deadline,
@@ -85,7 +85,7 @@ impl Lifecycle {
     }
 }
 
-/// §15.2's closing state.
+/// The closing state.
 ///
 /// It retains the seal capability, the receive cipher states and the replay
 /// window — that retention list is exhaustive, so all stream, flow-control,
@@ -119,7 +119,7 @@ impl Closing {
     /// The CLOSE to reply with, **if** the rate rule admits one now.
     ///
     /// Call only for an **authenticated, window-fresh** inbound packet:
-    /// §15.2 owes a reply to nothing else, and explicitly not to a packet
+    /// no reply is owed to anything else, and explicitly not to a packet
     /// that merely routed by `receiver_index`, which an off-path forger who
     /// observed the cleartext index could mint.
     pub(crate) fn reply(&mut self, now: Instant) -> Option<Close> {
@@ -136,7 +136,7 @@ impl Closing {
         Some(self.close.clone())
     }
 
-    /// §15.2's closing → draining transition, keeping the **existing**
+    /// The closing → draining transition, keeping the **existing**
     /// deadline.
     pub(crate) fn into_draining(self) -> Lifecycle {
         Lifecycle::Draining { until: self.until }
@@ -236,7 +236,7 @@ mod tests {
         );
     }
 
-    /// §15.2 / Q2: closing → draining keeps the original deadline. A
+    /// Closing → draining keeps the original deadline. A
     /// restart would let a peer hold the post-mortem open indefinitely.
     #[test]
     fn closing_to_draining_keeps_the_original_deadline() {

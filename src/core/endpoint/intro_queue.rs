@@ -1,4 +1,4 @@
-//! §6.3 — the stage-0 introduction queue, entire.
+//! The stage-0 introduction queue (`docs/spec/06-admission.md` AD-3).
 //!
 //! | Constant | Value | Scope |
 //! |---|---|---|
@@ -16,40 +16,36 @@
 //!
 //! # The one structure keyed on an unauthenticated quantity
 //!
-//! §6.1 forbids anything **durable** keyed on the source address, the
-//! claimed static, or `sender_index`. [`IntroQueue::by_addr`] is keyed on
-//! the source address, and is admissible precisely because §6.3 mandates
-//! the queue and because it is **bounded and TTL'd** — 1024 entries, 15 s.
-//! That distinction is preserved by construction. On a DH endpoint this is
-//! the *only* map, counter or trace in the endpoint keyed on any of the
-//! three. On a KEM endpoint there is a second:
-//! [`FragTable`](super::frag_table::FragTable), ruling 289's message-1
-//! reassembly table, keyed on (source address, `sender_index`) and
-//! admitted by ruling 289 item 10's §6.1 carve-out on the same grounds —
-//! bounded, and every partial ages out. A review criterion is that no third
-//! one appears.
+//! Nothing **durable** is keyed on the source address, the claimed static,
+//! or `sender_index`. [`IntroQueue::by_addr`] is keyed on the source
+//! address, and is admissible because it is **bounded and TTL'd** — 1024
+//! entries, 15 s. That distinction is preserved by construction. On a DH
+//! endpoint this is the *only* map, counter or trace in the endpoint keyed
+//! on any of the three. On a KEM endpoint there is a second:
+//! [`FragTable`](super::frag_table::FragTable), the message-1 reassembly
+//! table, keyed on (source address, `sender_index`) and admitted on the
+//! same grounds — bounded, and every partial ages out. A review criterion
+//! is that no third one appears.
 //!
 //! # Age is measured from the last refresh, never from the original park
 //!
-//! **[Ruling 69.]** §6.3 originally read `INTRO_TTL` "from the entry's last
-//! refresh" while evicting "the oldest unconsumed entry (by park time)" —
-//! two clocks over one queue, and under park-time ordering the guarantee
-//! inverted exactly for the party it names: a genuine peer retransmitting
-//! for 14 s carries the *oldest* park time and is evicted first, while
-//! every attacker's freshly-parked entry outlives it. One age key, the last
-//! refresh, now serves both expiry and eviction — and both caps read it
-//! through the single [`IntroEntry::age_key`], so the two cannot drift.
-//! **A same-source retransmit that replaces an entry's bytes makes it young
-//! again**, which is the whole point.
+//! Expiry and eviction share one clock. Aging by park time while expiring
+//! from the last refresh would invert the guarantee for exactly the party
+//! it protects: a genuine peer retransmitting for 14 s carries the *oldest*
+//! park time and would be evicted first, while every attacker's
+//! freshly-parked entry outlives it. One age key, the last refresh, serves
+//! both expiry and eviction — and both caps read it through the single
+//! [`IntroEntry::age_key`], so the two cannot drift. **A same-source
+//! retransmit that replaces an entry's bytes makes it young again**, which
+//! is the whole point.
 //!
 //! # Eviction is a linear scan
 //!
-//! Not a heap. Two reasons, and the second is the load-bearing one: §6.3's
-//! honesty clause prices sustained full occupancy at ≈ 68 packets/second
-//! (1024 / 15 s), so the scan is ~70 k comparisons/second in the worst case
-//! the spec itself contemplates; and a heap keyed on age is *wrong the
-//! moment a refresh changes the key*, whereas a scan recomputes the
-//! ordering every time and cannot be silently stale.
+//! Not a heap. Two reasons, and the second is the load-bearing one: the
+//! cost of sustained full occupancy is ≈ 68 packets/second (1024 / 15 s),
+//! so the scan is ~70 k comparisons/second in the worst case; and a heap
+//! keyed on age is *wrong the moment a refresh changes the key*, whereas a
+//! scan recomputes the ordering every time and cannot be silently stale.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -62,7 +58,7 @@ use crate::identity::Identity;
 use super::guard::{ChainPin, ProvisionalRecord};
 use super::staged::{ChainState, IntroId};
 
-/// §6.3's per-source cap key: the source **IP**, or its /64 for IPv6.
+/// The per-source cap key: the source **IP**, or its /64 for IPv6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SourceKey {
     /// An IPv4 source, keyed on the whole address.
@@ -87,10 +83,10 @@ impl SourceKey {
     }
 }
 
-/// One parked introduction, or one consumed chain. §6.3.
+/// One parked introduction, or one consumed chain.
 pub(crate) struct IntroEntry<I: Identity> {
-    /// This entry's stable identity. Survives byte replacement (§6.3 rule
-    /// 5: "same `IntroId`, newest bytes").
+    /// This entry's stable identity. Survives byte replacement (same
+    /// `IntroId`, newest bytes).
     pub(crate) id: IntroId,
     /// The source address the newest bytes arrived from — also the dedup
     /// key, which is why it never changes while an entry is unconsumed.
@@ -98,55 +94,52 @@ pub(crate) struct IntroEntry<I: Identity> {
     /// The cap key, cached so the per-source counter can be decremented
     /// without re-deriving it.
     pub(crate) source_key: SourceKey,
-    /// The newest bytes' `sender_index`. §5.5 mints a **new random index
-    /// on every retransmit**, so this changes under a refresh — which is
-    /// exactly why §16.4's accessor must read it live (ruling 71).
+    /// The newest bytes' `sender_index`. Every retransmit mints a **new
+    /// random index**, so this changes under a refresh — which is exactly
+    /// why the accessor must read it live.
     pub(crate) sender_index: u32,
     /// The newest msg1, verbatim.
     pub(crate) msg1: Vec<u8>,
-    /// §6.1's ladder position.
+    /// The chain's position on the admission ladder.
     pub(crate) state: ChainState<I>,
-    /// `true` from `read_identity()` (and, in slice 7, from a
-    /// freeze-on-carry park). A consumed chain is **never** byte-replaced
-    /// and **never** evicted by either cap.
+    /// `true` from `read_identity()` (and from a freeze-on-carry park). A
+    /// consumed chain is **never** byte-replaced and **never** evicted by
+    /// either cap.
     pub(crate) consumed: bool,
-    /// §17.1's provisional guard write, if `authenticate()` has run.
+    /// The provisional guard write, if `authenticate()` has run.
     ///
-    /// Must be committed or reverted — **never dropped with the entry**
-    /// (contract G2): every chain-removal site takes it out first and
-    /// debug-asserts [`guard_settled`](Self::guard_settled).
+    /// Must be committed or reverted — **never dropped with the entry**:
+    /// every chain-removal site takes it out first and debug-asserts
+    /// [`guard_settled`](Self::guard_settled).
     pub(crate) guard_record: Option<ProvisionalRecord>,
     /// The static this chain currently pins in the guard, if any, and what
-    /// that pin proves (ruling 77). The kind is carried here rather than
-    /// re-derived from [`state`](IntroEntry::state) at release, which a
-    /// failed verb leaves `Poisoned`.
+    /// that pin proves. The kind is carried here rather than re-derived from
+    /// [`state`](IntroEntry::state) at release, which a failed verb leaves
+    /// `Poisoned`.
     pub(crate) guard_pin: Option<ChainPin>,
-    /// **Ruling 69's single age key**: the instant of the last refresh, or
-    /// of the original park if nothing has refreshed it. Both expiry and
-    /// both evictions read it through [`age_key`](Self::age_key).
+    /// The single age key: the instant of the last refresh, or of the
+    /// original park if nothing has refreshed it. Both expiry and both
+    /// evictions read it through [`age_key`](Self::age_key).
     refreshed_at: Instant,
-    /// **Park order** (re-home walk contract D1, **PROVISIONAL Q11(a)**):
-    /// the order in which the bytes this entry *currently* holds arrived,
-    /// from the queue's monotone counter — taken at a new park and at every
-    /// in-place refresh, frozen at consume. Read through
+    /// **Park order**: the order in which the bytes this entry *currently*
+    /// holds arrived, from the queue's monotone counter — taken at a new
+    /// park and at every in-place refresh, frozen at consume. Read through
     /// [`park_order`](Self::park_order).
     ///
     /// Not [`IntroId`] order: under replace-with-newest an entry's earlier
     /// bytes are gone, so the initiation it holds was parked at its last
     /// refresh, and `IntroId` order would rank a peer's newest retransmit as
-    /// its oldest — the inversion ruling 69 corrected for eviction. Not
-    /// [`refreshed_at`](Self::age_key) either, which stays ruling 69's single
+    /// its oldest. Not [`refreshed_at`](Self::age_key) either, which is the
     /// age key for expiry and both evictions; this is a sequence, so ties
     /// cannot occur.
     parked_seq: u64,
-    /// **READ** (re-home walk contract D2, **DECIDED 7.3**; PROVISIONAL Q2r
-    /// for its scope): whether a staged verb has returned this entry's
-    /// static to the application — a successful `read_identity()`,
-    /// including ruling 74's early returns, or a successful
-    /// `authenticate()`. `false` at park. **Never** set by the re-home walk,
-    /// §6.5's eager read, demotion, or §6.5 step 4's interception (an
-    /// intercepted entry is consumed by the endpoint and the application
-    /// learns no identity).
+    /// **READ**: whether a staged verb has returned this entry's static to
+    /// the application — a successful `read_identity()`, including its
+    /// early returns, or a successful `authenticate()`. `false` at park.
+    /// **Never** set by the re-home walk, the eager read, demotion, or the
+    /// interception of a simultaneous-open message 1 (an intercepted entry
+    /// is consumed by the endpoint and the application learns no
+    /// identity).
     ///
     /// Not [`consumed`](Self::consumed): an eager-demoted entry is consumed
     /// at park and still UNREAD — the application has not seen it.
@@ -156,26 +149,25 @@ pub(crate) struct IntroEntry<I: Identity> {
 impl<I: Identity> IntroEntry<I> {
     /// Whether this entry's provisional guard record, if it ever had one,
     /// has been committed or reverted. Every chain-removal site
-    /// debug-asserts it before the entry is dropped (contract G2): the
+    /// debug-asserts it before the entry is dropped: the
     /// `#[must_use]` on [`ProvisionalRecord`] does not reach a handle
     /// dropped inside a removed entry.
     pub(crate) fn guard_settled(&self) -> bool {
         self.guard_record.is_none()
     }
 
-    /// Park order (contract D1, PROVISIONAL Q11(a)): larger is newer. See
-    /// the field's docs for why this is neither `IntroId` nor the age key.
+    /// Park order: larger is newer. See the field's docs for why this is
+    /// neither `IntroId` nor the age key.
     pub(crate) fn park_order(&self) -> u64 {
         self.parked_seq
     }
 
-    /// Whether the application has read this entry (contract D2, DECIDED
-    /// 7.3).
+    /// Whether the application has read this entry.
     pub(crate) fn is_read(&self) -> bool {
         self.app_read
     }
 
-    /// Ruling 69's age key — **last refresh, never original park time**.
+    /// The age key — **last refresh, never original park time**.
     ///
     /// The one place age is defined. Expiry, the global evict-oldest and
     /// the per-source evict-oldest all read it, so there is no second
@@ -186,29 +178,29 @@ impl<I: Identity> IntroEntry<I> {
 
     /// When this entry expires: `INTRO_TTL` after its age key.
     ///
-    /// A **consumed** chain needs no special case. §6.3 says its mid-state
-    /// "expires 15 s after the initiation that fed it", and a consumed
-    /// chain is never refreshed again — so its age key is frozen at that
-    /// initiation and this expression is already the right answer. If the
-    /// sum lies beyond the platform clock's horizon, the entry stays
-    /// logically expiring but is neither announced nor removed (ruling 284).
+    /// A **consumed** chain needs no special case. Its mid-state expires
+    /// 15 s after the initiation that fed it, and a consumed chain is never
+    /// refreshed again — so its age key is frozen at that initiation and
+    /// this expression is already the right answer. If the sum lies beyond
+    /// the platform clock's horizon, the entry stays logically expiring but
+    /// is neither announced nor removed.
     pub(crate) fn deadline(&self) -> Deadline {
         Deadline::after(self.refreshed_at, constants::INTRO_TTL)
     }
 }
 
-/// What an arrival did. §6.3 rules 1–3.
+/// What an arrival did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arrival {
     /// A new entry parked. The caller emits `IntroReady`.
     Parked(IntroId),
     /// An unconsumed entry from the same `SocketAddr` was replaced with the
     /// newer bytes, keeping its `IntroId` and refreshing its TTL. **No
-    /// second surfacing** (§6.3 rule 5).
+    /// second surfacing**.
     Refreshed(IntroId),
     /// Silently dropped: the source's whole allowance is consumed chains,
-    /// or the queue is full of them. Emits nothing, by §3.1's rule that a
-    /// pre-AEAD drop is invisible.
+    /// or the queue is full of them. Emits nothing: a pre-AEAD drop is
+    /// invisible.
     Dropped,
 }
 
@@ -221,48 +213,46 @@ pub(crate) struct ArrivalOutcome<I: Identity> {
     pub(crate) evicted: Option<IntroEntry<I>>,
 }
 
-/// §6.3's queue.
+/// The queue.
 pub(crate) struct IntroQueue<I: Identity> {
     entries: HashMap<IntroId, IntroEntry<I>>,
     /// **Unconsumed entries only.** `read_identity()` removes the row,
     /// which is what frees the source's stage-0 slot while leaving the
     /// per-source count unchanged.
     by_addr: HashMap<SocketAddr, IntroId>,
-    /// Unconsumed **and** consumed, together. §6.3 makes `read_identity()`
-    /// net-zero for this count; modelling both tiers as one counter is what
-    /// makes it net-zero *by construction* rather than by a matched pair of
-    /// ±1s that can drift.
+    /// Unconsumed **and** consumed, together. `read_identity()` is net-zero
+    /// for this count; modelling both tiers as one counter makes it net-zero
+    /// *by construction* rather than by a matched pair of ±1s that can
+    /// drift.
     per_source: HashMap<SourceKey, u32>,
-    /// **[RATIFIED 2026/08/18 — ruling 261]** The `IntroId`s the two
-    /// overflow rules have evicted, oldest at the front — so a staged verb
-    /// that later misses on one of them can say **why** it missed.
+    /// The `IntroId`s the two overflow rules have evicted, oldest at the
+    /// front — so a staged verb that later misses on one of them can say
+    /// **why** it missed.
     ///
     /// # Why it exists
     ///
     /// An `IntroId` is absent from `entries` for three reasons — it expired
     /// at `INTRO_TTL`, it was evicted under the per-source or global cap, or
-    /// its chain was already spent — and until ruling 261 the miss reported
-    /// all three as `IntroError::Expired`. In the eviction cases that is not
-    /// a vague message but a **false** one: it names a 15 s timeout for
-    /// something that happened in microseconds under queue pressure, which
-    /// points an operator at TTL tuning when the signal is *"you are at your
-    /// intro-queue cap"*. Eviction is the one of the three the queue can
-    /// distinguish, and this is where it records it.
+    /// its chain was already spent. Reporting all three as
+    /// `IntroError::Expired` would be, in the eviction cases, a **false**
+    /// message: it names a 15 s timeout for something that happened in
+    /// microseconds under queue pressure, which points an operator at TTL
+    /// tuning when the signal is *"you are at your intro-queue cap"*.
+    /// Eviction is the one of the three the queue can distinguish, and this
+    /// is where it records it.
     ///
     /// # Bounded, and bounded by the thing it describes
     ///
     /// It holds at most `cap` ids — an `IntroId` is 8 bytes, so the record
     /// is under 2 % of the ~496 KB of entries the same `cap` already
-    /// permits (the measured stage-0 figure, ruling 272; the argument only
-    /// strengthens against the real number), and **it cannot grow without
-    /// the queue growing with it**. A
+    /// permits, and **it cannot grow without the queue growing with it**. A
     /// per-id tombstone set with no ceiling is the shape this deliberately
     /// is not: the application may hold an `Intro` for an evicted chain
     /// indefinitely, so an exact record is unbounded, and an unbounded
     /// record keyed on eviction is a memory amplifier reachable by exactly
     /// the flood `cap` exists to survive.
     ///
-    /// # What the bound costs, stated because it is invisible
+    /// # What the bound costs
     ///
     /// An id falls out of the record after `cap` further evictions, and a
     /// verb on it from then on reports `Expired` again. The window is one
@@ -273,15 +263,14 @@ pub(crate) struct IntroQueue<I: Identity> {
     /// unconditional signal that does not have one.
     evicted: VecDeque<IntroId>,
     next_id: u64,
-    /// The next [`IntroEntry::park_order`] (contract D1). Separate from
-    /// `next_id`: it advances on refreshes too.
+    /// The next [`IntroEntry::park_order`]. Separate from
     next_seq: u64,
     cap: usize,
     max_per_source: usize,
 }
 
 impl<I: Identity> IntroQueue<I> {
-    /// A queue with §6.3's two configurable bounds.
+    /// A queue with the two configurable bounds.
     pub(crate) fn new(cap: usize, max_per_source: usize) -> Self {
         Self {
             entries: HashMap::new(),
@@ -295,7 +284,7 @@ impl<I: Identity> IntroQueue<I> {
         }
     }
 
-    /// Ruling 261: note that `id` left by an overflow eviction, dropping the
+    /// Note that `id` left by an overflow eviction, dropping the
     /// oldest note once the record is as long as the queue is wide.
     ///
     /// Called from the two overflow arms of [`arrive`](Self::arrive) and
@@ -317,7 +306,7 @@ impl<I: Identity> IntroQueue<I> {
         self.evicted.push_back(id);
     }
 
-    /// **[RATIFIED 2026/08/18 — ruling 261]** Did `id` leave under cap
+    /// Did `id` leave under cap
     /// pressure?
     ///
     /// `true` is definitive: only [`note_eviction`](Self::note_eviction)
@@ -329,12 +318,11 @@ impl<I: Identity> IntroQueue<I> {
         self.evicted.contains(&id)
     }
 
-    /// §6.3's arrival algorithm: **dedup, then the per-source cap, then the
+    /// The arrival algorithm: **dedup, then the per-source cap, then the
     /// global cap, then park.**
     ///
-    /// §6.3 states the three rules and never their order, and the orders
-    /// are not equivalent. This one is derived, and each step's position
-    /// has a reason:
+    /// The orders of the three rules are not equivalent. Each step's
+    /// position has a reason:
     ///
     /// * **Dedup before the per-source cap**, because a same-`SocketAddr`
     ///   arrival is a *replacement* and is net-zero for the cap. Running
@@ -346,11 +334,9 @@ impl<I: Identity> IntroQueue<I> {
     ///   Global-first would evict another source's entry and then still
     ///   have to enforce the per-source cap: one wasted eviction of an
     ///   innocent.
-    /// * **A full queue of consumed chains drops the arrival.** §6.3 states
-    ///   this for the per-source case and not for the global one; dropping
-    ///   is the only option that does not breach §17.5's ceiling of "one
-    ///   budget of `INTRO_QUEUE_CAP` slots", so it is derived rather than
-    ///   chosen.
+    /// * **A full queue of consumed chains drops the arrival.** Dropping is
+    ///   the only option that does not breach the ceiling of one budget of
+    ///   `INTRO_QUEUE_CAP` slots.
     pub(crate) fn arrive(
         &mut self,
         now: Instant,
@@ -360,7 +346,7 @@ impl<I: Identity> IntroQueue<I> {
     ) -> ArrivalOutcome<I> {
         // 1. Dedup. `by_addr` holds unconsumed entries only, so a hit here
         //    is replaceable by construction — a consumed chain can never be
-        //    superseded (§6.3 rule 5).
+        //    superseded.
         if let Some(&id) = self.by_addr.get(&src)
             && let Some(entry) = self.entries.get_mut(&id)
         {
@@ -369,7 +355,7 @@ impl<I: Identity> IntroQueue<I> {
             entry.msg1.extend_from_slice(msg1);
             entry.sender_index = sender_index;
             entry.refreshed_at = now;
-            // Contract D1: the bytes it now holds arrived now.
+            // The bytes it now holds arrived now.
             entry.parked_seq = self.next_seq;
             self.next_seq += 1;
             return ArrivalOutcome {
@@ -387,7 +373,7 @@ impl<I: Identity> IntroQueue<I> {
         if u64::from(self.count_for(source_key)) >= self.max_per_source as u64 {
             match self.oldest_unconsumed(Some(source_key)) {
                 Some(victim) => {
-                    // Ruling 261, before the removal: `remove` is shared
+                    // Note before the removal: `remove` is shared
                     // with `expire` and the discard path, so the note goes
                     // here, where the *reason* is known.
                     self.note_eviction(victim);
@@ -407,7 +393,7 @@ impl<I: Identity> IntroQueue<I> {
         if self.entries.len() >= self.cap {
             match self.oldest_unconsumed(None) {
                 Some(victim) => {
-                    // Ruling 261, as above.
+                    // As above.
                     self.note_eviction(victim);
                     evicted = self.remove(victim);
                 }
@@ -452,7 +438,7 @@ impl<I: Identity> IntroQueue<I> {
     }
 
     /// Mark a chain consumed: it owns its bytes and its `IntroId` from here
-    /// on (§6.3 rule 5).
+    /// on.
     ///
     /// The source's stage-0 slot is freed — a later initiation from it
     /// parks as a **new** entry — while the per-source count is unchanged,
@@ -469,10 +455,10 @@ impl<I: Identity> IntroQueue<I> {
         }
     }
 
-    /// Mark a chain READ (contract D2, DECIDED 7.3): a staged verb has
-    /// returned its static to the application. Idempotent; no-op on an
-    /// absent id. Touches nothing else — in particular not the park order,
-    /// which consume does not move either.
+    /// Mark a chain READ: a staged verb has returned its static to the
+    /// application. Idempotent; no-op on an absent id. Touches nothing else
+    /// — in particular not the park order, which consume does not move
+    /// either.
     pub(crate) fn mark_read(&mut self, id: IntroId) {
         if let Some(entry) = self.entries.get_mut(&id) {
             entry.app_read = true;
@@ -480,7 +466,7 @@ impl<I: Identity> IntroQueue<I> {
     }
 
     /// The unconsumed entry parked from `src`, if any: the entry a
-    /// same-source arrival would refresh (§6.3's dedup, step 1 of
+    /// same-source arrival would refresh (step 1 of
     /// [`arrive`](Self::arrive)).
     pub(crate) fn unconsumed_at(&self, src: SocketAddr) -> Option<IntroId> {
         self.by_addr.get(&src).copied()
@@ -488,9 +474,9 @@ impl<I: Identity> IntroQueue<I> {
 
     /// Reserve an id from the same counter as the parked chains, with no
     /// entry behind it: the KEM shell's handle for a confirmed session it
-    /// delivers through `accept()` (ruling 294's RD7). No parked chain ever
-    /// takes this id, so every verb that reaches the queue with it finds
-    /// nothing, as it would for an expired chain.
+    /// delivers through `accept()`. No parked chain ever takes this id, so
+    /// every verb that reaches the queue with it finds nothing, as it would
+    /// for an expired chain.
     pub(crate) fn reserve_id(&mut self) -> IntroId {
         let id = IntroId::from_raw(self.next_id);
         self.next_id += 1;
@@ -508,7 +494,7 @@ impl<I: Identity> IntroQueue<I> {
     }
 
     /// Remove a chain, returning it so the caller can release the endpoint
-    /// state it held (§17.1's provisional write and pin).
+    /// state it held (the provisional guard write and pin).
     pub(crate) fn remove(&mut self, id: IntroId) -> Option<IntroEntry<I>> {
         let entry = self.entries.remove(&id)?;
         if self.by_addr.get(&entry.src) == Some(&id) {
@@ -527,7 +513,7 @@ impl<I: Identity> IntroQueue<I> {
         Some(entry)
     }
 
-    /// §6.3 rule 4: **silent** eviction at `INTRO_TTL`.
+    /// **Silent** eviction at `INTRO_TTL`.
     ///
     /// Emits nothing. The removed entries come back so the caller can run
     /// each one's guard undo — the failure this prevents is a guard record
@@ -543,7 +529,7 @@ impl<I: Identity> IntroQueue<I> {
         due.into_iter().filter_map(|id| self.remove(id)).collect()
     }
 
-    /// The earliest representable expiry, for §16.5's min-deadline.
+    /// The earliest representable expiry, for the min-deadline scan.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         self.entries
             .values()
@@ -557,7 +543,7 @@ impl<I: Identity> IntroQueue<I> {
         self.per_source.get(&key).copied().unwrap_or(0)
     }
 
-    /// Ruling 69's eviction victim: the oldest **unconsumed** entry by last
+    /// The eviction victim: the oldest **unconsumed** entry by last
     /// refresh, optionally within one source.
     ///
     /// `IntroId` breaks ties so the choice is deterministic — two entries
@@ -572,18 +558,17 @@ impl<I: Identity> IntroQueue<I> {
             .map(|entry| entry.id)
     }
 
-    // ── Contract D3: the re-home walk's two queries ──────────────────────
+    // ── The re-home walk's two queries ───────────────────────────────────
     //
     // Linear scans, the shape of `oldest_unconsumed` and for the module's
     // own reason (see "Eviction is a linear scan"): no index keyed on the
-    // source address, the claimed static or `sender_index` is added — §6.1,
-    // and this module's review criterion that no second one appears.
+    // source address, the claimed static or `sender_index` is added, and
+    // this module's review criterion is that no second one appears.
 
-    /// W2's 0-DH half: the **READ `Proven`** entries whose proven static is
+    /// The 0-DH half: the **READ `Proven`** entries whose proven static is
     /// `peer`, other than `except`, that are newer than `after` by park
-    /// order **or** — PROVISIONAL Q13(d) — carry a timestamp greater than
-    /// `than`, whatever their park order. Any source (PROVISIONAL Q13(c)).
-    /// Newest park order first.
+    /// order **or** carry a timestamp greater than `than`, whatever their
+    /// park order. Any source. Newest park order first.
     pub(crate) fn read_proven_claiming(
         &self,
         peer: &[u8],
@@ -608,10 +593,10 @@ impl<I: Identity> IntroQueue<I> {
         found.into_iter().map(|entry| entry.id).collect()
     }
 
-    /// W2's verified half (PROVISIONAL Q13(a)): the **READ `Claimed`**
-    /// entries whose claimed static is `peer`, other than `except`, newer
-    /// than `after` by park order. Any source (PROVISIONAL Q13(c)). Newest
-    /// park order first. Unverified: the caller verifies before counting.
+    /// The verified half: the **READ `Claimed`** entries whose claimed
+    /// static is `peer`, other than `except`, newer than `after` by park
+    /// order. Any source. Newest park order first. Unverified: the caller
+    /// verifies before counting.
     pub(crate) fn read_claimed_claiming(
         &self,
         peer: &[u8],
@@ -631,12 +616,11 @@ impl<I: Identity> IntroQueue<I> {
         found.into_iter().map(|entry| entry.id).collect()
     }
 
-    /// W3's candidate list: the **UNREAD** entries of source key `key`,
+    /// The candidate list: the **UNREAD** entries of source key `key`,
     /// other than `except`, newer than `after` by park order, newest first,
-    /// at most `limit` of them (PROVISIONAL Q10(b): the caller's fixed
+    /// at most `limit` of them (the caller's fixed
     /// limit, deliberately **not** `max_per_source`). Parked and
-    /// eager-demoted (`Claimed`, consumed, unread — PROVISIONAL Q2r)
-    /// entries alike.
+    /// eager-demoted (`Claimed`, consumed, unread) entries alike.
     pub(crate) fn unread_newer_from(
         &self,
         key: SourceKey,
@@ -664,7 +648,7 @@ impl<I: Identity> IntroQueue<I> {
 impl<I: Identity> super::Endpoint<I> {
     /// Test-only: the `msg1` bytes a parked entry holds, so a test can
     /// measure the heap half of a stage-0 slot rather than assert it
-    /// (ruling 305). Reads the live entry; no behaviour hangs on it.
+    /// Reads the live entry; no behaviour hangs on it.
     pub(crate) fn intro_stored_msg1(&self, id: IntroId) -> Option<&[u8]> {
         self.intros.get(id).map(|entry| entry.msg1.as_slice())
     }

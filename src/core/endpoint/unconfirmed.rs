@@ -1,23 +1,22 @@
-//! Ruling 296's unconfirmed responder sessions, and ruling 291's
-//! confirmation value (KEM suites only).
+//! Unconfirmed responder sessions and the confirmation value (KEM suites
+//! only; `docs/spec/05-handshake-kem.md` HK-5).
 //!
 //! On pqIK and pqIKpsk1 the responder answers a message 1 whose static is
 //! only *claimed*: message 2 is written to whoever holds the claimed key or
 //! to nobody, and the initiator is proven only by its first record that
-//! opens under the session's receive half and that §7.2's window marks
-//! fresh (ruling 290). Between message 2 and that record the session is
-//! **unconfirmed**: it is not Live, no `Connection` exists for it (ruling
-//! 292 item 2), and nothing lasting has been written on its claim (ruling
-//! 290's D1).
+//! opens under the session's receive half and that the replay window marks
+//! fresh. Between message 2 and that record the session is
+//! **unconfirmed**: it is not Live, no `Connection` exists for it, and
+//! nothing lasting has been written on its claim.
 //!
-//! This module holds those sessions in **one endpoint-wide set** (ruling
+//! This module holds those sessions in **one endpoint-wide set**:
 //! 296): bounded, with the oldest by creation evicted when a newcomer
 //! arrives at the bound (a newcomer is never refused on the count), and
 //! reaped a fixed lifetime after creation. No per-claimed-static and no
 //! per-source bound or index exists: a session is reached only through the
 //! receiver index slither minted for it.
 //!
-//! # The confirmation value (ruling 291)
+//! # The confirmation value
 //!
 //! [`Confirmation`] can be constructed at exactly one place,
 //! [`UnconfirmedSet::open_confirming`], on the first `Some` that
@@ -26,11 +25,9 @@
 //! than a convention. It is neither `Clone` nor `Copy`, and it is bound to
 //! the session it was minted on (that session's answer sequence number and
 //! receiver index): [`UnconfirmedSet::release`] takes it by value and
-//! releases the claims stored with **that** session only (ruling 291).
-//!
-//! The values of the bound and the lifetime are provisional: ruling 296
-//! lists both under "To be fixed by measurement" (see [`default_cap`] and
-//! [`crate::constants::kem::UNCONFIRMED_LIFETIME`]).
+//! releases the claims stored with **that** session only. The bound and the
+//! lifetime are [`default_cap`] and
+//! [`crate::constants::kem::UNCONFIRMED_LIFETIME`].
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
@@ -40,7 +37,7 @@ use crate::core::connection::session::Session;
 use crate::core::{ConnSeed, ConnectionId, EstablishedSession, Timestamp};
 use crate::packet::SessionKeys;
 
-/// Ruling 291's confirmation value: proof that a record from the
+/// The confirmation value: proof that a record from the
 /// initiator opened, window-fresh, under one unconfirmed session's receive
 /// half.
 ///
@@ -86,7 +83,7 @@ pub(crate) struct UnconfirmedClaim<T> {
 }
 
 impl<T> UnconfirmedClaim<T> {
-    /// The claimed value, **unproven**: for a refusal only (ruling 290).
+    /// The claimed value, **unproven**: for a refusal only.
     pub(crate) fn unverified(&self) -> &T {
         &self.value
     }
@@ -96,39 +93,38 @@ impl<T> UnconfirmedClaim<T> {
     }
 }
 
-/// Why an unconfirmed session ended without confirmation. Ruling 292 op3's
-/// never-confirmed cause, carried crate-private; its public shape is S10's.
+/// Why an unconfirmed session ended without confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NeverConfirmed {
-    /// Ruling 296 item 5 (b): the bound was full and this was the oldest.
+    /// The bound was full and this was the oldest.
     Evicted,
-    /// Ruling 296 item 5 (c): its lifetime ran out.
+    /// Its lifetime ran out.
     Reaped,
-    /// Ruling 296 item 5 (d): the application dropped its accept handle.
+    /// The application dropped its accept handle.
     Discarded,
-    /// Ruling 296 item 5 (e), ruling 294's RD5: message 2 of our own
-    /// current attempt to the session's claimed static arrived.
+    /// Message 2 of our own current attempt to the session's claimed static
+    /// arrived.
     DiscardedAtOurMessage2,
-    /// Ruling 296 item 5 (f), ruling 294's RD6: another unconfirmed session
-    /// for the same claimed static, answered after this one, confirmed.
+    /// Another unconfirmed session for the same claimed static, answered
+    /// after this one, confirmed.
     DiscardedByLaterConfirmation,
 }
 
-/// Which route answered an unconfirmed session's message 1 (ruling 294):
-/// it decides, at confirmation, what RD6's cancel of a pending dial does,
-/// and whether the session's endings have a handle to resolve.
+/// Which route answered an unconfirmed session's message 1: it decides, at
+/// confirmation, what the cancel of a pending dial does, and whether the
+/// session's endings have a handle to resolve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AnswerRoute {
     /// The application drove the chain and its final verb answered: an
-    /// accept handle (slice S10) waits on the session.
+    /// accept handle waits on the session.
     Staged,
-    /// §6.6's internal route answered it while we lost the tie-break: no
-    /// handle exists; a pending dial to the static receives it at
-    /// confirmation.
+    /// The internal route of a simultaneous open answered it while we lost
+    /// the tie-break: no handle exists; a pending dial to the static
+    /// receives it at confirmation.
     Internal,
 }
 
-/// One unconfirmed responder session (ruling 296 item 6's contents).
+/// One unconfirmed responder session.
 ///
 /// No private key and no provider handle; no guard pin; no static-map row.
 pub(crate) struct UnconfirmedSession<C: SessionKeys, K> {
@@ -156,7 +152,7 @@ pub(crate) struct UnconfirmedSession<C: SessionKeys, K> {
 pub(crate) struct Confirmed<C: SessionKeys, K> {
     /// The connection id reserved at message 2.
     pub(crate) conn: ConnectionId,
-    /// §16.6's sub-seed, drawn at message 2 before the index.
+    /// The endpoint RNG's sub-seed, drawn at message 2 before the index.
     pub(crate) sub_seed: ConnSeed,
     /// The session's halves and indices (its anchor is still message 1's
     /// source: the caller sets the confirming source).
@@ -165,15 +161,15 @@ pub(crate) struct Confirmed<C: SessionKeys, K> {
     pub(crate) msg1_src: SocketAddr,
     /// The static, proven by the confirming record.
     pub(crate) peer_static: K,
-    /// §5.2's timestamp, released with the static.
+    /// The timestamp, released with the static.
     pub(crate) timestamp: Timestamp,
-    /// Message 1's canonical first copies' wire bytes (ruling 301 item 2).
+    /// Message 1's canonical first copies' wire bytes.
     pub(crate) msg1_credit: u64,
     /// Message 2's wire bytes, sent once to message 1's source.
     pub(crate) msg2_sent: u64,
     /// The route that answered message 1.
     pub(crate) route: AnswerRoute,
-    /// The session's answer-order number (ruling 294's RD6 reads it).
+    /// The session's answer-order number.
     pub(crate) answer_seq: u64,
     /// Private: keeps every construction of a `Confirmed` in this module.
     _released: (),
@@ -242,15 +238,13 @@ impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
         self.created_at
     }
 
-    /// The endpoint-wide answer-order number taken at message 2 (ruling
-    /// 294's RD6 reads it; slice S7).
+    /// The endpoint-wide answer-order number taken at message 2.
     pub(crate) fn answer_seq(&self) -> u64 {
         self.answer_seq
     }
 
-    /// The claimed static, for a refusal or for slice S7's scan by claimed
-    /// static (ruling 294: "a scan, not an index keyed on the claimed
-    /// static").
+    /// The claimed static, for a refusal or for the scan by claimed static
+    /// (a scan, not an index keyed on the claimed static).
     pub(crate) fn claimed_static(&self) -> &UnconfirmedClaim<K> {
         &self.claimed_static
     }
@@ -269,7 +263,7 @@ impl<C: SessionKeys, K> UnconfirmedSession<C, K> {
     }
 }
 
-/// Ruling 296's one endpoint-wide set.
+/// The one endpoint-wide set.
 ///
 /// Keyed by our receiver index, the route every Data packet names, so the
 /// question a KEM endpoint asks of every Data datagram (does this index
@@ -290,8 +284,8 @@ pub(crate) struct UnconfirmedSet<C: SessionKeys, K> {
     by_answer: BTreeSet<(u64, u32)>,
     cap: usize,
     lifetime: Duration,
-    /// Ruling 294's endpoint-wide answer-order counter, taken when message
-    /// 2 is written, on either route (RD6; slice S7 reads it).
+    /// The endpoint-wide answer-order counter, taken when message 2 is
+    /// written, on either route.
     next_answer_seq: u64,
     /// Test-only: confirmation values minted so far.
     #[cfg(test)]
@@ -334,7 +328,7 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
 
     /// Admit `session`. At the bound the oldest by creation (ties: the
     /// earlier answer) is evicted and returned; the newcomer is never
-    /// refused (ruling 296 item 1).
+    /// refused.
     pub(crate) fn insert(
         &mut self,
         session: UnconfirmedSession<C, K>,
@@ -370,9 +364,9 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
     /// Open one record on the unconfirmed session at `our_index`.
     ///
     /// `None` is a silent drop that moves nothing but the AEAD attempt
-    /// (ruling 290: a failed open is not evidence against the peer). On the
+    /// (a failed open is not evidence against the peer). On the
     /// first `Some` the confirmation value is minted: **this is its one
-    /// constructor call** (ruling 291). The opened plaintext is not
+    /// constructor call**. The opened plaintext is not
     /// returned: the born connection opens the same record again in its
     /// own window (hiss's `decrypt_at` opens one counter repeatedly).
     pub(crate) fn open_confirming(
@@ -425,15 +419,15 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
         })
     }
 
-    /// Remove the session at `our_index`, unconfirmed: ruling 294's RD5
-    /// and RD6 scans end the sessions they find through this (ruling 296
-    /// item 5 (e) and (f)).
+    /// Remove the session at `our_index`, unconfirmed: the scans for a
+    /// crossing reply and for a later confirmation end the sessions they
+    /// find through this.
     pub(crate) fn remove(&mut self, our_index: u32) -> Option<UnconfirmedSession<C, K>> {
         self.take(our_index)
     }
 
-    /// Remove the session reserved under `conn`, unconfirmed (ruling 296
-    /// item 5 (d), the handle drop; slice S10 wires it).
+    /// Remove the session reserved under `conn`, unconfirmed (the handle
+    /// drop).
     pub(crate) fn remove_by_conn(
         &mut self,
         conn: ConnectionId,
@@ -443,7 +437,7 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
     }
 
     /// Remove every session whose lifetime has run out at `now`: reaped at
-    /// `created_at + lifetime`, not before (ruling 296 item 2). Oldest by
+    /// `created_at + lifetime`, not before. Oldest by
     /// creation first; touches nothing when no session is due.
     pub(crate) fn reap(&mut self, now: Instant) -> Vec<UnconfirmedSession<C, K>> {
         let mut reaped = Vec::new();
@@ -478,7 +472,7 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
             .and_then(|s| s.deadline(self.lifetime))
     }
 
-    /// The sessions, in answer order: slice S7's scan by claimed static.
+    /// The sessions, in answer order, for the scan by claimed static.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &UnconfirmedSession<C, K>> {
         self.by_answer
             .iter()
@@ -500,8 +494,8 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
         self.lifetime
     }
 
-    /// Test-only: replace the bound and the lifetime (ruling 296's values
-    /// are provisional; the acceptance tests set their own).
+    /// Test-only: replace the bound and the lifetime (the acceptance tests
+    /// set their own).
     #[cfg(test)]
     pub(crate) fn set_limits(&mut self, cap: usize, lifetime: Duration) {
         self.cap = cap.max(1);
@@ -515,13 +509,9 @@ impl<C: SessionKeys, K> UnconfirmedSet<C, K> {
     }
 }
 
-/// Ruling 296's default bound, derived from ruling 302's token bucket as
-/// ruling 296's first open point recommends: `burst + rate × lifetime`
-/// (216 at 50/s, burst 16 and a 4 s lifetime). Saturating; never below 1.
-///
-/// **PROVISIONAL, not a decision**: ruling 296 lists the bound's value
-/// under "To be fixed by measurement", and its recommendation of this
-/// formula awaits the maintainer.
+/// The default bound, derived from the token bucket:
+/// `burst + rate × lifetime` (216 at 50/s, burst 16 and a 4 s lifetime).
+/// Saturating; never below 1.
 pub(crate) fn default_cap(rate_per_sec: u32, burst: u32, lifetime: Duration) -> usize {
     let per_lifetime = u128::from(rate_per_sec).saturating_mul(lifetime.as_millis()) / 1000;
     let total = per_lifetime.saturating_add(u128::from(burst));

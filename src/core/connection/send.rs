@@ -1,4 +1,5 @@
-//! §9.3 — the send half, collapsed as §9.3 invites.
+//! The send half of a stream (`docs/spec/09-streams.md` ST-3, ST-5), with the
+//! sending states collapsed.
 //!
 //! ```text
 //! Ready ──write──▶ Send ──STREAM+FIN sent──▶ DataSent ──all ACKed──▶ DataRecvd
@@ -10,43 +11,34 @@
 //! `reset`, with the two terminals represented by **removal** — the stream
 //! table drops the half when [`SendHalf::is_terminal`] says so.
 //!
-//! # §8.7's two range sets, and why there are three
+//! # Why the pending set is split in two
 //!
-//! §8.7's `ranges` class says the lost packet's stream ranges *"return to
-//! the pending set and are re-framed on fresh counters"*. Slice 4 must build
-//! the **state** those classes act on and must not build the detection
-//! (slice 5's loss-recovery seam, SPEC §13), so [`on_ack_range`] and
-//! [`on_lost_range`] exist here,
-//! unit-tested, and are called from nowhere on the wire. Slice 5 wires §12
-//! to them.
+//! The lost packet's stream ranges return to the pending set and are
+//! re-framed on fresh packet numbers (`docs/spec/08-frames.md` FR-7).
+//! [`on_ack_range`] and [`on_lost_range`] apply acknowledgements and losses
+//! to this state.
 //!
-//! The pending set is split in two — `fresh` and `retransmit` — because
-//! **ruling 98** makes the seal path depend on which one a chunk came from:
-//! *"STREAM **first transmission** → `seal` (marking); STREAM
-//! **retransmission** → `seal_quiet`"*. One combined set would make the
-//! distinction unrepresentable and the marking rule correct only by
-//! accident, in a slice where every transmission happens to be a first one.
+//! The pending set is split in two — `fresh` and `retransmit` — because the
+//! seal path depends on which one a chunk came from: a first transmission of
+//! STREAM data seals as *marking*, a retransmission seals *quiet*. One
+//! combined set would make the distinction unrepresentable.
 //!
 //! [`on_ack_range`]: SendHalf::on_ack_range
 //! [`on_lost_range`]: SendHalf::on_lost_range
 //!
-//! # The retention set never drains in slice 4
+//! # The retention set is not freed on send
 //!
-//! With no ACK processing on the wire, `unacked` only grows. That is a
-//! known, temporary condition closed by slice 5 — and **not** a licence to
-//! free on send, which would be a collapsed implementation that makes slice
-//! 5's tests pass for free.
+//! `unacked` holds every transmitted range until it is acknowledged. Freeing
+//! on send would be a collapsed implementation that makes the ACK path look
+//! correct without exercising it.
 //!
 //! # The write buffer is a ring
 //!
-//! **[RATIFIED 2026/08/18 — ruling 269(iii)]** [`SendHalf::buf`] is a
-//! [`VecDeque<u8>`], and [`SendHalf::release`] retires the ACKed prefix by
-//! advancing the ring's head. It was a `Vec<u8>` with a
-//! `drain(..acked_prefix)` on every acknowledged STREAM range — an O(live
-//! bytes) `memmove` per incoming ACK, which round 42's profile measured at
-//! **21 %** of the per-datagram CPU budget at the ratified 256 KiB window and
-//! **94 %** at 8 MiB, where it collapsed single-stream throughput 12× down
-//! the window ladder.
+//! [`SendHalf::buf`] is a [`VecDeque<u8>`], and [`SendHalf::release`]
+//! retires the ACKed prefix by advancing the ring's head. A `Vec<u8>` with a
+//! `drain(..acked_prefix)` on every acknowledged STREAM range costs an
+//! O(live bytes) `memmove` per incoming ACK, which dominates the
+//! per-datagram CPU budget at large windows.
 //!
 //! **The bound this representation is chosen for.** A ring has **no slack**:
 //! `buf.len()` is exactly the live byte count, `write_offset − base`, the
@@ -55,13 +47,11 @@
 //! geometric growth policy `Vec` already used, and the live count is bounded
 //! by the stream's advertised credit because [`SendHalf::write`] accepts only
 //! `max_data − write_offset`, capped again by the connection's own headroom.
-//! **Ruling 94's discipline is that per-stream allocation is a first-class
-//! budget**, and the alternative — keeping the `Vec` and carrying a dead
+//! Per-stream allocation is a first-class budget, and the alternative — keeping the `Vec` and carrying a dead
 //! prefix behind an offset cursor — buys its O(1) amortisation by *spending*
 //! that budget: compaction is only amortised O(1) if it triggers at a slack
 //! proportional to the live size, which is precisely a multiple of the window
-//! held in dead bytes (round 42's measurement mutant used 2×). The ring pays
-//! nothing: no dead byte is ever retained and no byte is ever copied by a
+//! held in dead bytes. The ring pays nothing: no dead byte is ever retained and no byte is ever copied by a
 //! release.
 //!
 //! Two consequences, both deliberate. A `VecDeque` cannot hand out one
@@ -71,9 +61,9 @@
 //! `VecDeque` moves no element, which is the whole point: the cost of
 //! releasing `n` bytes is O(1), not O(what is left).
 //!
-//! This is the shape the **receive** half already had: `recv.rs`'s reassembly
-//! `Chunk` carries its own head and `advance()`s it rather than shifting its
-//! tail down. The send half was the outlier.
+//! The **receive** half has the same shape: `recv.rs`'s reassembly `Chunk`
+//! carries its own head and `advance()`s it rather than shifting its tail
+//! down.
 //!
 //! [`VecDeque<u8>`]: std::collections::VecDeque
 
@@ -92,27 +82,26 @@ pub(crate) struct Chunk {
     pub(crate) data: Vec<u8>,
     /// Whether this frame carries the FIN.
     pub(crate) fin: bool,
-    /// **Ruling 98.** `true` on a first transmission — the only thing that
+    /// `true` on a first transmission — the only thing that
     /// makes a packet's seal marking.
     pub(crate) fresh: bool,
 }
 
-/// §9.6's sender-emitted reset, as it lives in the stream's own state.
+/// The sender-emitted reset, as it lives in the stream's own state.
 ///
-/// Slice 6's message seam (SPEC §9.8): the **receiver**-emitted reset of
-/// §9.8 is retained in a
-/// connection-level regenerate set that outlives the stream state. These are
-/// deliberately not one structure.
+/// The **receiver**-emitted reset (`docs/spec/09-streams.md` ST-6) is
+/// retained in a connection-level regenerate set that outlives the stream
+/// state. These are deliberately not one structure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ResetState {
     error_code: u64,
     final_size: u64,
-    /// §8.7 `regenerate`: owed on the wire until acknowledged.
+    /// Owed on the wire until acknowledged; regenerated, not queued.
     pending: bool,
     acked: bool,
 }
 
-/// §9.3's send half.
+/// The send half of a stream.
 pub(crate) struct SendHalf {
     /// Bytes accepted from the application and not yet released, starting at
     /// `base`.
@@ -124,48 +113,48 @@ pub(crate) struct SendHalf {
     /// and retiring the ACKed prefix moves no byte.
     buf: VecDeque<u8>,
     base: u64,
-    /// The next offset a write will occupy — and §10.1's per-stream
+    /// The next offset a write will occupy — and the per-stream
     /// contribution to the connection-level send sum.
     write_offset: u64,
     /// Never-transmitted ranges.
     fresh: RangeSet,
-    /// Ranges returned by §13's loss detection: transmitted once already.
+    /// Ranges returned by loss detection: transmitted once already.
     retransmit: RangeSet,
-    /// Transmitted, not yet ACKed — §8.7's retention.
+    /// Transmitted, not yet ACKed (retained for retransmission).
     unacked: RangeSet,
     /// ACKed, for `DataRecvd`.
     acked: RangeSet,
-    /// The peer's stream-level limit (§10.2's constant until MAX_STREAM_DATA
+    /// The peer's stream-level limit (the initial constant until MAX_STREAM_DATA
     /// raises it).
     max_data: u64,
     fin: bool,
     fin_sent: bool,
     fin_acked: bool,
     reset: Option<ResetState>,
-    /// §9.8's **receiver**-emitted RESET_STREAM, arriving on a half we own.
+    /// A **receiver**-emitted RESET_STREAM arriving on a half we own.
     ///
     /// Separate from `reset`, and the difference is what is owed: ours is a
     /// frame we must regenerate until acknowledged, theirs is a frame that
     /// has already arrived and leaves us owing **nothing on the wire**. The
-    /// code is the peer's, which is the one §18.1 surfaces as
+    /// code is the peer's, which is the one surfaced as
     /// `WriteError::Reset`.
     ///
     /// Retained rather than freed, on the receive half's own terms: the
     /// half has to survive the reset long enough for the application to
     /// observe it, or `write()` answers `Finished` and the sender learns
     /// *"you called this after finishing"* for a stream the **peer**
-    /// abandoned — §9.8's loud failure delivered as the wrong diagnosis.
+    /// abandoned — the right failure delivered as the wrong diagnosis.
     peer_reset: Option<u64>,
     /// Set when a write was refused for want of credit, cleared when the
     /// credit arrives. What makes `StreamWritable` precise instead of a
     /// broadcast.
     blocked: bool,
-    /// Whether this half sits in the round-robin rotation (§8.5).
+    /// Whether this half sits in the round-robin rotation.
     queued: bool,
 }
 
 impl SendHalf {
-    /// A fresh half with §10.2's un-negotiated stream window as the peer's
+    /// A fresh half with the un-negotiated initial stream window as the peer's
     /// limit.
     pub(crate) fn new() -> Self {
         Self {
@@ -187,7 +176,7 @@ impl SendHalf {
         }
     }
 
-    /// §10.1's per-stream contribution to the connection-level send sum.
+    /// The per-stream contribution to the connection-level send sum.
     pub(crate) fn write_offset(&self) -> u64 {
         self.write_offset
     }
@@ -218,8 +207,8 @@ impl SendHalf {
     /// Whether the fill loop has anything to take.
     pub(crate) fn has_pending(&self) -> bool {
         if self.peer_reset.is_some() {
-            // §9.6: *"pending and in-flight data for the stream stop being
-            // retransmitted"*. Without this the cleared sets would still
+            // Pending and in-flight data for a reset stream stop being
+            // retransmitted (`docs/spec/09-streams.md` ST-4). Without this the cleared sets would still
             // leave `fin && !fin_sent` true and the fill would emit an
             // empty FIN frame for a stream the peer has already abandoned.
             return false;
@@ -252,22 +241,19 @@ impl SendHalf {
         (self.fin && !self.fin_sent).then_some(self.write_offset)
     }
 
-    /// Whether a RESET_STREAM is owed on the wire (§8.7 `regenerate`).
+    /// Whether a RESET_STREAM is owed on the wire.
     pub(crate) fn reset_pending(&self) -> bool {
         self.reset.is_some_and(|r| r.pending)
     }
 
-    /// §9.7's terminals: `DataRecvd` or `ResetRecvd`.
+    /// The terminal states: `DataRecvd` or `ResetRecvd`.
     ///
-    /// **Unreachable from the wire in slice 4** — reaching either needs ACK
-    /// processing, which is slice 5. It is reachable from [`on_ack_range`]
-    /// and [`on_reset_acked`], which is what makes the GC and watermark
-    /// logic testable now.
+    /// Reached through [`on_ack_range`] and [`on_reset_acked`].
     ///
     /// [`on_ack_range`]: SendHalf::on_ack_range
     /// [`on_reset_acked`]: SendHalf::on_reset_acked
     pub(crate) fn is_terminal(&self) -> bool {
-        // §9.8's peer reset: nothing is owed and nothing further can be
+        // A peer reset: nothing is owed and nothing further can be
         // acknowledged, so the half has reached its end — though nothing
         // *frees* it here, because only an observation can (see
         // [`peer_reset`](Self::peer_reset)).
@@ -290,20 +276,17 @@ impl SendHalf {
     /// `conn_room` is the connection-level headroom the caller read off the
     /// ledger, and it is the **only** bound on acceptance.
     ///
-    /// **[RATIFIED 2026/08/16 — ruling 134]** §14's congestion window does
-    /// **not** appear here, and this comment used to predict that it would.
-    /// `write()` accepts bytes the window cannot yet send: the window defers
-    /// the *seal*, never the acceptance, so `write()` stays a flow-control
-    /// verb and §10.6's credit remains the buffer's whole bound. The
-    /// alternative would have the shell's writer park on *window room*, a
-    /// condition no `ConnEvent` announces — `StreamWritable` is
-    /// credit-driven — so it would owe a new event, a new waker map and a
-    /// new wakeup path that no section describes.
+    /// The congestion window does **not** appear here. `write()` accepts
+    /// bytes the window cannot yet send: the window defers the *seal*, never
+    /// the acceptance, so `write()` stays a flow-control verb and the
+    /// advertised credit remains the buffer's whole bound. The alternative
+    /// would have the shell's writer park on *window room*, a condition no
+    /// `ConnEvent` announces — `StreamWritable` is credit-driven — so it
+    /// would owe a new event, a new waker map and a new wakeup path.
     pub(crate) fn write(&mut self, data: &[u8], conn_room: u64) -> Result<usize, WriteError> {
         // **Above** the finish/reset check: a stream the peer abandoned and
-        // one the application finished are different facts, and §18.1 gives
-        // the first its own variant precisely so the sender can tell them
-        // apart. §9.8's whole purpose is that this answer names the hazard.
+        // one the application finished are different facts, and the first
+        // has its own variant precisely so the sender can tell them apart.
         if let Some(code) = self.peer_reset {
             return Err(WriteError::Reset(code));
         }
@@ -333,7 +316,7 @@ impl SendHalf {
         Ok(room)
     }
 
-    /// §9.3's `finish`: no more data; the FIN pins the final size.
+    /// `finish`: no more data; the FIN pins the final size.
     ///
     /// Idempotent — a second `finish()` is `Ok(())`, because it is a
     /// statement of intent that is already true. After a `reset()` it is
@@ -349,11 +332,11 @@ impl SendHalf {
         Ok(())
     }
 
-    /// §9.6's `reset(error_code)`: abandon abruptly.
+    /// `reset(error_code)`: abandon abruptly.
     ///
-    /// §9.6: *"pending and in-flight data for the stream stop being
-    /// retransmitted"*, and `final_size` is *"the end offset of the highest
-    /// byte sent, or 0 if none"*.
+    /// Pending and in-flight data for the stream stop being retransmitted,
+    /// and `final_size` is the end offset of the highest byte sent, or 0 if
+    /// none (`docs/spec/09-streams.md` ST-4).
     ///
     /// **The highest offset actually transmitted, in-flight included — not
     /// the buffered total.** Pending bytes were never put on the wire, so
@@ -380,13 +363,13 @@ impl SendHalf {
         self.blocked = false;
     }
 
-    /// §9.8's receiver-emitted RESET_STREAM, applied to this half.
+    /// A receiver-emitted RESET_STREAM, applied to this half.
     ///
     /// Returns whether it newly applied — a repeat, or one arriving after
     /// the application's own `reset()`, changes nothing and must not emit a
     /// second `ConnEvent::StreamReset`.
     ///
-    /// Everything buffered is discarded: §9.6 stops pending and in-flight
+    /// Everything buffered is discarded: a reset stops pending and in-flight
     /// data from being retransmitted, and the peer that sent this frame has
     /// already freed the half that would have received it. **No frame is
     /// owed in reply** — unlike [`reset`](Self::reset), which owes a
@@ -406,7 +389,7 @@ impl SendHalf {
 
     // ── the wire ────────────────────────────────────────────────────────
 
-    /// Take one round-robin quantum's worth of stream data (§8.5).
+    /// Take one round-robin quantum's worth of stream data.
     ///
     /// Retransmissions are served before fresh data: a peer waiting on a
     /// gap is waiting on those bytes and nothing else.
@@ -420,7 +403,7 @@ impl SendHalf {
             None => match self.fresh.first() {
                 Some(r) => (r, true),
                 None => {
-                    // Nothing but the FIN is left: §9.5's empty FIN-only
+                    // Nothing but the FIN is left: an empty FIN-only
                     // frame is a valid end-of-stream marker.
                     if self.fin && !self.fin_sent {
                         self.fin_sent = true;
@@ -473,7 +456,7 @@ impl SendHalf {
     /// Distinct from [`on_lost_range`](SendHalf::on_lost_range): a chunk the
     /// packer refused was never transmitted, so returning it through the
     /// loss path would reclassify a first transmission as a retransmission
-    /// and quiet a seal that ruling 98 makes marking.
+    /// and quiet a seal that must be marking.
     pub(crate) fn return_chunk(&mut self, range: Range<u64>, fin: bool, fresh: bool) {
         self.unacked.remove(range.clone());
         if fresh {
@@ -486,7 +469,7 @@ impl SendHalf {
         }
     }
 
-    /// Take the owed RESET_STREAM (§8.7 `regenerate`, §9.6).
+    /// Take the owed RESET_STREAM.
     pub(crate) fn take_reset(&mut self) -> Option<(u64, u64)> {
         let reset = self.reset.as_mut()?;
         if !reset.pending {
@@ -496,7 +479,7 @@ impl SendHalf {
         Some((reset.error_code, reset.final_size))
     }
 
-    /// §10.1's monotone-max on a received MAX_STREAM_DATA. `true` if it
+    /// Monotone max on a received MAX_STREAM_DATA. `true` if it
     /// raised the limit **and** a blocked writer can now proceed.
     pub(crate) fn on_max_stream_data(&mut self, max: u64) -> bool {
         if max <= self.max_data {
@@ -522,15 +505,15 @@ impl SendHalf {
         self.max_data
     }
 
-    // ── Slice 5's ACK seam (SPEC §12): defined here, driven there ───────
+    // ── ACK and loss application ────────────────────────────────────────
 
-    /// §12's ACK application, for one acknowledged stream range.
+    /// Apply an acknowledgement for one stream range.
     ///
     /// `fin` says the acknowledged frame carried the FIN. It is explicit
-    /// rather than inferred from `range.end == final_size`: §8.7 lets a
-    /// retransmission re-frame ranges freely, so a frame ending at the final
-    /// size need not have carried the FIN, and slice 5's sent-packet map is
-    /// where the answer actually lives.
+    /// rather than inferred from `range.end == final_size`: a retransmission
+    /// may re-frame ranges freely, so a frame ending at the final size need
+    /// not have carried the FIN, and the sent-packet map is where the answer
+    /// actually lives.
     pub(crate) fn on_ack_range(&mut self, range: Range<u64>, fin: bool) {
         self.unacked.remove(range.clone());
         self.retransmit.remove(range.clone());
@@ -541,15 +524,15 @@ impl SendHalf {
         self.release();
     }
 
-    /// §13's loss detection, for one lost stream range: it returns to the
-    /// pending set and is re-framed on a fresh counter (§8.7 `ranges`).
+    /// Apply a loss for one stream range: it returns to the pending set and
+    /// is re-framed on a fresh packet number.
     pub(crate) fn on_lost_range(&mut self, range: Range<u64>, fin: bool) {
         if self.reset.is_some() {
             return;
         }
         self.unacked.remove(range.clone());
-        // Already-ACKed sub-ranges are not resent: §8.7's *"only still
-        // un-ACKed sub-ranges are resent"*.
+        // Already-ACKed sub-ranges are not resent: only still un-ACKed
+        // sub-ranges are.
         let mut returning = RangeSet::default();
         returning.insert(range);
         for acked in self.acked.iter() {
@@ -563,26 +546,24 @@ impl SendHalf {
         }
     }
 
-    /// §16.2's settled test for one snapshot offset: is every byte below
+    /// The settled test for one snapshot offset: is every byte below
     /// `offset` acknowledged, **or abandoned by a reset**?
     ///
-    /// §16.2 puts the reset arm in terms: *"or abandoned by a reset (§9.6:
-    /// an abandoned byte is never acknowledged, and waiting on one would
-    /// never terminate)"*. Without it `acked()` hangs for ever on a stream
+    /// An abandoned byte is never acknowledged, and waiting on one would
+    /// never terminate. Without the reset arm `acked()` hangs for ever on a stream
     /// the application reset.
     ///
     /// `offset == 0` is settled vacuously — the stream was opened and never
     /// written, so nothing was handed to the connection.
     ///
-    /// **The FIN is deliberately not part of this.** §16.2 scopes the
-    /// connection-level snapshot to *"every byte handed to the
-    /// connection"*; a snapshot that also waited for a FIN would never
+    /// **The FIN is deliberately not part of this.** The connection-level
+    /// snapshot covers every byte handed to the connection; a snapshot that also waited for a FIN would never
     /// terminate on a stream the application intends to keep open.
     /// `SendStream::acked()` is the verb that includes the FIN.
     pub(crate) fn settled_to(&self, offset: u64) -> bool {
-        // §9.8's peer reset joins §9.6's local one for the same stated
-        // reason: *"an abandoned byte is never acknowledged, and waiting on
-        // one would never terminate"*. It abandons the bytes whichever end
+        // A peer reset joins a local one for the same reason: an abandoned
+        // byte is never acknowledged, and waiting on one would never
+        // terminate. It abandons the bytes whichever end
         // asked for it.
         self.reset.is_some()
             || self.peer_reset.is_some()
@@ -590,7 +571,7 @@ impl SendHalf {
             || self.acked.covers(0..offset)
     }
 
-    /// §9.6's RESET_STREAM acknowledged — `ResetRecvd`.
+    /// The RESET_STREAM was acknowledged — `ResetRecvd`.
     pub(crate) fn on_reset_acked(&mut self) {
         if let Some(reset) = self.reset.as_mut() {
             reset.acked = true;
@@ -598,7 +579,7 @@ impl SendHalf {
         }
     }
 
-    /// A lost RESET_STREAM re-queues its identity (§8.7 `regenerate`).
+    /// A lost RESET_STREAM is owed again.
     pub(crate) fn on_reset_lost(&mut self) {
         if let Some(reset) = self.reset.as_mut().filter(|r| !r.acked) {
             reset.pending = true;
@@ -607,7 +588,7 @@ impl SendHalf {
 
     // ── internals ───────────────────────────────────────────────────────
 
-    /// The end offset of the highest byte ever transmitted — §9.6's
+    /// The end offset of the highest byte ever transmitted — a reset's
     /// `final_size`.
     ///
     /// Derived from the two sets rather than stored, so a chunk the packer
@@ -648,12 +629,10 @@ impl SendHalf {
 
     /// Release the ACKed contiguous prefix of the write buffer.
     ///
-    /// **[ruling 269(iii)]** O(1) in the bytes released and O(1) in the bytes
-    /// left: a front `drain` on a `VecDeque` advances the ring's head and
-    /// moves no element. The `Vec` this replaced re-`memmove`d every live
-    /// byte on **every** acknowledged STREAM range — the cost round 42's
-    /// profile found at 21 % of the per-datagram budget at the ratified
-    /// window and 94 % at 8 MiB. See the module doc.
+    /// O(1) in the bytes released and O(1) in the bytes left: a front
+    /// `drain` on a `VecDeque` advances the ring's head and moves no
+    /// element. A `Vec` would re-`memmove` every live byte on **every**
+    /// acknowledged STREAM range. See the module doc.
     fn release(&mut self) {
         let Some(first) = self.acked.first() else {
             return;
@@ -795,8 +774,7 @@ mod tests {
         assert!(set.covers(15..30));
     }
 
-    /// A write is bounded by **both** levels, and the tighter one binds
-    /// (§10.1).
+    /// A write is bounded by **both** levels, and the tighter one binds.
     #[test]
     fn a_write_is_bounded_by_whichever_level_is_tighter() {
         let mut half = SendHalf::new();
@@ -843,7 +821,7 @@ mod tests {
         assert_eq!(half.finish(), Err(WriteError::Finished));
     }
 
-    /// §8.5's quantum bounds one take; the rest stays pending.
+    /// The quantum bounds one take; the rest stays pending.
     #[test]
     fn a_chunk_is_bounded_by_the_quantum_and_the_rest_stays_pending() {
         let mut half = SendHalf::new();
@@ -886,7 +864,7 @@ mod tests {
         assert!(!next.fresh);
     }
 
-    /// §8.7: *"only still un-ACKed sub-ranges are resent."*
+    /// Only still un-ACKed sub-ranges are resent.
     #[test]
     fn an_acked_sub_range_does_not_return_on_loss() {
         let mut half = SendHalf::new();
@@ -899,7 +877,7 @@ mod tests {
         assert_eq!(back.data.len(), 10);
     }
 
-    /// §9.5's empty FIN-only frame.
+    /// An empty FIN-only frame.
     #[test]
     fn an_empty_finish_produces_an_empty_fin_frame() {
         let mut half = SendHalf::new();
@@ -925,9 +903,7 @@ mod tests {
         assert_eq!(half.next_chunk(10), None);
     }
 
-    /// Slice 5's ACK seam (SPEC §12): `DataRecvd` is reachable **only**
-    /// through the ACK entry
-    /// points, which nothing on the wire calls in slice 4.
+    /// `DataRecvd` is reachable **only** through the ACK entry points.
     #[test]
     fn data_recvd_needs_every_byte_and_the_fin_acknowledged() {
         let mut half = SendHalf::new();
@@ -945,7 +921,7 @@ mod tests {
         assert!(half.is_terminal());
     }
 
-    /// §9.6: a reset stops retransmission, and its own frame regenerates
+    /// A reset stops retransmission, and its own frame regenerates
     /// until acknowledged.
     ///
     /// `final_size` is the highest offset **sent** — 10 here, not the 40
@@ -970,7 +946,7 @@ mod tests {
         assert_eq!(half.take_reset(), None);
     }
 
-    /// §9.6: *"the end offset of the highest byte sent, or 0 if none"*.
+    /// The final size is the end offset of the highest byte sent, or 0 if none.
     #[test]
     fn a_reset_with_nothing_written_has_final_size_zero() {
         let mut half = SendHalf::new();
@@ -978,7 +954,7 @@ mod tests {
         assert_eq!(half.take_reset(), Some((3, 0)));
 
         // And one whose bytes were buffered but never transmitted is also
-        // zero: §9.6 pins *"the end offset of the highest byte sent"*.
+        // zero: only transmitted bytes count.
         let mut half = SendHalf::new();
         half.write(&[1u8; 100], UNLIMITED).unwrap();
         half.reset(3);
@@ -994,9 +970,9 @@ mod tests {
         assert!(!half.has_pending());
     }
 
-    /// The retention set is what §8.7's `ranges` class acts on, and it does
-    /// **not** drain on send — freeing on send would make slice 5's tests
-    /// pass for free.
+    /// The retention set is what loss recovery acts on, and it does **not**
+    /// drain on send — freeing on send would make the ACK tests pass for
+    /// free.
     #[test]
     fn sending_does_not_free_the_retention_set() {
         let mut half = SendHalf::new();

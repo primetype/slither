@@ -1,23 +1,19 @@
 //! The responder's log line for a message 1 that failed its tail tag under
-//! the PSK this endpoint supplied (ruling 314).
+//! the PSK this endpoint supplied.
 //!
-//! Ruling 314 records the maintainer's instruction: when the PSK has rotated
-//! on the initiator's side and not yet on the responder's, the connection
-//! fails, and the responder logs it, at `tracing` error or warning level,
-//! "to keep track of this in the responder's logs". The case, the side and
-//! the two allowed levels are his. **Everything else here is PROVISIONAL, a
-//! working call no ruling makes**: the level chosen (WARN: the cause is the
-//! peer's configuration or bytes, never a local fault, and an outsider can
-//! drive it), the target (`slither::policy`), the event name
-//! (`psk_tag_failure`), the fields (`route`, `src`, `claimed`), the wording,
-//! the four sites that call it, and the absence of any suppression.
+//! When the PSK has rotated on the initiator's side and not yet on the
+//! responder's, the connection fails and the responder logs it at `tracing`
+//! warning level. The level is WARN because the cause is the peer's
+//! configuration or bytes, never a local fault, and an outsider can drive
+//! it. The target is `slither::policy`, the event name `psk_tag_failure`,
+//! the fields `route`, `src` and `claimed`. No suppression is applied.
 //!
-//! The four sites are the two routes on which a PSK this endpoint supplied
-//! meets a message 1, on each family: `authenticate()` (route `"staged"`,
-//! `staged.rs` and `kem_responder.rs`), where the application supplied it,
-//! and §6.6's internal route (route `"internal"`, `routing.rs` and
-//! `kem_tiebreak.rs`), where the pending dial to the claimed static
-//! supplied it (ruling 280). The re-home walks (`staged.rs`'s
+//! The four call sites are the two routes on which a PSK this endpoint
+//! supplied meets a message 1, on each family: `authenticate()` (route
+//! `"staged"`, `staged.rs` and `kem_responder.rs`), where the application
+//! supplied it, and the internal route of a simultaneous open (route
+//! `"internal"`, `routing.rs` and `kem_tiebreak.rs`), where the pending dial
+//! to the claimed static supplied it. The re-home walks (`staged.rs`'s
 //! `try_candidate`, `kem_rehome.rs`) do not call it, and the returned
 //! verdict at every site is unchanged: the line is the only difference a
 //! caller or a peer can observe.
@@ -67,13 +63,13 @@ struct ClaimPrefix<'a>(&'a [u8]);
 /// endpoint-wide message-1 token bucket admits (one line per charged
 /// message 1 at most; the bucket is shared by every site, not per site).
 /// It is a post-mortem record of a refusal, not an alert. No suppression
-/// is applied beyond that bucket (PROVISIONAL).
+/// is applied beyond that bucket.
 ///
 /// Never logged: the PSK, anything derived from it, the handshake state,
 /// the payload, the timestamp.
 ///
-/// `route` is `"staged"` (`authenticate()`) or `"internal"` (§6.6's
-/// internal route).
+/// `route` is `"staged"` (`authenticate()`) or `"internal"` (the internal
+/// route of a simultaneous open).
 pub(super) fn trace_psk_tag_failure<I: Identity>(
     tag: bool,
     route: &'static str,

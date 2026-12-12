@@ -1,32 +1,33 @@
-//! KEM simultaneous open and replacement (slice S7; rulings 293, 294, 296,
-//! 298, 299).
+//! KEM simultaneous open and replacement
+//! (`docs/spec/05-handshake-kem.md` HK-6, `docs/spec/06-admission.md`
+//! AD-6).
 //!
-//! On the pqIK and pqIKpsk1 suites §6.7's comparison is evaluated over the
-//! same ordered pair of statics as on the DH suites, but **every act moves
-//! to the inbound session's confirmation** (ruling 294: "Only the instant at
-//! which it acts moves"). At the claim the comparison only decides whether
-//! we answer (RD4); the cancel of our pending dial, the in-place delivery,
-//! the replacement of a LIVE connection and the guard write all happen at
-//! the first record that opens under the inbound session (RD6), which is
-//! the confirmation value of ruling 291.
+//! On the pqIK and pqIKpsk1 suites the tie-break comparison is evaluated
+//! over the same ordered pair of statics as on the DH suites, but **every
+//! act moves to the inbound session's confirmation**: only the instant at
+//! which it acts moves. At the claim the comparison only decides whether we
+//! answer; the cancel of our pending dial, the in-place delivery, the
+//! replacement of a LIVE connection and the guard write all happen at the
+//! first record that opens under the inbound session, which is the
+//! confirmation value.
 //!
 //! Every function here is a **new function** beside the classical route in
 //! `routing.rs`, reached from the KEM datagram gate's `INIT_FRAG` arm, by a
-//! dispatch at the entry of `internal_tiebreak` (§6.5 step 4's
-//! interception), from the KEM dial's message 2 (RD5) and from the KEM
-//! confirmation (RD6). Nothing in this file runs on a DH suite.
+//! dispatch at the entry of `internal_tiebreak` (the interception of a
+//! hinted message 1), from the KEM dial's message 2 and from the KEM
+//! confirmation. Nothing in this file runs on a DH suite.
 //!
 //! | rule | where | what |
 //! |---|---|---|
-//! | RD4 | [`kem_internal_tiebreak`](Endpoint::kem_internal_tiebreak); `answer_kem` | the winner with a pending dial does not answer; the loser answers and keeps its dial |
-//! | RD5 | [`kem_rd5_discard`](Endpoint::kem_rd5_discard) | at our current attempt's message 2, every unconfirmed session for the static ends |
-//! | RD6 | [`kem_rd6_clear_row`](Endpoint::kem_rd6_clear_row), [`kem_rd6_discard_answered_before`](Endpoint::kem_rd6_discard_answered_before) | at confirmation: replace, cancel or deliver in place; discard the sessions answered before |
-//! | RD7 | (nothing) | a dial's end touches no unconfirmed session |
-//! | RD8 | (nothing) | no contested mark, no `Contested` on these suites |
+//! | at the claim | [`kem_internal_tiebreak`](Endpoint::kem_internal_tiebreak); `answer_kem` | the winner with a pending dial does not answer; the loser answers and keeps its dial |
+//! | at our message 2 | [`kem_rd5_discard`](Endpoint::kem_rd5_discard) | at our current attempt's message 2, every unconfirmed session for the static ends |
+//! | at confirmation | [`kem_rd6_clear_row`](Endpoint::kem_rd6_clear_row), [`kem_rd6_discard_answered_before`](Endpoint::kem_rd6_discard_answered_before) | replace, cancel or deliver in place; discard the sessions answered before |
+//! | dial end | (nothing) | a dial's end touches no unconfirmed session |
+//! | contested | (nothing) | no contested mark, no `Contested` on these suites |
 //!
-//! Ruling 298 on this route: the guard is **checked** at the claim (as a
-//! refusal, before any answer) and **written** only at confirmation; there
-//! is no winner-side record and no ruling-37 exemption: nothing here calls
+//! On this route the guard is **checked** at the claim (as a refusal,
+//! before any answer) and **written** only at confirmation; there is no
+//! winner-side record and no give-up exemption: nothing here calls
 //! `record_tiebreak_timestamp`, `keep_winner_side_record` or
 //! `arm_guard_exemption`, so no KEM row ever carries `guard_exempt`.
 
@@ -47,20 +48,20 @@ use super::staged::MidState;
 use super::tables::StaticState;
 use super::unconfirmed::{AnswerRoute, NeverConfirmed};
 
-/// §6.5 step 3's eager read on a KEM suite: ruling 72's three outcomes,
-/// plus ruling 293's fourth.
+/// The eager read on a KEM suite: the three outcomes of the classical
+/// eager read, plus a fourth for a faulting decapsulation.
 enum KemEagerRead<I: Identity> {
     /// The claim was read: one decapsulation spent.
     Read {
-        /// The **claimed** static (ruling 290: for refusal only).
+        /// The **claimed** static, for refusal only.
         claimed: PublicKeyOf<I>,
         /// hiss's suspended read.
         mid: Box<MidState<I>>,
     },
     /// Our provider would not open, or the responder machine would not
-    /// build: ours, 0 decapsulations, parked uncounted (ruling 72).
+    /// build: ours, 0 decapsulations, parked uncounted.
     Local,
-    /// Our provider failed the decapsulation (ruling 293): parked, and
+    /// Our provider failed the decapsulation: parked, and
     /// counted as one more attempt on the bytes the entry holds (its
     /// first, on new bytes).
     DecapFault,
@@ -70,17 +71,17 @@ enum KemEagerRead<I: Identity> {
 
 impl<I: Identity> Endpoint<I> {
     // ═══════════════════════════════════════════════════════════════════
-    // §6.5 steps 2 and 3 on a KEM message 1
+    // The hint check and the eager read on a KEM message 1
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.5 steps 2 and 3 for a complete, mac1-valid, charged KEM message
-    /// 1: the hint check at 0 decapsulations, then, for a hinted source,
-    /// ruling 293's bound ([`kem_eager_bound`](Self::kem_eager_bound): an
-    /// arrival whose entry has spent it on these bytes makes no
-    /// decapsulation, and the entry and the arrival go), then the eager
-    /// read. A claim that names a pending dial goes to §6.6's internal
-    /// route; any other claim is demoted to the staged route, as on the DH
-    /// suites.
+    /// The hint check and the eager read for a complete, mac1-valid,
+    /// charged KEM message 1: the hint check at 0 decapsulations, then, for
+    /// a hinted source, the decapsulation-fault bound
+    /// ([`kem_eager_bound`](Self::kem_eager_bound): an arrival whose entry
+    /// has spent it on these bytes makes no decapsulation, and the entry and
+    /// the arrival go), then the eager read. A claim that names a pending
+    /// dial goes to the internal route of a simultaneous open; any other
+    /// claim is demoted to the staged route, as on the DH suites.
     pub(super) fn kem_route_initiation(
         &mut self,
         now: Instant,
@@ -165,7 +166,7 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
-    /// Ruling 293: park the message 1 whose eager decapsulation faulted,
+    /// Park the message 1 whose eager decapsulation faulted,
     /// surfacing it as `park_initiation` does, and count the fault against
     /// the entry it now is.
     fn park_eager_decap_fault(
@@ -184,7 +185,7 @@ impl<I: Identity> Endpoint<I> {
                 self.emit(EndpointOutput::IntroReady(id, src));
                 id
             }
-            // §6.3 rule 5: no second surfacing; the fault counts against
+            // No second surfacing; the fault counts against
             // the bytes the entry now holds.
             Arrival::Refreshed(id) => id,
             Arrival::Dropped => return,
@@ -193,18 +194,18 @@ impl<I: Identity> Endpoint<I> {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §6.6 on a KEM suite: RD4 at the claim
+    // The internal route on a KEM suite: the decision at the claim
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.6 on the KEM suites, reached from the hint set or from
-    /// `read_identity`'s interception: `complete()` with the dial's PSK
-    /// (ruling 280), ruling 298 item 1's guard **check**, then ruling 294's
-    /// RD4. The winner drops the message 1 silently and keeps no record;
-    /// the loser answers with message 2 and holds the session unconfirmed
-    /// on the internal route, **its pending untouched** ("its current
-    /// attempt, its retry schedule (RD3) and its hiss initiator state
-    /// stay"). Nothing is written on the claim: no guard record, no pin, no
-    /// static row, no cancel, no `Install` (rulings 290, 294, 298).
+    /// The internal route of a simultaneous open on the KEM suites, reached
+    /// from the hint set or from `read_identity`'s interception:
+    /// `complete()` with the dial's PSK, the guard **check**, then the
+    /// answer decision. The winner drops the message 1 silently and keeps no
+    /// record; the loser answers with message 2 and holds the session
+    /// unconfirmed on the internal route, **its pending untouched** (its
+    /// current attempt, its retry schedule and its hiss initiator state
+    /// stay). Nothing is written on the claim: no guard record, no pin, no
+    /// static row, no cancel, no `Install`.
     pub(super) fn kem_internal_tiebreak(
         &mut self,
         now: Instant,
@@ -228,8 +229,8 @@ impl<I: Identity> Endpoint<I> {
             <I::Suite as HandshakeSteps<I::Provider>>::complete(mid, &pending.psk)
         };
         // On pqIKpsk1 a tag failure under the dial's PSK is also logged for
-        // the responder (ruling 314's instruction; `psk_trace` states what
-        // is provisional). The debug event below is unchanged.
+        // the responder (see `psk_trace`). The debug event below is
+        // unchanged.
         super::psk_trace::trace_psk_tag_failure::<I>(
             matches!(completed, Err(HandshakeError::DecryptionFailed)),
             "internal",
@@ -246,7 +247,7 @@ impl<I: Identity> Endpoint<I> {
             return;
         };
         let timestamp = match <I::Suite as Handshake>::payload_by_family(payload) {
-            // Ruling 298 item 1: read through the claim, for refusal only.
+            // Read through the claim, for refusal only.
             ByFamily::Kem(claimed_payload, _) => Timestamp::decode(claimed_payload.unverified()),
             ByFamily::Dh(..) => {
                 debug_assert!(false, "a DH suite never reaches the KEM tie-break");
@@ -255,9 +256,9 @@ impl<I: Identity> Endpoint<I> {
         };
         let key = claimed.as_ref().to_vec();
 
-        // Ruling 298 item 1: "This holds ... on §6.6's internal route as its
-        // step 2 ... The check is a refusal, and it applies before any rule
-        // that answers". A failed check writes nothing.
+        // The guard check applies on the internal route too: it is a
+        // refusal, and it applies before any rule that answers. A failed
+        // check writes nothing.
         if !self.guard.admits(&key, timestamp) {
             tracing::debug!(
                 target: "slither::policy",
@@ -268,9 +269,9 @@ impl<I: Identity> Endpoint<I> {
             return;
         }
 
-        // RD4: "A message 1 claiming S is not answered if we are the winner
-        // and our dial to S is pending." The dial is pending by the probed
-        // set's definition, until its acknowledgement (RD1).
+        // A message 1 claiming S is not answered if we are the winner and
+        // our dial to S is pending. The dial is pending by the probed set's
+        // definition, until its acknowledgement.
         if self.wins_tiebreak(&key) {
             tracing::debug!(
                 target: "slither::policy",
@@ -281,7 +282,7 @@ impl<I: Identity> Endpoint<I> {
             return;
         }
 
-        // The loser answers (RD4: "In every other case it is answered").
+        // The loser answers; in every other case it is answered.
         match self.hold_unconfirmed(
             now,
             src,
@@ -307,14 +308,13 @@ impl<I: Identity> Endpoint<I> {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // RD5: at our current attempt's message 2
+    // At our current attempt's message 2
     // ═══════════════════════════════════════════════════════════════════
 
-    /// Ruling 294's RD5: "When message 2 of our current attempt to S
-    /// arrives, we discard every unconfirmed inbound session for S. Winner
-    /// and loser both", wherever it was answered, "found by a scan of D6's
-    /// bounded set of unconfirmed sessions, not by an index keyed on the
-    /// claimed static". Ruling 296 item 5 (e). Sends nothing.
+    /// When message 2 of our current attempt to S arrives, we discard every
+    /// unconfirmed inbound session for S, winner and loser both, wherever it
+    /// was answered, found by a scan of the bounded set of unconfirmed
+    /// sessions, not by an index keyed on the claimed static. Sends nothing.
     pub(super) fn kem_rd5_discard(&mut self, peer_static: &[u8]) {
         let doomed: Vec<u32> = self
             .kem
@@ -331,15 +331,15 @@ impl<I: Identity> Endpoint<I> {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // RD6: at the inbound session's confirmation
+    // At the inbound session's confirmation
     // ═══════════════════════════════════════════════════════════════════
 
-    /// Ruling 294's RD6, on the static row: "It replaces any existing
+    /// On the static row at confirmation: the session replaces any existing
     /// connection to S, dialled or accepted (`ConnectionLost::Replaced` on
-    /// the old one); it cancels our pending dial to S". Called by the
+    /// the old one), and cancels our pending dial to S. Called by the
     /// confirmation after the guard record and before the new key-holder
     /// pin and the new LIVE row. Reads no timestamp and no basis, so no
-    /// confirmed session is ever refused and nothing is `Contested` (RD8).
+    /// confirmed session is ever refused and nothing is `Contested`.
     ///
     /// Answers the connection id the confirmed session is born under:
     ///
@@ -347,18 +347,15 @@ impl<I: Identity> Endpoint<I> {
     ///   (a LIVE row is retired first and `Replaced` emitted for it);
     /// * a pending dial, session answered on the **staged** route: the
     ///   session's own id (its accept handle's); the dial is cancelled and
-    ///   its `Connecting` resolves `AlreadyConnected` (ruling 292's split);
+    ///   its `Connecting` resolves `AlreadyConnected`;
     /// * a pending dial, session answered on the **internal** route: the
     ///   dial's id. The dial ends with no `HandshakeFailed`, and the born
     ///   connection is handed out under that id, for the dial's
-    ///   `Connecting` to resolve with it (ruling 292: "our Connecting
-    ///   resolves Ok with the confirmed connection"). This also covers a
-    ///   later dial minted after message 2 (RD7 into RD6). On pqIKpsk1 the
-    ///   session was completed with the PSK of the dial pending at the
-    ///   claim (ruling 280), and a later dial's PSK is not compared with
-    ///   it: the session is delivered into "that later dial" as ruling 294
-    ///   writes, whatever PSK that dial was minted with. Whether a
-    ///   different PSK should stop that delivery is not ruled.
+    ///   `Connecting` to resolve with it. This also covers a later dial
+    ///   minted after message 2. On pqIKpsk1 the session was completed with
+    ///   the PSK of the dial pending at the claim, and a later dial's PSK is
+    ///   not compared with it: the session is delivered into that later dial
+    ///   whatever PSK it was minted with.
     pub(super) fn kem_rd6_clear_row(
         &mut self,
         now: Instant,
@@ -375,7 +372,7 @@ impl<I: Identity> Endpoint<I> {
             Some((StaticState::Live, old, exempt)) => {
                 debug_assert!(!exempt, "no KEM row carries ruling 37's exemption");
                 let _retired = self.statics.remove(peer_static);
-                // The old connection's key-holder pin (ruling 77), as
+                // The old connection's key-holder pin, as
                 // `Retired` would release it; the new one is taken after.
                 self.guard.unpin(peer_static, PinKind::KeyHolder, now);
                 self.emit(EndpointOutput::Replaced(old));
@@ -397,10 +394,10 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
-    /// Ruling 294's RD6, on the other sessions: "every unconfirmed inbound
-    /// session for S that we answered before it is discarded" (ruling 296
-    /// item 5 (f)); a session answered after it survives (ruling 299). A
-    /// scan in answer order, by claimed static. Sends nothing.
+    /// On the other sessions at confirmation: every unconfirmed inbound
+    /// session for S that we answered before it is discarded; a session
+    /// answered after it survives. A scan in answer order, by claimed
+    /// static. Sends nothing.
     pub(super) fn kem_rd6_discard_answered_before(&mut self, peer_static: &[u8], answer_seq: u64) {
         let doomed: Vec<u32> = self
             .kem

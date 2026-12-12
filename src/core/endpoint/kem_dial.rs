@@ -1,4 +1,4 @@
-//! The KEM initiator dial (slice S6; rulings 289, 294, 297, 299, 300).
+//! The KEM initiator dial (`docs/spec/05-handshake-kem.md` HK-4).
 //!
 //! Every function here is a **new function** beside the classical dial in
 //! `mod.rs`, reached by a dispatch on the family at the entry of the
@@ -7,37 +7,32 @@
 //! runs on a DH suite, and the classical schedule (`RETRANSMIT_BASE`,
 //! `HANDSHAKE_GIVEUP`), completion and teardown are untouched.
 //!
-//! What differs from the classical dial, by ruling:
+//! What differs from the classical dial:
 //!
-//! - **Schedule** (ruling 297 item 3): seven fresh whole-message attempts
-//!   at 0, 1, 3, 7, 15, 31 and 63 s, each interval plus §5.5's jitter, the
-//!   seventh interval 64 s; the give-up is armed when the seventh attempt
-//!   is built, at that attempt's retry instant, so ruling 76's existing
-//!   order (expiry before retransmit) ends the dial there with no eighth
-//!   attempt (ruling 297: "the give-up therefore wins and no eighth
-//!   attempt is sent").
-//! - **Message 1** goes out as `INIT_FRAG`s (ruling 289), every byte past
-//!   the header fresh at every attempt (ruling 289, *Retransmission*: "a
-//!   brand-new message 1 ... as a whole new set of fragments"; ruling 297
-//!   RD3).
+//! - **Schedule**: seven fresh whole-message attempts at 0, 1, 3, 7, 15, 31
+//!   and 63 s, each interval plus the retransmit jitter, the seventh
+//!   interval 64 s; the give-up is armed when the seventh attempt is built,
+//!   at that attempt's retry instant, so the endpoint's ordering (expiry
+//!   before retransmit) ends the dial there with no eighth attempt.
+//! - **Message 1** goes out as `INIT_FRAG`s, every byte past the header
+//!   fresh at every attempt: a brand-new message 1 as a whole new set of
+//!   fragments.
 //! - **Message 2** is reassembled from `RESP_FRAG`s in a per-attempt table
-//!   ([`RespFragTable`]); the first complete one spends the attempt
-//!   (ruling 299 item 2).
-//! - **Install at message 2 does not end the dial** (ruling 297 item 1,
-//!   RD1): the pending, its deadlines, its PENDING static row and its guard
-//!   pin all stay; the attempt's session is installed in the dial's
-//!   connection, which owes one bare PING (ruling 300). The dial resolves
-//!   when the connection reports that a record opened under the attempt's
-//!   keys ([`kem_acknowledged`](Endpoint::kem_acknowledged)).
-//! - **A retry abandons the previous attempt completely** (ruling 297 RD3;
-//!   **provisional**: the ruling records that RD3 was not put as a rule of
-//!   its own): its index route, its session route, its partials, and its
-//!   session in the connection, with nothing sent.
+//!   ([`RespFragTable`]); the first complete one spends the attempt.
+//! - **Install at message 2 does not end the dial**: the pending, its
+//!   deadlines, its PENDING static row and its guard pin all stay; the
+//!   attempt's session is installed in the dial's connection, which owes
+//!   one bare PING. The dial resolves when the connection reports that a
+//!   record opened under the attempt's keys
+//!   ([`kem_acknowledged`](Endpoint::kem_acknowledged)).
+//! - **A retry abandons the previous attempt completely**: its index
+//!   route, its session route, its partials, and its session in the
+//!   connection, with nothing sent.
 //!
 //! The two signals between the cores are crate-private **pull queues**, not
-//! new `EndpointOutput` / `ToEndpoint` variants, as slice S5's outcome
+//! new `EndpointOutput` / `ToEndpoint` variants, as the responder's outcome
 //! queue is: the endpoint queues [`KemDialSignal::Abandon`], the
-//! connection latches its acknowledgement. Slice S10's shell drains both.
+//! connection latches its acknowledgement. The shell drains both.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -63,7 +58,7 @@ use super::{Endpoint, Pending, guard};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KemDialSignal {
     /// Drop the attempt's session, if one is installed, sending nothing
-    /// (ruling 297 RD3: "neither a CLOSE nor a further probe"). Queued at
+    /// (neither a CLOSE nor a further probe). Queued at
     /// every retry, the give-up and a cancel of a KEM dial whose attempt
     /// had installed a session; `our_index` names that attempt, so a
     /// signal delivered after the next attempt's install drops nothing.
@@ -104,10 +99,9 @@ impl KemDials {
 }
 
 impl<I: Identity> Endpoint<I> {
-    /// `mint_pending`'s KEM arm: the classical mint with ruling 297's
-    /// give-up shape. 0 DH, 0 KEM operations; `AlreadyConnected` from the
-    /// same one map (ruling 297 RD2: "a dial is in flight until it ends
-    /// under item 1").
+    /// `mint_pending`'s KEM arm: the classical mint with the KEM give-up
+    /// shape. 0 DH, 0 KEM operations; `AlreadyConnected` from the
+    /// same one map (a dial is in flight until it ends).
     pub(crate) fn mint_kem_pending(
         &mut self,
         now: Instant,
@@ -166,10 +160,10 @@ impl<I: Identity> Endpoint<I> {
         Ok((conn, Connection::connecting_kem(sub_seed)))
     }
 
-    /// Ruling 297 item 3's interval after attempt `k` (0-based), plus
-    /// §5.5's jitter drawn exactly as `draw_retransmit_delay` draws it (one
-    /// `next_u32`, before the index), so a KEM attempt reads the RNG in the
-    /// classical order.
+    /// The interval after attempt `k` (0-based), plus
+    /// the retransmit jitter drawn exactly as `draw_retransmit_delay` draws
+    /// it (one `next_u32`, before the index), so a KEM attempt reads the RNG
+    /// in the classical order.
     fn draw_kem_retransmit_delay(&mut self, k: usize) -> Option<Duration> {
         let draw = u128::from(self.rng.next_u32());
         let span = constants::RETRANSMIT_JITTER_MAX.as_nanos().checked_add(1)?;
@@ -183,7 +177,7 @@ impl<I: Identity> Endpoint<I> {
     /// completely fresh message 1 as `INIT_FRAG`s.
     pub(super) fn build_kem_attempt(&mut self, now: Instant, pending: &mut Pending<I>) {
         let conn = pending.conn;
-        // RD3: the previous attempt goes whole, whether or not its message
+        // The previous attempt goes whole, whether or not its message
         // 2 arrived.
         if let Some(previous) = pending.sender_index.take() {
             self.indices.remove_pending(previous);
@@ -206,7 +200,7 @@ impl<I: Identity> Endpoint<I> {
         pending.state = None;
         pending.attempt_spent = false;
         if k >= constants::kem::DIAL_ATTEMPTS {
-            // Unreachable under ruling 76's order: the give-up armed at the
+            // Unreachable given the ordering: the give-up armed at the
             // seventh attempt fires first at the same instant. Sends nothing.
             pending.next_retransmit = Deadline::Unreachable;
             return;
@@ -216,9 +210,9 @@ impl<I: Identity> Endpoint<I> {
             None => Deadline::Unreachable,
         };
         if k + 1 == constants::kem::DIAL_ATTEMPTS {
-            // The dial ends where the eighth attempt would fire (ruling
-            // 297: "the dial ends on its bound only at an instant where a
-            // retry would otherwise fire").
+            // The dial ends where the eighth attempt would fire: it ends
+            // on its bound only at an instant where a retry would otherwise
+            // fire.
             pending.give_up_at = pending.next_retransmit;
         }
 
@@ -288,7 +282,7 @@ impl<I: Identity> Endpoint<I> {
     /// `drop_pending`'s KEM arm: the classical release, plus the attempt's
     /// session route, its partials, and an abandon signal for its session.
     /// Shared by the give-up and the `Retired` arm, which before the
-    /// acknowledgement is a cancel (ruling 50): an unacknowledged attempt's
+    /// acknowledgement is a cancel: an unacknowledged attempt's
     /// own death is silent and emits no `Retired`.
     pub(super) fn drop_kem_pending(
         &mut self,
@@ -322,8 +316,7 @@ impl<I: Identity> Endpoint<I> {
         Some(pending)
     }
 
-    /// `handle_kem_datagram`'s `RESP_FRAG` arm (ruling 289, *Reassembly at
-    /// the initiator*; ruling 299 items 1 and 2). Considered only when its
+    /// `handle_kem_datagram`'s `RESP_FRAG` arm. Considered only when its
     /// `receiver_index` names the current, unspent attempt of a live
     /// pending dial; mac1 is verified under **our** static before any
     /// buffer is touched; a partial spends nothing; the first complete
@@ -360,8 +353,8 @@ impl<I: Identity> Endpoint<I> {
         ) else {
             return Disposition::Done;
         };
-        // Ruling 299 item 2: partials still held for the attempt are
-        // discarded when the attempt completes.
+        // Partials still held for the attempt are discarded when the
+        // attempt completes.
         dial.table.clear();
         self.complete_kem_initiation(conn, receiver_index, header.sender_index, &msg2);
         Disposition::Done
@@ -369,7 +362,7 @@ impl<I: Identity> Endpoint<I> {
 
     /// The KEM completion at message 2: spends the attempt, reads message
     /// 2, and installs the attempt's session in the dial's connection
-    /// **without** ending the dial (ruling 297 RD1). The pending route
+    /// **without** ending the dial. The pending route
     /// becomes the attempt's session route; the static row stays PENDING.
     fn complete_kem_initiation(
         &mut self,
@@ -390,8 +383,7 @@ impl<I: Identity> Endpoint<I> {
         };
         let Ok(transport) = <I::Suite as HandshakeSteps<I::Provider>>::read_msg2(*state, msg2)
         else {
-            // Ruling 293 (the initiator's decapsulation) and §5.5: the
-            // attempt stays spent, the dial stays pending, and its next
+            // The attempt stays spent, the dial stays pending, and its next
             // scheduled attempt is a fresh message 1.
             return;
         };
@@ -408,10 +400,10 @@ impl<I: Identity> Endpoint<I> {
         if let Some(dial) = self.kem_dials.dials.get_mut(&conn) {
             dial.installed_index = Some(our_index);
         }
-        // Ruling 294's RD5 (slice S7): our current attempt's message 2 has
-        // been read, so every unconfirmed inbound session for this static
-        // ends, wherever it was answered. A message 2 that does not read
-        // (above) discards nothing.
+        // Our current attempt's message 2 has been read, so every
+        // unconfirmed inbound session for this static ends, wherever it was
+        // answered. A message 2 that does not read (above) discards
+        // nothing.
         if let Some(peer_static) = self
             .pendings
             .get(&conn)
@@ -429,16 +421,16 @@ impl<I: Identity> Endpoint<I> {
         ));
     }
 
-    /// Ruling 297 RD1 end (a): the dial's connection reports that a record
+    /// The dial's connection reports that a record
     /// opened under its current attempt's keys. Ends the pending without
-    /// touching the session route, promotes the static to LIVE (§17.4:
-    /// `None`, as for a classical dial) and releases the dial state. The
-    /// pending's §17.1 key-holder pin is kept, as the classical
+    /// touching the session route, promotes the static to LIVE (replacement
+    /// basis `None`, as for a classical dial) and releases the dial state.
+    /// The pending's key-holder guard pin is kept, as the classical
     /// completion keeps it for the live connection (`Retired` releases it).
     ///
     /// `false`, changing nothing, unless `our_index` is the current
     /// attempt's installed session (a late acknowledgement of an abandoned
-    /// attempt resolves nothing: RD3).
+    /// attempt resolves nothing).
     pub(crate) fn kem_acknowledged(
         &mut self,
         _now: Instant,
@@ -461,8 +453,8 @@ impl<I: Identity> Endpoint<I> {
         true
     }
 
-    /// The next signal for a dial's connection, oldest first (slice S10's
-    /// driver drains it; the tests drain it by hand).
+    /// The next signal for a dial's connection, oldest first (the shell
+    /// drains it; the tests drain it by hand).
     pub(crate) fn take_kem_dial_signal(&mut self) -> Option<KemDialSignal> {
         self.kem_dials.signals.pop_front()
     }
@@ -474,7 +466,7 @@ impl<I: Identity> Endpoint<I> {
     }
 
     /// Test-only: set the bound and the lifetime of a KEM dial's message-2
-    /// table (both provisional, see [`RespFragTable`]); they hold for every
+    /// table (see [`RespFragTable`]); they hold for every
     /// later attempt of the dial. `false` if `conn` is not a KEM dial.
     #[cfg(test)]
     pub(crate) fn kem_dial_set_partial_limits(

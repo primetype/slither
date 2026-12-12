@@ -1,23 +1,21 @@
-//! §16.5 — the connection core's named timers, and ruling 76's order.
+//! The connection core's named timers and their evaluation order
+//! (`docs/spec/12-recovery.md`, `docs/spec/07-session.md` SE-5).
 //!
-//! §16.5 names **eight** connection timers and fixes the order in which
-//! deadlines falling on one instant are evaluated. Slice 3 arms exactly one
-//! of them ([`TimerKind::CloseLinger`]) and one more from §7.4
-//! ([`TimerKind::Liveness`]) — so if the order lived as an `if` chain in
-//! `handle_timeout` it would be **unexercised**, every permutation would
-//! satisfy every slice-3 test, and slices 5 and 7 would each re-derive it
-//! from prose. It lives here instead, as data with its own unit tests, so
-//! the later slices inherit a ratified order rather than re-deriving one.
+//! A connection has **eight** timers, and the order in which deadlines
+//! falling on one instant are evaluated is fixed. If that order lived as an
+//! `if` chain in `handle_timeout` it would be **unexercised**: every
+//! permutation would satisfy a test that arms one timer at a time. It lives
+//! here instead, as data with its own unit tests.
 //!
 //! # The order is the enum's declaration order
 //!
-//! §16.5, ruling 76 — *"This list is **exhaustive** … The governing
-//! principle …: **a terminal outcome precedes a routine one, and state
-//! removal precedes emission.** … Per connection, loss detection beats PTO
-//! and exactly one of the two fires per evaluation; teardown collection
-//! (liveness, `CloseLinger` expiry, then `Contested`) precedes keepalive
-//! evaluation …; `AckDelay` fires after the loss/PTO evaluation at the same
-//! instant …; and `PersistentKeepalive` is evaluated last."*
+//! The list of timers is **exhaustive**. The governing principle is that
+//! **a terminal outcome precedes a routine one, and state removal precedes
+//! emission.** Per connection, loss detection beats PTO and exactly one of
+//! the two fires per evaluation; teardown collection (liveness,
+//! `CloseLinger` expiry, then `Contested`) precedes keepalive evaluation;
+//! `AckDelay` fires after the loss/PTO evaluation at the same instant; and
+//! `PersistentKeepalive` is evaluated last.
 //!
 //! [`TimerKind`]'s variants are declared in exactly that order and derive
 //! `Ord` from it, so the priority is the discriminant and there is no
@@ -25,34 +23,34 @@
 
 use std::time::Instant;
 
-/// One of §16.5's eight named connection timers.
+/// One of the eight named connection timers.
 ///
-/// **The declaration order is ruling 76's equal-deadline priority**, and
-/// the derived `Ord` is that priority — see the module docs.
+/// **The declaration order is the equal-deadline priority**, and the derived
+/// `Ord` is that priority; see the module docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum TimerKind {
-    /// §7.4's death clock. Teardown collection, and terminal, so first.
+    /// The death clock. Teardown collection, and terminal, so first.
     Liveness,
-    /// §15.2's post-mortem expiry: state removal, so ahead of emission.
+    /// The post-mortem expiry: state removal, so ahead of emission.
     CloseLinger,
-    /// §7.5's contested-connection probe verdict. Slice 7.
+    /// The contested-connection probe verdict.
     Contested,
-    /// §13's loss detection. Beats [`Pto`](TimerKind::Pto). Slice 5.
+    /// Loss detection. Beats [`Pto`](TimerKind::Pto).
     Loss,
-    /// §13.3's probe timeout. Slice 5.
+    /// The probe timeout.
     Pto,
-    /// §12.3's delayed-ACK deadline. Slice 5.
+    /// The delayed-ACK deadline.
     AckDelay,
-    /// §7.5's passive keepalive. Slice 7.
+    /// The passive keepalive.
     Keepalive,
-    /// §7.5's unconditional beacon, evaluated last. Slice 7.
+    /// The unconditional beacon, evaluated last.
     PersistentKeepalive,
 }
 
 impl TimerKind {
-    /// Every timer, in ruling 76's order. **Exhaustive by ratification** —
-    /// §16.5 says so in as many words, which is why this array is written
-    /// out rather than derived from whatever happens to be armed.
+    /// Every timer, in evaluation order. **Exhaustive**, which is why this
+    /// array is written out rather than derived from whatever happens to be
+    /// armed.
     pub(crate) const ALL: [TimerKind; 8] = [
         TimerKind::Liveness,
         TimerKind::CloseLinger,
@@ -70,9 +68,9 @@ impl TimerKind {
     }
 }
 
-/// The timers due at one instant, in ruling 76's order.
+/// The timers due at one instant, in evaluation order.
 ///
-/// A set rather than a single kind because §16.5's `handle_timeout` is one
+/// A set rather than a single kind because `handle_timeout` is one
 /// **evaluation**: every deadline at or before `now` fires, in order, and
 /// the loss/PTO pair contributes at most one member to it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -94,7 +92,7 @@ impl Due {
         self.0.count_ones()
     }
 
-    /// The due timers, **in ruling 76's order**.
+    /// The due timers, **in evaluation order**.
     pub(crate) fn iter(self) -> impl Iterator<Item = TimerKind> {
         TimerKind::ALL
             .into_iter()
@@ -110,7 +108,7 @@ impl Due {
     }
 }
 
-/// §16.5's timer table: eight named deadlines, one min-deadline out.
+/// The timer table: eight named deadlines, one min-deadline out.
 ///
 /// Every slot is `None` at construction. Nothing here knows what any timer
 /// *means* — arming and the logic behind each expiry belong to the section
@@ -136,7 +134,7 @@ impl Timers {
 
     /// Arm or disarm `kind` in one call — for a timer whose deadline is
     /// **derived** from other state and re-synchronised after every change
-    /// to it (§7.4's `Liveness` is the slice-3 example).
+    /// to it (`Liveness` is the example).
     pub(crate) fn set(&mut self, kind: TimerKind, at: Option<Instant>) {
         self.0[kind.index()] = at;
     }
@@ -148,9 +146,9 @@ impl Timers {
 
     /// Disarm everything but `keep`.
     ///
-    /// §15.2 drops all stream, flow-control, recovery and congestion state
-    /// on entering the post-mortem, which disarms `Loss`, `Pto` and
-    /// `AckDelay` by removing what they act on; §15.2 says nothing about
+    /// Entering the post-mortem drops all stream, flow-control, recovery and
+    /// congestion state, which disarms `Loss`, `Pto` and `AckDelay` by
+    /// removing what they act on; nothing disarms
     /// the other four, and a surviving `Liveness` could produce a **second**
     /// `Closed` behind a latch that is already resolved. So the post-mortem
     /// keeps `CloseLinger` and nothing else.
@@ -167,18 +165,18 @@ impl Timers {
         self.0 = [None; 8];
     }
 
-    /// §16.4's single min-deadline out: the earliest armed deadline.
+    /// The single min-deadline out: the earliest armed deadline.
     pub(crate) fn next(&self) -> Option<Instant> {
         self.0.iter().flatten().copied().min()
     }
 
     /// The timers due at `now`, **without** disarming them.
     ///
-    /// "Due" is `deadline <= now`: §16.5 says an armed deadline `D` fires
-    /// no earlier than `D`, so the instant `D` itself is a firing instant.
+    /// "Due" is `deadline <= now`: an armed deadline `D` fires no earlier
+    /// than `D`, so the instant `D` itself is a firing instant.
     ///
-    /// `Loss` and `Pto` contribute at most one member — ruling 76:
-    /// *"loss detection beats PTO and exactly one of the two fires per
+    /// `Loss` and `Pto` contribute at most one member: loss detection beats
+    /// PTO and exactly one of the two fires per
     /// evaluation"*.
     pub(crate) fn due(&self, now: Instant) -> Due {
         let mut due = Due::default();
@@ -195,8 +193,8 @@ impl Timers {
 
     /// The timers due at `now`, **stopped before their logic runs**.
     ///
-    /// §16.5: *"`handle_timeout` is idempotent: each due timer is stopped
-    /// before its logic runs, so spurious or repeated calls no-op."* Taking
+    /// `handle_timeout` is idempotent: each due timer is stopped
+    /// before its logic runs, so spurious or repeated calls no-op. Taking
     /// the whole due set and disarming it in one step is what makes that
     /// structural rather than a discipline every arm has to remember — a
     /// second `handle_timeout(now)` at the same instant finds an empty set.
@@ -223,7 +221,7 @@ mod tests {
         Instant::now()
     }
 
-    /// The declaration order **is** ruling 76's order, and `Ord` is it.
+    /// The declaration order **is** the evaluation order, and `Ord` is it.
     #[test]
     fn declaration_order_is_ruling_76s_order() {
         assert!(TimerKind::Liveness < TimerKind::CloseLinger);
@@ -240,8 +238,8 @@ mod tests {
         assert_eq!(sorted, TimerKind::ALL);
     }
 
-    /// Two timers on **one instant** come out in the ratified order — the
-    /// assertion a single-timer slice cannot otherwise make.
+    /// Two timers on **one instant** come out in the declared order, which a
+    /// single-timer test cannot assert.
     #[test]
     fn equal_deadlines_resolve_in_ruling_76s_order() {
         let now = t0();
@@ -270,7 +268,7 @@ mod tests {
     }
 
     /// `Liveness` beats `CloseLinger` at the same instant, and beats
-    /// `Contested` — the two pairs ruling 76 names explicitly.
+    /// `Contested`, the two pairs the order names explicitly.
     #[test]
     fn liveness_beats_close_linger_and_contested() {
         let now = t0();

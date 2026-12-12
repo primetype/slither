@@ -1,76 +1,64 @@
-//! §6.5's routing rule and §6.6's internal tie-break completion.
+//! The routing rule for an inbound `HandshakeInit` and the internal
+//! tie-break completion.
 //!
 //! Everything an inbound `HandshakeInit` meets between mac1 and the stage-0
-//! queue, plus the one admission path the application never sees.
+//! queue, plus the one admission path the application never sees
+//! (`docs/spec/06-admission.md` AD-6, `docs/spec/04-handshake-dh.md` HD-4).
 //!
-//! # §6.5, as four steps and two of them free
+//! # The routing rule, as four steps and two of them free
 //!
 //! | Step | Cost | Outcome |
 //! |---|---|---|
 //! | 1 — length gate, classify, mac1 | one keyed hash | a failure is a silent drop |
 //! | 2 — the **hint check** | **0 DH** | `src` ∉ hints ⇒ park at stage 0, surface an `Intro` |
-//! | 3 — the **eager path** | 1 DH (`es`) | claim ∈ pending outbound remotes ⇒ §6.6; otherwise **demote**, carrying the paid mid-state |
-//! | 4 — the `read_identity()` interception | — | **not in this slice; see below** |
+//! | 3 — the **eager path** | 1 DH (`es`) | claim ∈ pending outbound remotes ⇒ internal tie-break; otherwise **demote**, carrying the paid mid-state |
+//! | 4 — the `read_identity()` interception | — | see below |
 //!
 //! Step 1 is [`Endpoint::handle_datagram`]'s; steps 2 and 3 are
 //! [`route_initiation`](Endpoint::route_initiation).
 //!
 //! # The hint set is a projection, and it answers "pending outbound remote" too
 //!
-//! §17.4 defines the hint set as "the pending tables' dialled addresses",
-//! and §6.5 defines the probed set as "pending outbound remotes **only**".
-//! Both are read off the **one** static map ([`StaticMap`]): a row in
-//! [`StaticState::Pending`] contributes its `dialled` address to the first
-//! and its key to the second. That is why "established connections
-//! contribute no hints" needs no filter — an `accept()`-installed row is
-//! `Live` with `dialled: None` — and why §6.5's routing and §6.4's PENDING
-//! branch cannot disagree about which statics are PENDING: there is one
-//! map, and ruling 90 made it the only one.
+//! The hint set is the pending tables' dialled addresses, and the probed set
+//! is the pending outbound remotes **only**. Both are read off the **one**
+//! static map ([`StaticMap`]): a row in [`StaticState::Pending`] contributes
+//! its `dialled` address to the first and its key to the second. That is why
+//! "established connections contribute no hints" needs no filter (an
+//! `accept()`-installed row is `Live` with `dialled: None`) and why the
+//! routing and the PENDING branch of `accept()` cannot disagree about which
+//! statics are PENDING: there is one map.
 //!
 //! A pending is a pending **from `mint_pending`**, before its first msg1
-//! exists. §6.5 says "in-flight outbound initiations" and §6.7 says "an
-//! in-flight outbound pending"; neither excludes the window between
-//! ruling 90's two halves, and excluding it would make §6.5 route a
-//! crossing msg1 to the staged path while §6.4's PENDING branch — reading
-//! the same row — still called that static PENDING. One map, one answer.
+//! exists. Excluding that window would make the routing send a crossing
+//! msg1 to the staged path while the PENDING branch, reading the same row,
+//! still called that static PENDING. One map, one answer.
 //!
-//! # §6.6's two routes to one comparison
+//! # Two routes to one comparison
 //!
-//! §6.6 is explicit that PENDING is not exclusive to the internal path: a
-//! chain staged while its static was NONE and accepted after a `connect()`
-//! made that static PENDING reaches **§6.4's PENDING branch** instead, and
-//! that branch "is a **different route to the same comparison**, not an
-//! exemption from it". So the comparison itself
+//! PENDING is not exclusive to the internal path: a chain staged while its
+//! static was NONE and accepted after a `connect()` made that static
+//! PENDING reaches the PENDING branch of `accept()` instead, and that
+//! branch is a **different route to the same comparison**, not an exemption
+//! from it. So the comparison itself
 //! ([`wins_tiebreak`](Endpoint::wins_tiebreak)), the winner-side record
 //! ([`record_tiebreak_timestamp`](Endpoint::record_tiebreak_timestamp)) and
 //! the loser-side pending cancellation are written **once, here**, and
 //! `staged.rs`'s `accept()` calls the same three. Two copies of a
 //! two-sided agreement is how the two sides come to disagree.
 //!
-//! # Step 4, and the `now` it took a ruling to get
+//! # Step 4, and why `read_identity` takes a `now`
 //!
-//! §6.5 step 4 — the `read_identity()` interception — is the hint check's
-//! **only** backstop, and §6.5 says so twice over: the false negative "does
-//! **not** self-heal through retransmission — a peer dialling from a
-//! rewritten source port sends every retransmit from that same port (§5.5)
-//! — so the `read_identity()` interception is the only backstop".
+//! The `read_identity()` interception is the hint check's **only**
+//! backstop. A false negative does **not** self-heal through
+//! retransmission: a peer dialling from a rewritten source port sends every
+//! retransmit from that same port.
 //!
-//! It runs §6.6, and §6.6 steps 3 and 4 each **record** a §17.1 entry,
-//! which needs the instant.
+//! The interception runs the internal tie-break, whose steps each **record**
+//! a timestamp-guard entry, which needs the instant.
 //! [`TimestampGuard::record`](super::guard::TimestampGuard::record) stamps
-//! mitigation (iii)'s LRU recency, stamps `orphaned_at` on an entry it
-//! creates, and drives the LRU sweep. §16.4 listed `read_identity` as the
-//! one staged verb without a `now`, and ruling 80 forbids inventing one
-//! ("no watermark, no approximation and no floor to correct one"), so the
-//! verb could not be written until **[RATIFIED 2026/08/15 — ruling 92]**
-//! gave it the argument its two siblings already had.
-//!
-//! Ruling 92 also records why ruling 80 did not catch it: at slice 2a
-//! `read_identity` genuinely did not need `now`, and that was verified
-//! structurally rather than assumed. Step 4 changes the verb's role from
-//! entry-**removing** to entry-**recording**, and the earlier proof does
-//! not survive the change of role — a proof whose premise expired, not an
-//! oversight repeated.
+//! the LRU recency, stamps `orphaned_at` on an entry it creates, and drives
+//! the LRU sweep. So `read_identity` takes a `now` like its sibling staged
+//! verbs: the guard's clock is always an argument, never an approximation.
 //!
 //! [`StaticMap`]: super::tables::StaticMap
 //! [`StaticState::Pending`]: super::tables::StaticState::Pending
@@ -93,20 +81,20 @@ use super::intro_queue::{Arrival, IntroEntry};
 use super::staged::{ChainState, IntroId, MidState};
 use super::tables::StaticState;
 
-/// What §6.5 step 3's split intro read produced.
+/// What step 3's split intro read produced.
 ///
-/// Three outcomes, not two, and the split is ruling 72's: a **local**
-/// failure is ours and transient at 0 DH, a **hiss** failure is the peer's
-/// bytes and definitive at 1 DH. §6.5 states neither, and collapsing them
-/// would make our locked enclave cost the peer its introduction.
+/// Three outcomes, not two: a **local** failure is ours and transient at
+/// 0 DH, a **hiss** failure is the peer's bytes and definitive at 1 DH.
+/// Collapsing them would make our locked enclave cost the peer its
+/// introduction.
 ///
-/// §6.4's re-home walk reads its candidates' claims through the same call
-/// (re-home walk contract D5), so the walk's `es` is this code.
+/// The re-home walk in `accept()` reads its candidates' claims through the
+/// same call, so the walk's `es` is this code.
 pub(super) enum EagerRead<I: Identity> {
     /// The claim was read. 1 DH (`es`) is spent and the mid-state holds
     /// the unpaid `ss`.
     Read {
-        /// The **claimed** static — attacker-choosable until `ss` (§6.1).
+        /// The **claimed** static, attacker-choosable until `ss`.
         claimed: PublicKeyOf<I>,
         /// hiss's suspended read.
         mid: Box<MidState<I>>,
@@ -119,16 +107,17 @@ pub(super) enum EagerRead<I: Identity> {
 
 impl<I: Identity> Endpoint<I> {
     // ═══════════════════════════════════════════════════════════════════
-    // §6.5 — the routing rule
+    // The routing rule
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.5 steps 2 and 3, for a datagram that has already passed step 1.
+    /// Steps 2 and 3, for a datagram that has already passed step 1.
     ///
     /// The **only** caller is [`handle_datagram`](Endpoint::handle_datagram)'s
     /// `Init` arm, which has done the length gate, the classification and
     /// mac1. Every path below either parks (surfacing an `Intro`), routes
-    /// to §6.6, or drops silently; none returns a value, because §16.4's
-    /// `handle_datagram` answers `Disposition::Done` for every initiation.
+    /// to the internal tie-break, or drops silently; none returns a value,
+    /// because `handle_datagram` answers `Disposition::Done` for every
+    /// initiation.
     pub(super) fn route_initiation(
         &mut self,
         now: Instant,
@@ -136,7 +125,7 @@ impl<I: Identity> Endpoint<I> {
         sender_index: u32,
         msg1: &[u8],
     ) {
-        // §6.5 step 2 — the hint check, at **0 DH**. The hint's one job is
+        // Step 2, the hint check, at **0 DH**. The hint's one job is
         // to catch the crossing msg1 of a simultaneous open cheaply, so
         // the common case (nobody is dialling) leaves this function having
         // done one address comparison per in-flight dial and nothing else.
@@ -145,61 +134,61 @@ impl<I: Identity> Endpoint<I> {
             return;
         }
 
-        // §6.5 step 3 — the eager path. 1 DH (`es`), spent before we know
+        // Step 3, the eager path. 1 DH (`es`), spent before we know
         // whose static this claims, which is what buys the answer.
         match self.eager_read(msg1, "handle_datagram") {
-            // Ruling 72: the fault is *ours* and may well be transient, so
-            // the peer's initiation is not destroyed by it. Parking is the
+            // The fault is *ours* and may well be transient, so the peer's
+            // initiation is not destroyed by it. Parking is the
             // conservative fallback — the packet is intact, we merely
             // could not pay for it, and the staged path can pay later.
             EagerRead::Local => self.park_initiation(now, src, sender_index, msg1),
-            // Ruling 72's other half: the peer's bytes are at fault and the
-            // verdict is definitive. §3.1's silent drop — parking it would
+            // The peer's bytes are at fault and the verdict is definitive:
+            // a silent drop. Parking it would
             // hand the application a chain whose only possible outcome is
             // `IntroError::Malformed` at a second DH.
             EagerRead::Malformed => {}
             EagerRead::Read { claimed, mid } => {
                 match self.pending_outbound_remote(claimed.as_ref()) {
-                    // "The packet never touches the accept queue and the
-                    // application never sees it."
-                    // Unboxed on the way in: §6.6 consumes the mid-state at
-                    // step 1 and never stores it, so the box would buy one
+                    // The packet never touches the accept queue and the
+                    // application never sees it.
+                    // Unboxed on the way in: the tie-break consumes the
+                    // mid-state at once and never stores it, so the box would buy one
                     // allocation and no indirection anyone reads. The
                     // demotion below is the opposite — the box *is* what
                     // the chain holds.
                     Some(conn) => {
                         self.internal_tiebreak(now, src, sender_index, conn, claimed, *mid);
                     }
-                    // "A peer sharing a source with a dialled address still
-                    // surfaces as an `Intro`."
+                    // A peer sharing a source with a dialled address still
+                    // surfaces as an `Intro`.
                     None => self.demote(now, src, sender_index, msg1, claimed, mid),
                 }
             }
         }
     }
 
-    /// §6.5 step 2's membership test: is `src` in §17.4's hint set?
+    /// Step 2's membership test: is `src` in the hint set?
     ///
     /// A linear scan over the static map's `dialled` addresses, which is
     /// the hint set's definition rather than a cache of it. The set is
     /// bounded by the number of concurrent dials an application has open,
     /// so a scan is the whole structure; a second map keyed on address
     /// would also be a second thing keyed on an *unauthenticated*
-    /// quantity, which §6.1 permits exactly once (§6.3's queue) and
+    /// quantity, which is permitted exactly once (the intro queue) and
     /// `intro_queue`'s module docs make a review criterion.
     fn is_hinted(&self, src: SocketAddr) -> bool {
         self.statics.hints().any(|hint| hint == src)
     }
 
-    /// §6.5's probed set: the **pending outbound remotes only**.
+    /// The probed set: the **pending outbound remotes only**.
     ///
     /// Answers with the dial's `ConnectionId`, because every caller needs
-    /// it — §6.6 step 4 completes *that* connection, and §6.4's loser
-    /// branch cancels it.
+    /// it: the internal tie-break completes *that* connection, and the
+    /// loser branch of `accept()` cancels it.
     ///
-    /// `Live` rows deliberately answer `None`: §6.5 is explicit that "a
-    /// LIVE static's initiation takes the ordinary staged path", where
-    /// §6.4's proven-LIVE `accept()` is the replacement (§5.4).
+    /// `Live` rows deliberately answer `None`: a LIVE static's initiation
+    /// takes the ordinary staged path, where the proven-LIVE `accept()` is
+    /// the replacement.
     pub(super) fn pending_outbound_remote(&self, peer_static: &[u8]) -> Option<ConnectionId> {
         self.statics
             .get(peer_static)
@@ -207,17 +196,17 @@ impl<I: Identity> Endpoint<I> {
             .map(|entry| entry.conn)
     }
 
-    /// §6.5 step 3's split intro read — §6.1's `es`, off the staged path.
+    /// Step 3's split intro read: the `es` DH, off the staged path.
     ///
     /// The same three-way outcome `read_identity()` has, for the same
-    /// reasons (ruling 72), minus the queue: there is no chain here yet,
+    /// reasons, minus the queue: there is no chain here yet,
     /// so nothing is discarded and nothing is left parked — the caller
     /// decides what to do with each verdict.
     ///
-    /// `verb` names the application-facing verb for §18.2's `slither::io`
-    /// row (ruling 79): `"handle_datagram"` for §6.5's eager read, and
-    /// `"accept"` for §6.4's re-home walk, which reads its candidates'
-    /// claims through this same call (contract D5, W5b).
+    /// `verb` names the application-facing verb for the `slither::io` trace
+    /// target: `"handle_datagram"` for the eager read, and `"accept"` for
+    /// the re-home walk, which reads its candidates' claims through this
+    /// same call.
     pub(super) fn eager_read(&mut self, msg1: &[u8], verb: &'static str) -> EagerRead<I> {
         let (provider, our_key) = match self.identity.open() {
             Ok(opened) => opened,
@@ -242,8 +231,8 @@ impl<I: Identity> Endpoint<I> {
                 tracing::warn!(
                     target: "slither::io",
                     verb,
-                    // The label is operator-facing and kept as it was when the
-                    // steps lived on `Handshake`, whichever trait carries them now.
+                    // The label is operator-facing and stays stable whichever
+                    // trait carries the step.
                     stage = "Handshake::responder",
                     %error,
                     "the responder machine would not build on our static"
@@ -270,18 +259,17 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
-    /// §6.5 step 3's **demotion**: park under §6.3's rules, carrying the
-    /// paid mid-state, tagged identity-already-read.
+    /// Step 3's **demotion**: park under the intro queue's rules, carrying
+    /// the paid mid-state, tagged identity-already-read.
     ///
     /// The entry lands `Claimed` rather than `Parked`, which is
-    /// `intro_queue`'s "freeze-on-carry park" and makes two §6.5 sentences
-    /// true at once: it "still surfaces as an `Intro`", and
-    /// "`read_identity()` on it returns the cached claim at **0
-    /// incremental DH**" — ruling 74's early return answers it from the
+    /// `intro_queue`'s "freeze-on-carry park" and makes two things true at
+    /// once: it still surfaces as an `Intro`, and `read_identity()` on it
+    /// returns the cached claim at **0 incremental DH**, answered from the
     /// chain without opening a provider.
     ///
     /// **Consumed, and it must be.** A chain holding a mid-state can never
-    /// be byte-replaced (§6.3 rule 5) — the mid-state was read from
+    /// be byte-replaced: the mid-state was read from
     /// *these* bytes — and `by_addr` holds unconsumed entries only, which
     /// `arrive`'s own `debug_assert` polices. Marking it consumed is the
     /// same step `read_identity()` takes for the same reason.
@@ -296,10 +284,10 @@ impl<I: Identity> Endpoint<I> {
     ) {
         let outcome = self.intros.arrive(now, src, sender_index, msg1);
         if let Some(evicted) = outcome.evicted {
-            // Ruling 261: the demotion path evicts on exactly §6.3's two cap
-            // rules, so it is traced identically — an operator reading a
-            // rate of `intro_evicted` must see every eviction, not the
-            // subset that arrived through `park_initiation`.
+            // The demotion path evicts on exactly the intro queue's two cap
+            // rules, so it is traced identically: an operator reading a rate
+            // of `intro_evicted` must see every eviction, not the subset
+            // that arrived through `park_initiation`.
             self.release_evicted_chain(now, src, evicted);
         }
         let id = match outcome.arrival {
@@ -307,21 +295,21 @@ impl<I: Identity> Endpoint<I> {
                 self.emit(EndpointOutput::IntroReady(id, src));
                 id
             }
-            // §6.3 rule 5: transparent, and **no second surfacing**. The
+            // A replacement is transparent, with **no second surfacing**. The
             // refreshed entry was unconsumed, so it was `Parked` and held
             // no guard state of its own; the mid-state below is read from
             // the bytes `arrive` has just written onto it.
             Arrival::Refreshed(id) => id,
             // The source's whole allowance is consumed chains, or the queue
-            // is. One `es` is spent for nothing, which is the price §6.5
-            // sets by putting the read before the queue; §3.1 makes the
-            // drop invisible either way.
+            // is. One `es` is spent for nothing, which is the price of
+            // putting the read before the queue; the drop is invisible
+            // either way.
             Arrival::Dropped => return,
         };
 
-        // §17.1, exactly as `read_identity()`: a staged mid-state pins its
-        // static's guard entry, the pin **never creates** one, and ruling
-        // 77 makes it a `Claimed` pin because 1 DH proves nothing.
+        // Exactly as `read_identity()`: a staged mid-state pins its static's
+        // guard entry, the pin **never creates** one, and it is a `Claimed`
+        // pin because 1 DH proves nothing.
         let key = claimed.as_ref().to_vec();
         let pinned = self.guard.pin(&key, PinKind::Claimed);
 
@@ -339,42 +327,41 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
-    /// §6.5 step 4 — the `read_identity()` interception.
+    /// Step 4: the `read_identity()` interception.
     ///
-    /// *"When a parked `Intro`'s claimed static turns out to be a pending
+    /// When a parked `Intro`'s claimed static turns out to be a pending
     /// outbound remote, the endpoint performs **the same internal
-    /// tie-break** and `read_identity()` returns `Err(IntroError::Internal)`
-    /// — the application learns no identity and makes no decision."*
+    /// tie-break** and `read_identity()` returns `Err(IntroError::Internal)`:
+    /// the application learns no identity and makes no decision.
     ///
     /// Called only from [`read_identity`](Endpoint::read_identity), which
     /// owns both of the conditions bounding it (the chain was `Parked`;
     /// the claim is a pending outbound remote) and returns the variant.
     ///
-    /// # The parked entry is **removed**, and the spec does not say
+    /// # The parked entry is **removed**
     ///
-    /// §6.5 step 4 is silent on what becomes of the stage-0 entry once the
-    /// interception has run — reachable and observable, because §6.3's
-    /// per-source cap counts it. Removed, for three reasons and the first
-    /// is decisive:
+    /// What becomes of the stage-0 entry once the interception has run is
+    /// observable, because the per-source cap counts it. It is removed, for
+    /// three reasons and the first is decisive:
     ///
-    /// 1. **The eager route never creates one.** §6.5 step 3: an
-    ///    intercepted packet "never touches the accept queue and the
-    ///    application never sees it". §6.6 step 2 requires the two routes
-    ///    to "never disagree"; leaving an entry behind here would make the
-    ///    backstop cost the peer a stage-0 slot the fast path does not.
-    /// 2. The mid-state is **consumed** by §6.6 step 1's `complete()`, so
-    ///    a retained entry could hold nothing a later verb could use — it
+    /// 1. **The eager route never creates one.** An intercepted packet never
+    ///    touches the accept queue and the application never sees it. The
+    ///    two routes must never disagree; leaving an entry behind here would
+    ///    make the backstop cost the peer a stage-0 slot the fast path does
+    ///    not.
+    /// 2. The mid-state is **consumed** by the tie-break's `complete()`, so
+    ///    a retained entry could hold nothing a later verb could use: it
     ///    would answer `Expired`, or worse, be observable as `Poisoned`.
-    /// 3. §6.3's slot is a scarce, attacker-contested resource (§17.5), and
-    ///    the packet's disposition is now decided.
+    /// 3. A stage-0 slot is a scarce, attacker-contested resource, and the
+    ///    packet's disposition is now decided.
     ///
     /// # Order: the tie-break first, the chain's pin after
     ///
     /// [`read_identity`](Endpoint::read_identity) took a
-    /// [`PinKind::Claimed`] pin on the way in (§17.1, ruling 77), and the
-    /// tie-break may **create** the very entry that pin could not — §17.1's
-    /// pin "never creates an entry", so a dial to a static nobody had
-    /// recorded holds none until §6.6 records one. Releasing first would
+    /// [`PinKind::Claimed`] pin on the way in, and the tie-break may
+    /// **create** the very entry that pin could not: a pin never creates an
+    /// entry, so a dial to a static nobody had recorded holds none until the
+    /// tie-break records one. Releasing first would
     /// hand `unpin` an entry with no record, no pins and no exemption,
     /// which it deletes. Running the tie-break first means
     /// [`record_tiebreak_timestamp`](Endpoint::record_tiebreak_timestamp)
@@ -407,26 +394,26 @@ impl<I: Identity> Endpoint<I> {
             "§17.1: a chain intercepted at stage 1 has no provisional record"
         );
 
-        // §5.6: the anchor and the msg2 destination are the **msg1
-        // source**, read live off the entry (ruling 71) — and on this path
-        // that address is by construction *not* the one we dialled, since
+        // The anchor and the msg2 destination are the **msg1 source**,
+        // read live off the entry, and on this path that address is by
+        // construction *not* the one we dialled, since
         // a source that matched would have been caught by the hint check.
         self.internal_tiebreak(now, src, sender_index, dial, claimed, *mid);
         self.release_chain_guard_state(now, guard_record, guard_pin);
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §6.6 — the internal tie-break completion
+    // The internal tie-break completion
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.6, entire: the endpoint's one internal admission path.
+    /// The endpoint's one internal admission path.
     ///
-    /// Runs on the already-paid mid-state, in §6.6's order — **tag, guard,
-    /// tie-break, admit** — and every early exit leaves the in-flight
+    /// Runs on the already-paid mid-state in the order **tag, guard,
+    /// tie-break, admit**, and every early exit leaves the in-flight
     /// outbound pending untouched. That ordering is the security property:
     /// step 1 is what makes "**a forgery cannot cancel a pending**" true,
-    /// and step 2 is what bounds the replay §6.7 documents rather than
-    /// closes.
+    /// and step 2 is what bounds the replay that is documented rather than
+    /// closed (`docs/spec/06-admission.md` AD-4, AD-6).
     ///
     /// # Costs, cumulative from the datagram
     ///
@@ -437,7 +424,7 @@ impl<I: Identity> Endpoint<I> {
     /// | winner-side drop (step 3) | 2 |
     /// | admission (step 4) | **4** — `+ee`, `+se` |
     ///
-    /// Four is §6.1's `accept()` price, and it is the same four: this path
+    /// Four is `accept()`'s price, and it is the same four: this path
     /// is a responder handshake that the application did not drive.
     fn internal_tiebreak(
         &mut self,
@@ -448,21 +435,20 @@ impl<I: Identity> Endpoint<I> {
         claimed: PublicKeyOf<I>,
         mid: MidState<I>,
     ) {
-        // Slice S7: on the KEM suites the comparison acts at confirmation,
-        // not here (ruling 294), so the whole route is its own function.
+        // On the KEM suites the comparison acts at confirmation, not here,
+        // so the whole route is its own function.
         if <<I::Suite as crate::packet::Channel>::Family as crate::packet::FamilyKind>::IS_KEM {
             return self.kem_internal_tiebreak(now, src, peer_index, conn, claimed, mid);
         }
         // ── Step 1: Tag (`ss`, +1 DH) ────────────────────────────────
-        // "A forged claim of a pending static dies here at the msg1 tail's
+        // A forged claim of a pending static dies here at the msg1 tail's
         // AEAD tag. A failure leaves the in-flight outbound pending
-        // untouched — nothing unauthenticated can reach the tie-break."
+        // untouched: nothing unauthenticated can reach the tie-break.
         //
-        // **On a psk suite the key comes from the dial** (ruling 280).
-        // This is the one `complete()` with no application in the loop —
-        // §6.5 step 4 is explicit that here "the application learns no
-        // identity and makes no decision" — so `authenticate_with(psk)`
-        // can never reach it. It does not have to: the tie-break fires
+        // **On a psk suite the key comes from the dial.** This is the one
+        // `complete()` with no application in the loop (the application
+        // learns no identity and makes no decision), so
+        // `authenticate_with(psk)` can never reach it. It does not have to: the tie-break fires
         // only when an inbound initiation claims *the static we hold a
         // pending to*, so the PSK this application chose for that exact
         // peer at `connect_with` is already in hand. Per-peer selection,
@@ -480,8 +466,8 @@ impl<I: Identity> Endpoint<I> {
                 );
                 // Unreachable, and traced anyway: a `debug_assert` is
                 // absent from the build an operator is running, and this
-                // is a **drop** — §6.6's one internal admission path
-                // declining without answering. A silent one would be
+                // is a **drop**: the one internal admission path declining
+                // without answering. A silent one would be
                 // indistinguishable from the peer never having dialled.
                 tracing::debug!(
                     target: "slither::policy",
@@ -494,8 +480,8 @@ impl<I: Identity> Endpoint<I> {
             <I::Suite as HandshakeSteps<I::Provider>>::complete(mid, &pending.psk)
         };
         // On a psk suite a tag failure under the dial's PSK is also logged
-        // for the responder (ruling 314's instruction; `psk_trace` states
-        // what is provisional). The debug event below is unchanged.
+        // for the responder (see `psk_trace`). The debug event below is
+        // separate.
         super::psk_trace::trace_psk_tag_failure::<I>(
             matches!(
                 completed,
@@ -528,9 +514,8 @@ impl<I: Identity> Endpoint<I> {
         // The `ss` has proven possession: the claim is now the peer static.
         let peer_static = claimed.as_ref().to_vec();
 
-        // ── Step 2: Guard (§17.1) ────────────────────────────────────
-        // Mitigation (iii): a **failed check** refreshes no recency and
-        // writes nothing.
+        // ── Step 2: Guard ────────────────────────────────────────────
+        // A **failed check** refreshes no recency and writes nothing.
         if !self.guard.admits(&peer_static, timestamp) {
             tracing::debug!(
                 target: "slither::policy",
@@ -541,11 +526,11 @@ impl<I: Identity> Endpoint<I> {
             return;
         }
 
-        // ── Step 3: Tie-break (§6.7) ─────────────────────────────────
+        // ── Step 3: Tie-break ────────────────────────────────────────
         if self.wins_tiebreak(&peer_static) {
-            // "Our static smaller ⇒ we are the winner: the authenticated
-            // inbound is silently dropped, its timestamp **recorded**
-            // (§6.7), and our own outbound completes normally."
+            // Our static smaller means we are the winner: the authenticated
+            // inbound is silently dropped, its timestamp **recorded**, and
+            // our own outbound completes normally.
             //
             // `read` is dropped here, which is the drop: no msg2 is
             // written and the mid-state goes with it.
@@ -562,13 +547,11 @@ impl<I: Identity> Endpoint<I> {
         // ── Step 4: Admit (the loser side) ───────────────────────────
         //
         // **msg2 is written before anything is committed**, and the order
-        // is deliberate. §6.6 lists step 4's effects — record, cancel,
-        // mint, write — but says nothing about a `write_msg2` that fails,
-        // and a failure after the cancellation would destroy a live dial
-        // and put nothing in its place. Writing first makes that failure
-        // fall under the rule §6.6 *does* state for its other steps: "a
-        // silent drop with a trace, the pending untouched, nothing
-        // recorded". No observable ordering changes on the success path —
+        // is deliberate. The step's effects are record, cancel, mint and
+        // write; a `write_msg2` that failed after the cancellation would
+        // destroy a live dial and put nothing in its place. Writing first
+        // makes that failure a silent drop with a trace, the pending
+        // untouched, nothing recorded, like the other steps. No observable ordering changes on the success path —
         // the record and the cancellation are not observable relative to
         // each other, and the transmit is emitted last either way.
         let Ok((msg2, transport)) = <I::Suite as HandshakeSteps<I::Provider>>::write_msg2(read)
@@ -592,22 +575,21 @@ impl<I: Identity> Endpoint<I> {
             ByFamily::Kem(..) => return,
         };
 
-        // The record is a **full admission** (§17.1's third write site) and
-        // is permanent from this instant: there is no chain to hand a
+        // The record is a **full admission** and is permanent from this
+        // instant: there is no chain to hand a
         // provisional record to and no `accept()` to make it permanent
         // later — `record_tiebreak_timestamp` commits it on the spot.
         self.record_tiebreak_timestamp(now, conn, &peer_static, timestamp);
 
-        // §6.7: "we cancel our pending now — post-`ss`, on the
-        // authenticated inbound (the pending and its index dropped; no
-        // give-up, no error)".
+        // We cancel our pending now, post-`ss`, on the authenticated inbound
+        // (the pending and its index dropped; no give-up, no error).
         //
-        // Not `drop_pending`: that releases the static row and the §17.1
+        // Not `drop_pending`: that releases the static row and the guard
         // pin, and **both belong to the connection this admission is about
         // to complete** — the same `ConnectionId`, promoted in place.
         // Removing and re-inserting the row would also meet
-        // `StaticMap::insert`'s `§16.1: one session per peer static`
-        // assertion coming the other way.
+        // `StaticMap::insert`'s one-session-per-peer-static assertion
+        // coming the other way.
         let Some(mut pending) = self.pendings.remove(&conn) else {
             debug_assert!(false, "the pending was read out of the static map above");
             return;
@@ -620,8 +602,8 @@ impl<I: Identity> Endpoint<I> {
         pending.state = None;
         drop(pending);
 
-        // §17.3's responder index, and §5.6's anchor — the **msg1 source**,
-        // because on this branch we are the responder.
+        // The responder index, and the anchor: the **msg1 source**, because
+        // on this branch we are the responder.
         let our_index = self.indices.mint(&mut self.rng);
         let (seal, open) = <I::Suite as Handshake>::into_datagram(transport, self.epoch_size());
         // mac1 on the response is keyed on the **recipient's** static — the
@@ -630,9 +612,9 @@ impl<I: Identity> Endpoint<I> {
         let data = framing::frame_resp(our_index, peer_index, &msg2, &peer_mac1);
 
         self.indices.insert_session(our_index, conn);
-        // §5.4 PENDING → LIVE **in place**, and §17.4's basis becomes
-        // `Some(t)`: "the tie-break loser's admit step (§6.6 step 4)" is
-        // named there among the three responder cases.
+        // PENDING becomes LIVE **in place**, and the replacement basis
+        // becomes `Some(t)`: the tie-break loser's admit step is one of the
+        // three responder cases.
         self.statics.promote(&peer_static, Some(timestamp));
 
         tracing::debug!(
@@ -643,10 +625,9 @@ impl<I: Identity> Endpoint<I> {
         );
 
         self.emit(EndpointOutput::Transmit(Transmit { to: src, data }));
-        // §16.4: `Install` "resolv[es] its `Connecting` — whether from msg2
-        // completion or a lost tie-break's admission (§6.7)", **exactly
-        // once**. This is that second case, on the connection `connect()`
-        // created.
+        // `Install` resolves its `Connecting`, whether from msg2 completion
+        // or a lost tie-break's admission, **exactly once**. This is that
+        // second case, on the connection `connect()` created.
         self.emit(EndpointOutput::ToConnection(
             conn,
             Install {
@@ -657,79 +638,76 @@ impl<I: Identity> Endpoint<I> {
                     peer_index,
                     anchor: src,
                 },
-                // §6.6 step 4: we dialled and lost the tie-break, so we
-                // wrote msg2 and install as the **responder** (ruling 106).
+                // We dialled and lost the tie-break, so we wrote msg2 and
+                // install as the **responder**.
                 role: Role::Responder,
-                // **Ruling 200.** The anchor above is `src`, the **msg1
-                // source** — peer-supplied, with no return-routability
-                // proof — even though this connection began as our dial.
-                // This is the path that forced the flag to exist.
+                // The anchor above is `src`, the **msg1 source**:
+                // peer-supplied, with no return-routability proof, even
+                // though this connection began as our dial.
                 anchor_from_msg1: true,
             },
         ));
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §6.7 — the pieces both routes share
+    // The pieces both routes share
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.7's comparison: **the peer with the lexicographically smaller
-    /// static public key is the winning initiator.**
+    /// The tie-break comparison: **the peer with the lexicographically
+    /// smaller static public key is the winning initiator**
+    /// (`docs/spec/06-admission.md` AD-6).
     ///
-    /// Over §2.4's canonical encoding as unsigned octet strings — "always
-    /// equal-length within a suite, and identical to the mac1-keying and
+    /// Over the canonical encoding as unsigned octet strings, always
+    /// equal-length within a suite and identical to the mac1-keying and
     /// identity-map octets, so the comparison is over the `as_ref()` bytes
-    /// directly and needs no `Ord` bound" (Appendix A.3). `[u8]`'s `Ord`
-    /// **is** the unsigned lexicographic order, so this is the spec's
-    /// sentence and not a rendering of it.
+    /// directly and needs no `Ord` bound. `[u8]`'s `Ord` **is** the unsigned
+    /// lexicographic order.
     ///
     /// Equality cannot occur: `connect()` to our own static is out of
-    /// scope under §16.1, so a `false` here always means the peer's static
-    /// is strictly smaller.
+    /// scope, so a `false` here always means the peer's static is strictly
+    /// smaller.
     ///
-    /// Called from **both** routes to the comparison — §6.6 step 3 and
-    /// §6.4's PENDING branch — which is what §6.6 means by "they can never
-    /// disagree".
+    /// Called from **both** routes to the comparison, the internal
+    /// tie-break and the PENDING branch of `accept()`, so they can never
+    /// disagree.
     pub(super) fn wins_tiebreak(&self, peer_static: &[u8]) -> bool {
         self.our_static() < peer_static
     }
 
-    /// §17.1's two tie-break writes: §6.6 step 4's full admission and
-    /// §6.7's winner-side record.
+    /// The two tie-break guard writes: the loser's full admission and the
+    /// winner-side record.
     ///
-    /// Both are **permanent on the spot**. The winner's is §17.1's one
-    /// write that records without admitting — "the tie-break **winner**'s
-    /// side, which authenticates the loser's initiation post-`ss`, drops
-    /// it, and records its timestamp anyway" — and §6.4's ordering clause
-    /// names it as the single deliberate exception to mitigation (i)'s
-    /// revert-on-`Stale`. So the [`ProvisionalRecord`] is **committed on
-    /// the spot** rather than carried: there is nothing left to undo it
-    /// with. Explicitly (contract G2): under the guard's
-    /// committed-plus-outstanding shape a dropped handle would leave the
-    /// record outstanding forever.
+    /// Both are **permanent on the spot**. The winner's is the one write
+    /// that records without admitting (the winner authenticates the loser's
+    /// initiation post-`ss`, drops it, and records its timestamp anyway),
+    /// and it is the single deliberate exception to the revert-on-`Stale`
+    /// rule. So the [`ProvisionalRecord`] is **committed on the spot**
+    /// rather than carried: there is nothing left to undo it with. Under
+    /// the guard's committed-plus-outstanding shape a dropped handle would
+    /// leave the record outstanding forever.
     ///
     /// # Two things it must also do, neither of which is a write
     ///
     /// **The `HANDSHAKE_GIVEUP` extension is armed here and applied at the
-    /// pin's release.** §17.1: an entry written by either of these two
-    /// sites "stays exempt from orphan aging **and** LRU eviction for
+    /// pin's release.** An entry written by either of these two sites
+    /// stays exempt from orphan aging **and** LRU eviction for
     /// `HANDSHAKE_GIVEUP` (90 s) **after the connection it belongs to
-    /// dies** … If that outbound never completed, the 90 s runs from its
-    /// own `HANDSHAKE_GIVEUP` expiry instead." Both of those instants are
-    /// the instant this static's §17.1 pin is released, so the flag rides
+    /// dies**; if that outbound never completed, the 90 s runs from its own
+    /// `HANDSHAKE_GIVEUP` expiry instead. Both of those instants are the
+    /// instant this static's guard pin is released, so the flag rides
     /// the static row and
     /// [`drop_pending`](Endpoint::drop_pending)/`Retired` turn it into
     /// `exempt_until`. Stamping an absolute instant *now* would instead
-    /// expire the exemption while the connection was still alive, which is
-    /// the one thing §6.7 says the bound may not do.
+    /// expire the exemption while the connection was still alive, which the
+    /// bound may not do.
     ///
-    /// **The pending's pin may not exist yet.** §17.1's pin "never
-    /// *creates* an entry", so a dial to a static nobody had ever recorded
-    /// took none — and this write is exactly what creates it. Leaving it
-    /// unpinned would falsify §17.1's own bullet ("an entry is pinned …
-    /// while an in-flight outbound pending exists for its static") for
-    /// precisely the entries a tie-break just wrote, and age out at
-    /// `TS_GUARD_ORPHAN_TTL` the record §6.7's single-use bound rests on.
+    /// **The pending's pin may not exist yet.** A pin never *creates* an
+    /// entry, so a dial to a static nobody had ever recorded took none, and
+    /// this write is exactly what creates it. Leaving it unpinned would
+    /// break the rule that an entry is pinned while an in-flight outbound
+    /// pending exists for its static, for precisely the entries a tie-break
+    /// just wrote, and would age out at `TS_GUARD_ORPHAN_TTL` the record
+    /// the single-use bound rests on.
     /// `authenticate()` runs the same fix-up for the same reason.
     ///
     /// [`ProvisionalRecord`]: super::guard::ProvisionalRecord
@@ -740,7 +718,7 @@ impl<I: Identity> Endpoint<I> {
         peer_static: &[u8],
         timestamp: Timestamp,
     ) {
-        // Permanent: committed on the spot (contract G2).
+        // Permanent: committed on the spot.
         let record = self.guard.record(peer_static, timestamp, now);
         self.guard.commit(record);
         self.statics.arm_guard_exemption(peer_static);
@@ -751,7 +729,7 @@ impl<I: Identity> Endpoint<I> {
         }
     }
 
-    /// §17.1's `HANDSHAKE_GIVEUP` extension, at the instant the pin goes.
+    /// The `HANDSHAKE_GIVEUP` extension, at the instant the pin goes.
     ///
     /// Called from the two places a static row is released — a pending's
     /// death ([`drop_pending`](Endpoint::drop_pending)) and a connection's
@@ -762,17 +740,15 @@ impl<I: Identity> Endpoint<I> {
     /// has no record, no pins and no exemption; arming the exemption first
     /// is what keeps a tie-break entry alive to be aged rather than
     /// deleted outright, and `GuardEntry::pinned` reads `exempt_until` for
-    /// the LRU, which §17.1 requires the extension to cover as well as
-    /// orphan aging.
+    /// the LRU, which the extension must cover as well as orphan aging.
     ///
-    /// **A cancel is treated as a death**, which §17.1 does not name. It
-    /// names two instants — the connection's death, and, "if that outbound
-    /// never completed", its `HANDSHAKE_GIVEUP` expiry — and ruling 50's
-    /// cancel is neither. `now + HANDSHAKE_GIVEUP` is the same expression
-    /// both named instants produce, and it is the conservative direction:
-    /// being wrong here retains one 45-byte timestamp too long, where
-    /// being wrong the other way re-arms the replay §6.7 says the bound
-    /// "may not be dropped".
+    /// **A cancel is treated as a death.** The exemption is dated from two
+    /// instants, the connection's death and, if the outbound never
+    /// completed, its `HANDSHAKE_GIVEUP` expiry; a cancel is neither.
+    /// `now + HANDSHAKE_GIVEUP` is the same expression both produce, and it
+    /// is the conservative direction: being wrong here retains one 45-byte
+    /// timestamp too long, where being wrong the other way re-arms the
+    /// replay the bound exists to stop.
     pub(super) fn extend_guard_exemption(&mut self, now: Instant, peer_static: &[u8]) {
         self.guard.extend_exemption(
             peer_static,
@@ -780,30 +756,32 @@ impl<I: Identity> Endpoint<I> {
         );
     }
 
-    /// §6.4's PENDING branch, loser side: cancel the dial that lost.
+    /// The PENDING branch of `accept()`, loser side: cancel the dial that
+    /// lost.
     ///
-    /// "*The `accept()` **cancels** the pending — the pending and its index
+    /// The `accept()` **cancels** the pending (the pending and its index
     /// are dropped and its `Connecting` resolves
-    /// `Err(ConnectError::AlreadyConnected)` — and the accept proceeds as
-    /// an ordinary fresh install with this endpoint as responder.*"
+    /// `Err(ConnectError::AlreadyConnected)`) and proceeds as an ordinary
+    /// fresh install with this endpoint as responder.
     ///
-    /// Note what this route does **not** share with §6.6 step 4: there the
+    /// Note what this route does **not** share with the internal
+    /// tie-break's admission: there the
     /// dial's own connection is the one that survives, completed by an
     /// `Install`; here it is destroyed and `accept()` returns a fresh one.
     /// The difference is not a choice — on this route the application is
     /// holding the chain and `accept()` owes it a `Connection`, while on
-    /// that one the packet never surfaced. Both leave §16.1 with exactly
-    /// one connection for the static.
+    /// that one the packet never surfaced. Both leave exactly one connection
+    /// for the static.
     ///
     /// `drop_pending` releases the static row, which is also what lets
-    /// `accept()`'s install meet `StaticMap::insert`'s `§16.1: one session
-    /// per peer static` assertion rather than trip it.
+    /// `accept()`'s install meet `StaticMap::insert`'s one-session-per-peer-
+    /// static assertion rather than trip it.
     pub(super) fn cancel_pending_losing_tiebreak(&mut self, now: Instant, dial: ConnectionId) {
         self.drop_pending(now, dial);
-        // §16.4's `HandshakeFailed` is shell-only and resolves the
-        // `Connecting`; the dial's connection core is simply dropped. It
-        // is emitted **before** the accept's msg2, which is generation
-        // order and normative (§16.4).
+        // `HandshakeFailed` is shell-only and resolves the `Connecting`;
+        // the dial's connection core is simply dropped. It is emitted
+        // **before** the accept's msg2, which is generation order and part
+        // of the contract.
         self.emit(EndpointOutput::HandshakeFailed(
             dial,
             ConnectError::AlreadyConnected,
@@ -813,14 +791,11 @@ impl<I: Identity> Endpoint<I> {
 
 #[cfg(test)]
 mod tests {
-    //! §6.5 and §6.6 at the core, driven by arithmetic on an `Instant`.
+    //! The routing rule and the internal tie-break at the core, driven by
+    //! arithmetic on an `Instant`.
     //!
-    //! These are the **implementer's** tests, written alongside the code
-    //! and therefore not the acceptance criteria — CLAUDE.md working rule
-    //! 6 puts those in an independent author's file. What they are for is
-    //! the two things the brief asks to be *measured* rather than argued:
-    //! §6.1's DH ladder under the new paths, and the liveness regression
-    //! ruling 91 exists to close.
+    //! They measure two things rather than argue them: the DH cost ladder
+    //! under the routing paths, and liveness of a crossing dial.
 
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::time::Duration;
@@ -847,7 +822,7 @@ mod tests {
     }
 
     /// The `sender_index` of a framed initiation, read back through
-    /// §3.1's own classifier so a test never re-implements the layout.
+    /// the packet classifier so a test never re-implements the layout.
     fn init_index(datagram: &[u8]) -> u32 {
         match crate::packet::classify::<Suite>(datagram) {
             Some(crate::packet::Inbound::Init { header, .. }) => header.sender_index,
@@ -870,9 +845,9 @@ mod tests {
         intros: Vec<(IntroId, SocketAddr)>,
         installs: Vec<ConnectionId>,
         failed: Vec<(ConnectionId, ConnectError)>,
-        /// §6.4's LIVE branch, added by slice 7. Collected rather than
-        /// ignored: a `Replaced` or a `Contested` a §6.5/§6.6 routing test
-        /// did not expect is a fact worth being able to see.
+        /// The LIVE branch's outputs. Collected rather than ignored: a
+        /// `Replaced` or a `Contested` a routing test did not expect is a
+        /// fact worth being able to see.
         replaced: Vec<ConnectionId>,
         contested: Vec<ConnectionId>,
         deadline: Option<Instant>,
@@ -904,7 +879,7 @@ mod tests {
             self.pk.as_ref()
         }
 
-        /// §16.4's contract: drain to the terminal `Timeout`.
+        /// The drain contract: drain to the terminal `Timeout`.
         fn drain(&mut self) -> Drained {
             let mut d = Drained::default();
             for _ in 0..10_000 {
@@ -917,10 +892,10 @@ mod tests {
                     EndpointOutput::IntroReady(id, src) => d.intros.push((id, src)),
                     EndpointOutput::ToConnection(id, _) => d.installs.push(id),
                     EndpointOutput::HandshakeFailed(id, why) => d.failed.push((id, why)),
-                    // §6.4's LIVE branch. This fixture predates it and
-                    // asserts nothing about either, so they are collected
-                    // rather than ignored: a `Replaced` a routing test did
-                    // not expect is a fact worth being able to see.
+                    // The LIVE branch. These tests assert nothing about
+                    // either, so they are collected rather than ignored: a
+                    // `Replaced` a routing test did not expect is a fact
+                    // worth being able to see.
                     EndpointOutput::Replaced(id) => d.replaced.push(id),
                     EndpointOutput::Contested(id) => d.contested.push(id),
                 }
@@ -942,7 +917,7 @@ mod tests {
             self.drain()
         }
 
-        /// Ruling 90's two halves, which together are one dial.
+        /// The two halves of a dial, which together are one dial.
         fn dial(&mut self, now: Instant, to: SocketAddr, peer: &Pk) -> (ConnectionId, Drained) {
             let (id, _connection) = self
                 .ep
@@ -967,12 +942,11 @@ mod tests {
     }
 
     /// Two nodes whose statics are in a **known** order: `.0` is the
-    /// smaller, so `.0` is §6.7's winning initiator.
+    /// smaller, so `.0` is the winning initiator.
     ///
-    /// Chosen by measurement rather than assumed — CLAUDE.md's own note on
-    /// `accept_vs_connect_race_reaches_6_4s_pending_branch` is that the
-    /// branch under test depends on the key order, so a test that assumed
-    /// it would silently swap sides if a seed ever changed.
+    /// Chosen by measurement rather than assumed: the branch under test
+    /// depends on the key order, so a test that assumed it would silently
+    /// swap sides if a seed ever changed.
     fn ordered_pair(now: Instant) -> (Node, Node) {
         let x = Node::new(now, 7, 0x11, addr(1, 4001));
         let y = Node::new(now, 9, 0x22, addr(2, 4002));
@@ -984,17 +958,17 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §6.5 step 2 — the hint check
+    // Step 2: the hint check
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.5: "the *hint set* is the dialled addresses of all in-flight
-    /// outbound initiations — **nothing else** … If `src` ∉ hint set →
-    /// park at stage 0 (§6.3) and surface an `Intro`."
+    /// The hint set is the dialled addresses of all in-flight outbound
+    /// initiations and **nothing else**; if `src` is not in it, the message
+    /// parks at stage 0 and surfaces an `Intro`.
     ///
     /// The **cost** is the assertion that separates a conforming core from
     /// one that reads eagerly and asks afterwards: an unhinted arrival is
-    /// still **0 DH**, because §6.1 prices a parked `Intro` at zero and
-    /// §6.5 puts the read strictly behind the membership test.
+    /// still **0 DH**, because a parked `Intro` costs nothing and the read
+    /// sits strictly behind the membership test.
     #[test]
     fn an_unhinted_initiation_parks_at_zero_dh() {
         let t = t0();
@@ -1012,14 +986,14 @@ mod tests {
         assert_eq!(a.dhs.get(), 0, "§6.1: a parked introduction costs 0 DH");
     }
 
-    /// §17.4: "Established connections contribute no hints: their
-    /// initiations take the ordinary staged path (§5.4)."
+    /// Established connections contribute no hints: their initiations take
+    /// the ordinary staged path.
     ///
     /// The degenerate core this separates from is one whose hint set is
     /// "every address we have ever dialled": there the second initiation
-    /// would be read eagerly at 1 DH and — the static being LIVE, not
-    /// PENDING — demoted, which §6.5 forbids in terms ("a LIVE static's
-    /// initiation takes the ordinary staged path").
+    /// would be read eagerly at 1 DH and, the static being LIVE, not
+    /// PENDING, demoted, which is wrong: a LIVE static's initiation takes
+    /// the ordinary staged path.
     #[test]
     fn an_established_connection_contributes_no_hint() {
         let t = t0();
@@ -1041,9 +1015,9 @@ mod tests {
         assert!(a.ep.hints().is_empty(), "§17.4: a LIVE row hints nothing");
 
         // A second initiation **from that same address** must take the
-        // staged path at 0 DH. It is a third peer's, because §16.1 forbids
-        // B a second dial to A — which is itself the point: the address is
-        // all a hint could match on, and it no longer matches anything.
+        // staged path at 0 DH. It is a third peer's, because B may not dial
+        // A a second time, which is itself the point: the address is all a
+        // hint could match on, and it no longer matches anything.
         let mut c = Node::new(t, 13, 0x33, addr(3, 4003));
         let msg1_again = lone_msg1(&mut c, t, &a);
         a.dhs.reset();
@@ -1061,22 +1035,21 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §6.5 step 3 — the eager path and its demotion
+    // Step 3: the eager path and its demotion
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.5 step 3, second bullet: "claimed ∉ pending outbound remotes →
-    /// the raw packet is **demoted** to the stage-0 queue … **carrying its
-    /// paid mid-state**, tagged identity-already-read: a peer sharing a
-    /// source with a dialled address still surfaces as an `Intro`, and
-    /// `read_identity()` on it returns the cached claim at 0 incremental
-    /// DH."
+    /// A claim that is not a pending outbound remote is **demoted** to the
+    /// stage-0 queue **carrying its paid mid-state**, tagged
+    /// identity-already-read: a peer sharing a source with a dialled address
+    /// still surfaces as an `Intro`, and `read_identity()` on it returns the
+    /// cached claim at 0 incremental DH.
     ///
     /// Three claims, three assertions, and the middle one is what makes
     /// this a test rather than a restatement: **1 then 0**, not 1 then 1.
     /// A core that demoted the raw bytes and threw the mid-state away
     /// would surface the same `Intro` and reach the same `Proven`, and
-    /// would cost 2 DH by `read_identity()` — one more than §6.1 prices
-    /// the whole ladder's second row at.
+    /// would cost 2 DH by `read_identity()`, one more than the ladder's
+    /// second row.
     #[test]
     fn a_demoted_initiation_carries_its_paid_mid_state() {
         let t = t0();
@@ -1084,8 +1057,8 @@ mod tests {
         let mut c = Node::new(t, 13, 0x33, addr(3, 4003));
 
         // A dials B, so B's address is a hint. C's initiation arrives from
-        // that same address — §6.5's "a peer sharing a source with a
-        // dialled address".
+        // that same address: a peer sharing a source with a dialled
+        // address.
         let _ = a.dial(t, b.addr, &b.pk);
         let from_c = lone_msg1(&mut c, t, &a);
 
@@ -1115,27 +1088,26 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §6.6 — the internal tie-break
+    // The internal tie-break
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.6 step 1: "a forged claim of a pending static dies here at the
-    /// msg1 tail's AEAD tag. A failure leaves the in-flight outbound
-    /// pending **untouched** — nothing unauthenticated can reach the
-    /// tie-break." §6.7 states the consequence: "**a forgery cannot cancel
-    /// a pending**."
+    /// A forged claim of a pending static dies at the msg1 tail's AEAD
+    /// tag. A failure leaves the in-flight outbound pending **untouched**:
+    /// nothing unauthenticated can reach the tie-break, so **a forgery
+    /// cannot cancel a pending**.
     ///
-    /// The forgery is mac1-valid — mac1 keys on public data (§4.3), so an
-    /// attacker mints it freely — and carries a corrupted tail. The
-    /// assertions are chosen against the *broken* core: one that applied
-    /// §6.7's comparison at `es` would cancel the loser's pending here, so
-    /// the pending must be shown still **alive** (it retransmits) rather
-    /// than merely still listed, and the guard must hold nothing.
+    /// The forgery is mac1-valid (mac1 keys on public data, so an attacker
+    /// mints it freely) and carries a corrupted tail. The assertions are
+    /// chosen against the *broken* core: one that applied the comparison at
+    /// `es` would cancel the loser's pending here, so the pending must be
+    /// shown still **alive** (it retransmits) rather than merely still
+    /// listed, and the guard must hold nothing.
     #[test]
     fn a_forgery_cannot_cancel_a_pending() {
         let t = t0();
         // The **larger** static is the one with something to lose: it is
-        // §6.7's tie-break loser, so a core that applied the comparison at
-        // `es` — before the `ss` that proves anything — would cancel this
+        // the tie-break loser, so a core that applied the comparison at
+        // `es`, before the `ss` that proves anything, would cancel this
         // pending on the forgery below.
         let (mut small, mut large) = ordered_pair(t);
 
@@ -1144,8 +1116,8 @@ mod tests {
 
         // A genuine msg1 from the peer, with its tail tag broken. mac1 is
         // then recomputed over the corrupted bytes: mac1 keys on public
-        // data (§4.3), so an attacker mints a valid one for free, and a
-        // forgery that died at mac1 would prove nothing about §6.6 step 1.
+        // data, so an attacker mints a valid one for free, and a forgery
+        // that died at mac1 would prove nothing about the tag check.
         let mut forged = lone_msg1(&mut small, t, &large);
         let index = init_index(&forged);
         let tail = forged.len() - crate::constants::MAC1_LEN - 1;
@@ -1196,13 +1168,13 @@ mod tests {
         let _ = dial;
     }
 
-    /// §6.6 step 3, winner side, reached by §6.5's eager path: "the
-    /// authenticated inbound is silently dropped, its timestamp
-    /// **recorded** (§6.7), and our own outbound completes normally."
-    /// §17.4: "The winning connection's replacement basis stays `None`."
+    /// Winner side, reached by the eager path: the authenticated inbound
+    /// is silently dropped, its timestamp **recorded**, and our own
+    /// outbound completes normally. The winning connection's replacement
+    /// basis stays `None`.
     ///
     /// The record is the assertion that separates this from a core that
-    /// merely drops the packet — which is otherwise indistinguishable,
+    /// merely drops the packet, which is otherwise indistinguishable,
     /// because a winner-side drop emits nothing at all.
     #[test]
     fn the_tiebreak_winner_drops_the_inbound_and_records_it() {
@@ -1244,12 +1216,12 @@ mod tests {
         let _ = dial;
     }
 
-    /// §6.6 step 2: "the per-static greatest-timestamp guard (§17.1):
-    /// strictly greater, or the initiation dies here."
+    /// The per-static greatest-timestamp guard: strictly greater, or the
+    /// initiation dies here.
     ///
     /// Driven by replaying the *same* initiation: the first pass records
     /// it (winner side), so the second is no longer strictly greater. The
-    /// second pass must cost the same 2 DH and change nothing — a core
+    /// second pass must cost the same 2 DH and change nothing; a core
     /// that checked the guard *after* the tie-break would record twice,
     /// and one that skipped the guard entirely would be indistinguishable
     /// on the winner side, which is why the loser side is checked too.
@@ -1269,8 +1241,8 @@ mod tests {
             .greatest(small.canonical())
             .expect("the admission recorded");
 
-        // Replay it. The connection is LIVE now, so §6.5 routes it to the
-        // staged path — the guard is the thing under test either way.
+        // Replay it. The connection is LIVE now, so it routes to the
+        // staged path; the guard is the thing under test either way.
         let replay = large.feed(t, small.addr, &crossing);
         if let Some((id, _)) = replay.intros.first() {
             assert!(
@@ -1285,15 +1257,14 @@ mod tests {
         );
     }
 
-    /// §6.6 step 4, the loser side, and §6.7's promise that the dial's own
-    /// `Connecting` is what completes: "The admission completes the
-    /// connection as an `Install` (§16.4), resolving its `Connecting`
-    /// exactly as a msg2 completion would."
+    /// The loser side: the dial's own `Connecting` is what completes. The
+    /// admission completes the connection as an `Install`, resolving its
+    /// `Connecting` exactly as a msg2 completion would.
     ///
-    /// Every clause of step 4 is separately observable and separately
-    /// asserted: msg2 on the wire, the `Install` on **the dial's own**
-    /// `ConnectionId` (not a fresh one), the basis `Some(t)`, and the
-    /// §16.1 row promoted rather than doubled.
+    /// Every clause of the admission is separately observable and
+    /// separately asserted: msg2 on the wire, the `Install` on **the
+    /// dial's own** `ConnectionId` (not a fresh one), the basis `Some(t)`,
+    /// and the row promoted rather than doubled.
     #[test]
     fn the_tiebreak_loser_cancels_its_pending_and_installs_as_responder() {
         let t = t0();
@@ -1342,23 +1313,21 @@ mod tests {
         );
     }
 
-    /// §6.5 step 4 leaves **no stage-0 entry behind**, and the spec does
-    /// not say — the test author's file records the same gap and
-    /// deliberately asserts nothing about it, so the choice is pinned here
-    /// by the side that made it.
+    /// The `read_identity()` interception leaves **no stage-0 entry
+    /// behind**.
     ///
-    /// **Chosen because the two routes must agree.** §6.5 step 3's eager
-    /// path never creates an entry at all ("the packet never touches the
-    /// accept queue"), and §6.6 step 2 requires the internal route and its
-    /// backstop to reach the same conclusion. A retained entry would make
-    /// the backstop cost the peer a §6.3 slot the fast path does not —
-    /// observable to that peer through the per-source cap, which is why
-    /// this is a decision rather than bookkeeping.
+    /// **Chosen because the two routes must agree.** The eager path never
+    /// creates an entry at all (the packet never touches the accept
+    /// queue), and the internal route and its backstop must reach the same
+    /// conclusion. A retained entry would make the backstop cost the peer a
+    /// stage-0 slot the fast path does not, observable to that peer
+    /// through the per-source cap, which is why this is a decision rather
+    /// than bookkeeping.
     ///
-    /// Asserted through §16.4's own accessor (**ruling 71**), which a core
-    /// that kept the entry would still answer `Some`. Run in both key
-    /// orders: the winner drops the packet and the loser consumes it into
-    /// a session, and the queue must end in the same state either way.
+    /// Asserted through the endpoint's own accessor, which a core that
+    /// kept the entry would still answer `Some`. Run in both key orders:
+    /// the winner drops the packet and the loser consumes it into a
+    /// session, and the queue must end in the same state either way.
     #[test]
     fn an_intercepted_intro_leaves_no_stage_zero_entry() {
         for local_wins in [true, false] {
@@ -1370,8 +1339,8 @@ mod tests {
                 (large, small)
             };
 
-            // Parked from an address nobody dialled — §6.5's false
-            // negative, the state step 4 exists for.
+            // Parked from an address nobody dialled: the false negative of
+            // the hint check, the state the interception exists for.
             let msg1 = lone_msg1(&mut peer, t, &local);
             let elsewhere = addr(9, 4009);
             let drained = local.feed(t, elsewhere, &msg1);
@@ -1405,13 +1374,13 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §6.4's PENDING branch
+    // The PENDING branch of `accept()`
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.4's PENDING branch, **winner** side, and §17.1's one exception:
-    /// "the tie-break-**winner** case of the PENDING branch below returns
-    /// `Stale` and **keeps** its record … **No other `Stale` leaves a
-    /// record behind.**"
+    /// The PENDING branch of `accept()`, **winner** side, and the one
+    /// exception to the revert rule: the tie-break-**winner** case returns
+    /// `Stale` and **keeps** its record. No other `Stale` leaves a record
+    /// behind.
     ///
     /// Both halves are asserted, because only the pair is a test: the
     /// winner's `Stale` keeps the record, and a LIVE-row `Stale` in the
@@ -1422,10 +1391,10 @@ mod tests {
         let t = t0();
         let (mut small, mut large) = ordered_pair(t);
 
-        // The §6.4 ordering: the chain is staged while the static is NONE,
-        // and `connect()` makes it PENDING before `accept()` runs. The
-        // initiation arrives from an address nobody has dialled, so §6.5
-        // parks it — which is the ordering §6.4:1436 names.
+        // The ordering: the chain is staged while the static is NONE, and
+        // `connect()` makes it PENDING before `accept()` runs. The
+        // initiation arrives from an address nobody has dialled, so it
+        // parks.
         let from_large = lone_msg1(&mut large, t, &small);
         let elsewhere = addr(9, 4009);
         let drained = small.feed(t, elsewhere, &from_large);
@@ -1461,35 +1430,27 @@ mod tests {
         let _ = dial;
     }
 
-    /// The other half of the pair above: §17.1 mitigation (i) still holds
-    /// for every `Stale` that is not the tie-break winner's.
+    /// The other half of the pair above: the revert still holds for every
+    /// `Stale` that is not the tie-break winner's.
     ///
-    /// **[amended by slice 7 — §6.4, ruling 36]** This used to drive the
-    /// refusal through a proven-LIVE `accept()` against a connection
-    /// `large` had **accepted**, on the note that *"§6.4's re-home
-    /// admission is a later slice"*. It is not a later slice any more: that
-    /// row's basis is `Some(t)`, every candidate that survives §17.1's
-    /// guard is strictly newer than it, and §6.4 therefore **replaces**
-    /// rather than refusing.
-    ///
-    /// The refusal the test needs is the **other** LIVE row: one this
-    /// endpoint **dialled**, whose basis is `None` and which refuses every
-    /// candidate however new. Its `Stale` is the one this rule is about, and
-    /// it comes with ruling 36's contested mark, asserted here as the second
-    /// half of what the refusal does.
+    /// The refusal comes from a LIVE row this endpoint **dialled**, whose
+    /// basis is `None` and which refuses every candidate however new. Its
+    /// `Stale` is the one this rule is about, and it comes with the
+    /// contested mark, asserted here as the second half of what the
+    /// refusal does. (A LIVE row this endpoint *accepted* has basis
+    /// `Some(t)` and **replaces** instead of refusing.)
     ///
     /// Reaching it needs the initiation to be captured **before** the dial
-    /// completes: once `third` has accepted us, §16.1 forbids it a dial of
-    /// its own, so there is no later moment at which it could mint one.
+    /// completes: once `third` has accepted us, it may not dial us, so
+    /// there is no later moment at which it could mint one.
     ///
-    /// **Appendix B's dialled-only static, SECV5-5** (`SPEC.md:7477`): the
-    /// captured initiation passes §17.1's guard vacuously and the `None`
-    /// basis leaves the live connection untouched. All four clauses are
-    /// here — the vacuous pass, the `Stale`, the revert, and, in the second
-    /// half below, the obligation's *"surfaces **repeatably** — more than
-    /// once from a single captured packet"*. The *"holds **no** entry"*
-    /// clause is the guard-side half, at `core::tests`'
-    /// `a_dialled_static_holds_no_guard_entry`.
+    /// A dialled-only static: the captured initiation passes the guard
+    /// vacuously and the `None` basis leaves the live connection
+    /// untouched. All clauses are here: the vacuous pass, the `Stale`, the
+    /// revert, and, in the second half below, that the refusal surfaces
+    /// **repeatably**, more than once from a single captured packet. That
+    /// such a static holds **no** guard entry is the guard-side half, at
+    /// `core::tests`' `a_dialled_static_holds_no_guard_entry`.
     #[test]
     fn a_dialled_live_rows_stale_reverts_its_record_and_marks_contested() {
         let t = t0();
@@ -1501,7 +1462,7 @@ mod tests {
         let captured = lone_msg1(&mut third, t, &large);
 
         // `large` now **dials** `third` and completes, so `third`'s static
-        // is LIVE on `large` with a `None` basis (§17.4: a msg2 completion
+        // is LIVE on `large` with a `None` basis (a msg2 completion
         // teaches us no timestamp of the peer's).
         let (dialled, out) = large.dial(t, third.addr, &third.pk);
         let msg1 = out.transmits[0].data.clone();
@@ -1540,10 +1501,9 @@ mod tests {
             None,
             "§17.1 mitigation (i): a non-winner `Stale` REVERTS its provisional record"
         );
-        // **[ruling 36]** …and, being a refusal of an *admitted* candidate
-        // against a `None` basis, it marks that connection contested. The
-        // mark itself is the connection core's — ruling 179's carve-out is a
-        // fact about its lifecycle — so what the endpoint owes is the signal.
+        // Being a refusal of an *admitted* candidate against a `None`
+        // basis, it marks that connection contested. The mark itself is the
+        // connection core's, so what the endpoint owes is the signal.
         let after = large.drain();
         assert_eq!(
             after.contested,
@@ -1556,21 +1516,20 @@ mod tests {
             after.replaced
         );
 
-        // **Appendix B SECV5-5, the *repeatably* clause.** The obligation is
-        // that the captured initiation *"surfaces as an `Intro`
-        // **repeatably** — … more than once from a single captured packet"*,
-        // and one feed cannot say that. The same `captured`, from a second
-        // source port so §6.3's dedup key differs — the same address would
-        // take the byte-replacement path, which surfaces no second `Intro`
-        // by design — must climb the whole ladder again and be refused
-        // again, the guard passing it vacuously because the refusal above
-        // put the record back.
+        // **The *repeatably* clause.** The captured initiation must surface
+        // as an `Intro` repeatably, more than once from a single captured
+        // packet, and one feed cannot say that. The same `captured`, from a
+        // second source port so the dedup key differs (the same address
+        // would take the byte-replacement path, which surfaces no second
+        // `Intro` by design), must climb the whole ladder again and be
+        // refused again, the guard passing it vacuously because the refusal
+        // above put the record back.
         //
         // **The build this separates, measured.** Not one that *fails to
         // revert*: that build leaves `greatest()` at the candidate's
         // timestamp and the assertion twenty lines up already catches it.
-        // The one that slips is a core that **spends the bytes** — records
-        // the torn-down chain's msg1 and refuses to authenticate it again —
+        // The one that slips is a core that **spends the bytes**, recording
+        // the torn-down chain's msg1 and refusing to authenticate it again,
         // which leaves every assertion above green and dies here.
         let again = large.feed(t, addr(8, 4011), &captured);
         let (id3, _) = again.intros[0];
@@ -1610,15 +1569,15 @@ mod tests {
         let _ = small;
     }
 
-    /// §6.4's PENDING branch, **loser** side: "the `accept()` **cancels**
-    /// the pending — the pending and its index are dropped and its
-    /// `Connecting` resolves `Err(ConnectError::AlreadyConnected)` — and
-    /// the accept proceeds as an ordinary fresh install with this endpoint
-    /// as responder."
+    /// The PENDING branch of `accept()`, **loser** side: the `accept()`
+    /// **cancels** the pending (the pending and its index are dropped and
+    /// its `Connecting` resolves `Err(ConnectError::AlreadyConnected)`) and
+    /// proceeds as an ordinary fresh install with this endpoint as
+    /// responder.
     ///
-    /// The assertion that separates this from the interim
-    /// unconditional-`Stale` is that `accept()` returns **`Ok`**; the one
-    /// that separates it from a core that merely forgot the dial is the
+    /// The assertion that separates this from an unconditional-`Stale`
+    /// core is that `accept()` returns **`Ok`**; the one that separates it
+    /// from a core that merely forgot the dial is the
     /// `HandshakeFailed(AlreadyConnected)`, without which the application's
     /// `Connecting` never resolves at all.
     #[test]
@@ -1658,34 +1617,33 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // Ruling 91's regression, measured
+    // Liveness of a crossing dial, measured
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §6.4:1436's "ordinary API ordering" — `read_identity()` →
-    /// `connect()` → `accept()` against one static — **completes**, in
-    /// **both key orders**, with **no clock advance at all**.
+    /// The ordinary API ordering, `read_identity()` then `connect()` then
+    /// `accept()` against one static, **completes**, in **both key
+    /// orders**, with **no clock advance at all**.
     ///
-    /// This is the number ruling 91 exists for. Before §6.5 and §6.6 the
-    /// same scenario left both dials unresolved and both peers reported
-    /// `ConnectError::TimedOut` at `HANDSHAKE_GIVEUP`, measured at both
-    /// ends. Three separate things are asserted, and each fails a
-    /// different broken core:
+    /// A core without the routing rule leaves both dials unresolved and
+    /// both peers report `ConnectError::TimedOut` at `HANDSHAKE_GIVEUP`.
+    /// Three separate things are asserted, and each fails a different
+    /// broken core:
     ///
-    /// 1. **Both sides resolve**, which the interim
-    ///    unconditional-`Stale` core fails outright;
-    /// 2. **at `t`**, with the pump advancing no clock — which a core that
+    /// 1. **Both sides resolve**, which an unconditional-`Stale` core fails
+    ///    outright;
+    /// 2. **at `t`**, with the pump advancing no clock, which a core that
     ///    relied on the peer's ~5 s retransmit to be caught by the eager
-    ///    path would fail, and which is what §6.4's PENDING branch is
-    ///    *for*: §6.5's interception "cannot fire on a chain the
-    ///    application already holds";
+    ///    path would fail, and which is what the PENDING branch is *for*:
+    ///    the interception cannot fire on a chain the application already
+    ///    holds;
     /// 3. and the run is then driven **past `HANDSHAKE_GIVEUP`**, where
-    ///    neither peer may report `TimedOut` — the regression's own
-    ///    signature.
+    ///    neither peer may report `TimedOut`.
     ///
     /// Both orders are run because the two peers take **different** code
-    /// paths and which peer takes which is decided by §6.7's comparison:
-    /// the endpoint holding the chain reaches §6.4's PENDING branch, its
-    /// peer reaches §6.6's internal one, and one run exercises one pair.
+    /// paths and which peer takes which is decided by the tie-break
+    /// comparison: the endpoint holding the chain reaches the PENDING
+    /// branch, its peer reaches the internal route, and one run exercises
+    /// one pair.
     #[test]
     fn the_ordinary_api_ordering_completes_in_both_key_orders() {
         for chain_holder_is_smaller in [true, false] {
@@ -1708,9 +1666,9 @@ mod tests {
             let (b_dial, out) = b.dial(t, a.addr, &a.pk);
             let msg1 = out.transmits[0].data.clone();
 
-            // §6.4:1436's ordering, exactly. The chain is staged while A's
-            // row for B is NONE, and `connect()` makes it PENDING before
-            // `accept()` runs.
+            // The ordering, exactly: the chain is staged while A's row for
+            // B is NONE, and `connect()` makes it PENDING before `accept()`
+            // runs.
             let drained = a.feed(t, b.addr, &msg1);
             let (id, _src) = drained.intros[0];
             a.ep.read_identity(t, id).expect("readable");
@@ -1720,9 +1678,9 @@ mod tests {
             let after_accept = a.drain();
 
             // A's dial is resolved either by the accept returning an
-            // established connection (§6.4's loser side, which cancels the
+            // established connection (the loser side, which cancels the
             // dial with `AlreadyConnected`) or, on the winner side, by the
-            // `Install` its own outbound earns once B loses §6.6's
+            // `Install` its own outbound earns once B loses the
             // comparison.
             let mut a_resolved = accepted.is_ok();
             let mut b_resolved = false;
@@ -1746,8 +1704,8 @@ mod tests {
 
             // **No clock advance.** The pump is purely event-driven at `t`:
             // no `handle_timeout`, so no retransmit exists to rescue it,
-            // and no application-side `accept()` on B either — if this
-            // converges, §6.5 and §6.6 converged it.
+            // and no application-side `accept()` on B either; if this
+            // converges, the routing converged it.
             let mut to_a: Vec<Vec<u8>> = Vec::new();
             for _ in 0..4 {
                 for datagram in std::mem::take(&mut to_b) {
@@ -1791,26 +1749,20 @@ mod tests {
         }
     }
 
-    /// **Working rule 8, decided and pinned:** a pending is a pending from
-    /// `mint_pending`, before `start_attempt` has put an msg1 on the wire.
+    /// A pending is a pending from `mint_pending`, before `start_attempt`
+    /// has put an msg1 on the wire.
     ///
-    /// Ruling 90 split the dial in two, and §6.5 predates the split: it
-    /// says "the dialled addresses of all **in-flight outbound
-    /// initiations**", §6.7 says "an **in-flight outbound pending**", and
-    /// §6.4's PENDING branch says "if an **in-flight outbound initiation**
-    /// exists". Those three named one set before ruling 90 and now
-    /// straddle a window the shell can observe — §16.2's `connect()` is
-    /// synchronous while `start_attempt` lands on the driver a command
-    /// later.
+    /// The dial is split in two, and the phrases "in-flight outbound
+    /// initiation" and "in-flight outbound pending" straddle a window the
+    /// shell can observe: `connect()` is synchronous while `start_attempt`
+    /// lands on the driver a command later.
     ///
-    /// **The reading taken is §17.4's**: the hint set *is* "the pending
-    /// tables' dialled addresses", and a `mint_pending` row has one. The
-    /// argument is not the wording but the consequence — the same row
-    /// answers §16.1's admission test (ruling 90 made it the only map),
-    /// §6.5's probed set, and §6.4's PENDING branch, and §6.6 requires
-    /// those last two to "never disagree". Reading it the other way makes
-    /// a static PENDING for admission and NONE for routing at the same
-    /// instant.
+    /// **The reading taken**: the hint set *is* the pending tables'
+    /// dialled addresses, and a `mint_pending` row has one. The argument is
+    /// the consequence: the same row answers the admission test, the probed
+    /// set, and the PENDING branch, and the last two must never disagree.
+    /// Reading it the other way makes a static PENDING for admission and
+    /// NONE for routing at the same instant.
     ///
     /// **It is observable**, which is why this is a test and not a
     /// comment: under the other reading the crossing msg1 below parks as
@@ -1820,7 +1772,7 @@ mod tests {
         let t = t0();
         let (mut small, mut large) = ordered_pair(t);
 
-        // `mint_pending` **only** — ruling 90's first half, no msg1.
+        // `mint_pending` **only**: the first half of a dial, no msg1.
         let (dial, _connection) = large
             .ep
             .mint_pending(t, small.addr, small.pk, ())
@@ -1851,13 +1803,13 @@ mod tests {
         );
     }
 
-    /// §16.1, at the end of the same scenario: **exactly one connection
-    /// per static**, on both peers and in both key orders.
+    /// At the end of the same scenario: **exactly one connection per
+    /// static**, on both peers and in both key orders.
     ///
     /// The bound the degenerate version violates: a core that installed on
-    /// both sides regardless (§6.4's "mutually dark" divergence) leaves
-    /// each peer holding a row it can no longer dial over, which is
-    /// indistinguishable here — so the assertion is on the **basis**,
+    /// both sides regardless (the "mutually dark" divergence) leaves each
+    /// peer holding a row it can no longer dial over, which is
+    /// indistinguishable here, so the assertion is on the **basis**,
     /// which records which side responded, and the two must disagree.
     #[test]
     fn exactly_one_side_responds() {
@@ -1899,21 +1851,21 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // §17.1's HANDSHAKE_GIVEUP extension
+    // The `HANDSHAKE_GIVEUP` guard extension
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §17.1: an entry written by a **winner-side record** "stays exempt
-    /// from orphan aging **and** LRU eviction for `HANDSHAKE_GIVEUP` (90 s)
-    /// after the connection it belongs to dies … If that outbound never
+    /// An entry written by a **winner-side record** stays exempt from
+    /// orphan aging **and** LRU eviction for `HANDSHAKE_GIVEUP` (90 s)
+    /// after the connection it belongs to dies; if that outbound never
     /// completed, the 90 s runs from its own `HANDSHAKE_GIVEUP` expiry
-    /// instead."
+    /// instead.
     ///
     /// The degenerate core this separates from is one that writes the
     /// record and nothing else: there the entry is an ordinary orphan and
-    /// `TS_GUARD_ORPHAN_TTL` (15 s, ruling 70) deletes it — re-arming
-    /// exactly the replay §6.7 says the bound "may not be dropped". So the
-    /// probe is at **15 s past the death**, where the two answers differ,
-    /// and again past the 90 s, where they agree again.
+    /// `TS_GUARD_ORPHAN_TTL` (15 s) deletes it, re-arming exactly the
+    /// replay the bound exists to stop. So the probe is at **15 s past the
+    /// death**, where the two answers differ, and again past the 90 s,
+    /// where they agree again.
     #[test]
     fn a_winner_side_record_outlives_its_dial_by_the_giveup() {
         let t = t0();
@@ -1928,7 +1880,7 @@ mod tests {
             .expect("§6.7: the winner records");
 
         // The dial never completes: it gives up at HANDSHAKE_GIVEUP, which
-        // is the instant §17.1 names for this case.
+        // is the instant the exemption is dated from in this case.
         let death = t + crate::constants::HANDSHAKE_GIVEUP;
         let d = small.timeout(death);
         assert_eq!(

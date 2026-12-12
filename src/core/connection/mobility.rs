@@ -1,21 +1,19 @@
-//! §7.3's anti-amplification budget and §7.5's contested mark.
+//! The anti-amplification budget and the contested mark
+//! (`docs/spec/07-session.md` SE-7, SE-6).
 //!
 //! Two small state machines, kept here rather than as loose fields on
 //! [`Connection`](super::Connection) for one reason each.
 //!
-//! [`Amplification`] is **one guarded predicate**. Ruling 168 reversed a
-//! recorded declination — the budget *disarms* on a return-routability
-//! proof — and the maintainer flagged it as the ruling most wanted attacked
-//! in the post-slice protocol review. It was, and it fell: **[ruling 208]**
-//! replaces the ACK predicate with an unforgeable challenge. A budget
-//! threaded as four bare fields through six call sites could not have been
-//! re-predicated without touching all six; a type with
-//! `admits`/`on_sent`/`on_recv` was.
+//! [`Amplification`] is **one guarded predicate**. The budget *disarms* on a
+//! return-routability proof, an unforgeable challenge echoed back. A budget
+//! threaded as four bare fields through six call sites could not have its
+//! predicate changed without touching all six; a type with
+//! `admits`/`on_sent`/`on_recv` can.
 //!
-//! [`Contested`] is **three states, not two** (ruling 46): *"the three real
-//! states (marked-pending, probing, cleared) do not map onto one bool at
-//! all."* An `enum` makes the pending gap — the interval in which a mark
-//! exists, no deadline is armed and **nothing has been emitted** —
+//! [`Contested`] is **three states, not two**: marked-pending, probing and
+//! cleared do not map onto one bool at all. An `enum` makes the pending gap
+//! (the interval in which a mark exists, no deadline is armed and **nothing
+//! has been emitted**) unrepresentable as anything else.
 //! unrepresentable as anything else.
 
 use std::time::Instant;
@@ -23,47 +21,47 @@ use std::time::Instant;
 use crate::constants;
 use crate::core::Deadline;
 
-/// §7.3's per-**session** anti-amplification budget (ruling 170).
+/// The per-**session** anti-amplification budget.
 ///
 /// # What it is, exactly
 ///
 /// While an address is *unvalidated*, this endpoint may send it at most
 /// `AMPLIFICATION_FACTOR` × the **authenticated and window-fresh** bytes it
-/// has received from that address (ruling 169 — the literal §7.3 text
-/// excluded only "unauthenticated or undecryptable", which let a *replayed*
-/// packet replenish a security counter). Units are **datagram bytes** in
+/// has received from that address. Only authenticated, window-fresh bytes
+/// count: crediting merely "authenticated" bytes would let a *replayed*
+/// packet replenish a security counter. Units are **datagram bytes** in
 /// both directions.
 ///
 /// # Armed at exactly two events, and no others
 ///
-/// 1. A committed roam (§7.3).
-/// 2. An accepted initiation's msg1 anchor (§5.6) — the msg1 itself
+/// 1. A committed roam.
+/// 2. An accepted initiation's msg1 anchor — the msg1 itself
 ///    qualifies as authenticated, *"its handshake tail tags having verified
 ///    at admission"*, and credits the received counter.
 ///
 /// A `connect()`-supplied address is **not** armed: a dialled connection
 /// starts validated. That is the single most load-bearing fact for the
-/// contested-probe tests, because on a validated address §7.5's mark and
+/// contested-probe tests, because on a validated address the mark and
 /// its probe transmission fall on the same instant.
 ///
-/// # Disarmed by a return-routability proof (rulings 168, **208**)
+/// # Disarmed by a return-routability proof
 ///
 /// The address becomes validated when an authenticated, window-fresh packet
 /// *from that address* carries a `PATH_RESPONSE` echoing this arming's
 /// eight-byte [`challenge`](Self::challenge). Only a party that **received**
 /// something we sent to that address after the change can produce one.
 ///
-/// **Ruling 208 supersedes ruling 168's predicate entirely, and the two are
-/// alternatives rather than complements.** 168 validated on an ACK covering
-/// a floor, reasoning that *"only an ACK proves the peer receives at the
-/// address we are sending to"*. An ACK is four plaintext integers under
-/// AEAD: `largest` is **not** a proof of receipt, it is an assertion by
-/// whoever holds the key — and §7.3's roaming threat model *is* the key
-/// holder. A connected peer announced a move to a victim, waited for one
-/// sealed packet, and returned a forged ACK spoofed from the victim: two
-/// small packets, after which reflection was unbounded. Leaving
-/// `on_ack_covering` in place beside `on_path_response` would leave that
-/// bypass unlocked, which is why it is **gone** and not merely unused.
+/// **The challenge replaces any ACK-based predicate, and the two are
+/// alternatives rather than complements.** Validating on an ACK covering a
+/// floor reasons that only an ACK proves the peer receives at the address we
+/// are sending to. An ACK is four plaintext integers under AEAD: `largest`
+/// is **not** a proof of receipt, it is an assertion by whoever holds the
+/// key, and the roaming threat model *is* the key holder. A connected peer
+/// could announce a move to a victim, wait for one sealed packet, and
+/// return a forged ACK spoofed from the victim: two small packets, after
+/// which reflection was unbounded. Keeping an ACK-covering path beside
+/// `on_path_response` would leave that bypass unlocked, which is why it is
+/// absent and not merely unused.
 ///
 /// **The 3× ratio itself is never lifted** — never raised, never
 /// configurable. What ends is the unvalidated *state*.
@@ -72,7 +70,7 @@ use crate::core::Deadline;
 /// downloading a file replies with ACKs only, funding ~120 bytes of budget
 /// against 2 400 bytes of demand.
 ///
-/// # The residual, stated rather than inferred (ruling 170)
+/// # The residual, stated rather than inferred
 ///
 /// The budget is per session, so N sessions to one address multiply the
 /// reflector by N.
@@ -80,7 +78,7 @@ use crate::core::Deadline;
 pub(crate) struct Amplification {
     /// `true` ⇒ the other three are meaningless and no check runs.
     validated: bool,
-    /// **[ruling 208]** This arming's challenge: the eight bytes a
+    /// This arming's challenge: the eight bytes a
     /// `PATH_RESPONSE` must echo to validate this address. Drawn fresh at
     /// every arming and never reused across armings — re-arming with the
     /// previous value would let a peer bank a response.
@@ -114,11 +112,11 @@ impl Amplification {
 
     /// Arm the budget on a new, unvalidated address.
     ///
-    /// `challenge` is **[ruling 208]**'s eight bytes for this arming, drawn
-    /// by the caller from §16.6's per-connection sub-seed; `credit` is the
+    /// `challenge` is the eight bytes for this arming, drawn
+    /// by the caller from the per-connection sub-seed; `credit` is the
     /// triggering packet's datagram length, which is authenticated and
     /// window-fresh by construction on both arming paths and so may fund the
-    /// budget under ruling 169.
+    /// budget.
     pub(crate) const fn arm(challenge: [u8; 8], credit: u64) -> Self {
         Self {
             validated: false,
@@ -138,12 +136,12 @@ impl Amplification {
 
     /// Whether a datagram of `len` bytes may leave for this address now.
     ///
-    /// §7.3: `sent + len > AMPLIFICATION_FACTOR × recv` ⇒ the datagram is
+    /// `sent + len > AMPLIFICATION_FACTOR × recv` ⇒ the datagram is
     /// **held** — not dropped, not truncated, not an error.
     ///
-    /// **Binds all output**, explicitly including §14.5's and §13.4's
-    /// congestion-window exemptions: *"those exemptions are scoped to cwnd,
-    /// never to this budget."*
+    /// **Binds all output**, including the PTO probe and the other probes
+    /// that are exempt from the congestion window: those exemptions are
+    /// scoped to cwnd, never to this budget.
     pub(crate) fn admits(&self, len: u64) -> bool {
         if self.validated {
             return true;
@@ -156,9 +154,9 @@ impl Amplification {
     ///
     /// # This is not a second predicate
     ///
-    /// **[ruling 207(a)]** `admits` is correct and does not move. This is
+    /// `admits` is correct and does not move. This is
     /// its **inverse**, added for one purpose: so the sender can size what
-    /// it *builds* to what the budget will *permit* (ruling 203). Nothing
+    /// it *builds* to what the budget will *permit*. Nothing
     /// here decides admission, and no caller may use it to send what
     /// [`admits`](Self::admits) would refuse.
     ///
@@ -170,8 +168,8 @@ impl Amplification {
     ///
     /// # Units
     ///
-    /// **Datagram** bytes, like both counters. **[ruling 207(c)]** a caller
-    /// sizing a *plaintext* must first subtract §3.4's `DATA_HEADER_LEN +
+    /// **Datagram** bytes, like both counters. A caller
+    /// sizing a *plaintext* must first subtract `DATA_HEADER_LEN +
     /// AEAD_TAG_LEN`; the two units differ by exactly that overhead, and a
     /// plaintext capped at the remaining datagram bytes overshoots by 30 and
     /// re-refuses its own packet.
@@ -191,9 +189,9 @@ impl Amplification {
         self.sent = self.sent.saturating_add(len);
     }
 
-    /// Credit an **authenticated and window-fresh** datagram from it
-    /// (ruling 169). Called at exactly the point §7.2's window marks the
-    /// packet, which is the same instant liveness is refreshed.
+    /// Credit an **authenticated and window-fresh** datagram from it.
+    /// Called at exactly the point the replay window marks the packet, which
+    /// is the same instant liveness is refreshed.
     pub(crate) fn on_recv(&mut self, len: u64) {
         if self.validated {
             return;
@@ -201,15 +199,14 @@ impl Amplification {
         self.recv = self.recv.saturating_add(len);
     }
 
-    /// **[ruling 208]** The proof of return routability: a `PATH_RESPONSE`
+    /// The proof of return routability: a `PATH_RESPONSE`
     /// **from this address** echoing this arming's challenge.
     ///
     /// The caller owes the *from this address* half — it is not visible
     /// here, and it is the whole predicate: a peer echoing from its old
     /// address would otherwise validate the new one.
     ///
-    /// A response that does not match is a **semantic no-op** (§8.4, ruling
-    /// 212(d)): it validates nothing and is not an error. Killing the
+    /// A response that does not match is a **semantic no-op**: it validates nothing and is not an error. Killing the
     /// connection on it would hand any off-path party that can guess a frame
     /// boundary a remote kill primitive requiring no key.
     ///
@@ -248,15 +245,13 @@ impl Amplification {
     }
 }
 
-/// §7.5's contested mark. **Three states, not two** (ruling 46).
-///
-/// §16.4's ruling-46 rationale names them: *"the three real states
-/// (marked-pending, probing, cleared) do not map onto one bool at all."*
+/// The contested mark. **Three states, not two**: marked-pending, probing and
+/// cleared do not map onto one bool at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Contested {
     /// Not contested.
     No,
-    /// Marked. The probe floor is recorded; §7.3's budget has not yet
+    /// Marked. The probe floor is recorded; the amplification budget has not yet
     /// admitted the PING. **No deadline is armed and nothing has been
     /// emitted** — the mark's only observable below the shell is its
     /// `slither::policy` trace.
@@ -266,7 +261,7 @@ pub(crate) enum Contested {
     /// transmission fall on the same instant.
     Pending {
         /// The counter the next seal will use, recorded at the mark
-        /// (ruling 41 — a counter high-water mark, not a packet identity).
+        /// (a counter high-water mark, not a packet identity).
         floor: u64,
     },
     /// The PING went out at `armed_at`; the verdict is due at `deadline`.
@@ -335,9 +330,8 @@ mod tests {
         assert_eq!(budget.counters(), Some((250, 200)));
     }
 
-    /// **[ruling 208]** The migrated premise of
-    /// `only_an_ack_at_or_above_the_floor_validates`: what proves nothing is
-    /// no longer *an ACK below the floor* but *a `PATH_RESPONSE` carrying
+    /// Only a `PATH_RESPONSE` echoing this arming's challenge validates: what
+    /// proves nothing is *a `PATH_RESPONSE` carrying
     /// the wrong bytes*. The separating negative is the whole test — a build
     /// that validated on any response at all would pass the positive half
     /// alone.
@@ -382,8 +376,8 @@ mod tests {
         assert!(budget.is_validated());
     }
 
-    /// **[ruling 208]** *"One challenge per arming, never reused across
-    /// armings"* — so a response banked against the previous arming
+    /// One challenge per arming, never reused across
+    /// armings, so a response banked against the previous arming
     /// validates nothing after the next one.
     #[test]
     fn a_response_to_the_previous_arming_is_worthless_after_a_re_arm() {

@@ -1,27 +1,27 @@
-//! Ruling 289's responder reassembly table: KEM message 1, put back
-//! together from its `INIT_FRAG`s before it reaches §6.3's queue.
+//! The responder's reassembly table: KEM message 1, put back together
+//! from its `INIT_FRAG`s before it reaches the intro queue
+//! (`docs/spec/05-handshake-kem.md` HK-3).
 //!
 //! # What it is, and what it is not
 //!
 //! A *partial* is a message 1 whose fragments have not all arrived. Partials
-//! live here, **separate from §6.3's stage-0 queue: a partial is not an
-//! `Intro`** (ruling 289 responder item 1). Only a complete message leaves
-//! the table, and only then does it meet ruling 302's bucket and the queue.
+//! live here, **separate from the stage-0 queue: a partial is not an
+//! `Intro`**. Only a complete message leaves the table, and only then does
+//! it meet the message-1 token bucket and the queue.
 //!
 //! Only fragments that passed mac1 on our static reach this table: the
 //! endpoint verifies mac1 on **every** fragment before calling
-//! [`FragTable::accept`] (ruling 289: *"mac1 is verified on every fragment
-//! before the fragment is buffered"*), so nothing is buffered from anyone
-//! who does not know our public key.
+//! [`FragTable::accept`], so nothing is buffered from anyone who does not
+//! know our public key.
 //!
 //! # The rules
 //!
-//! A partial is keyed on (source `SocketAddr`, initiator `sender_index`)
-//! (item 2): the full source address, not §6.3's per-IP key, so one IP can
+//! A partial is keyed on (source `SocketAddr`, initiator `sender_index`):
+//! the full source address, not the intro queue's per-IP key, so one IP can
 //! hold partials from many ports, bounded by the table's capacity rather
 //! than by a per-IP cap. Partials do not count toward
-//! `INTRO_MAX_PER_SOURCE` (item 9); the completed message does, when it
-//! enters the queue.
+//! `INTRO_MAX_PER_SOURCE`; the completed message does, when it enters the
+//! queue.
 //!
 //! [`accept`](FragTable::accept) takes one fragment:
 //!
@@ -30,37 +30,34 @@
 //!    expired partial, even when the shell runs `handle_timeout` late.
 //! 2. **A new key** opens a partial. If its source already holds
 //!    [`FRAG_PARTIALS_PER_SOURCE`] partials, the least complete of them is
-//!    replaced (item 3); otherwise, if the table holds
+//!    replaced; otherwise, if the table holds
 //!    [`FRAG_TABLE_CAP`] partials, the least complete in the whole table is
-//!    evicted (item 5). The newcomer always enters. The first fragment
-//!    reserves the whole message (ruling 308 answer 8: one buffer plus a
-//!    bitmap).
+//!    evicted. The newcomer always enters. The first fragment reserves the
+//!    whole message (one buffer plus a bitmap).
 //! 3. **A `frag_index` the partial already holds is dropped**, without
 //!    comparing bytes and without refreshing the partial: the first copy
-//!    wins (item 4).
+//!    wins.
 //! 4. Otherwise the chunk is copied to its place in the message and the
 //!    partial is refreshed.
 //! 5. **When every index is present** the message and its `sender_index`
-//!    leave the table (item 6), and the caller charges the bucket.
+//!    leave the table, and the caller charges the bucket.
 //!
 //! "Least complete" is the partial holding the fewest fragments; a tie goes
-//! to the one whose most recent accepted fragment arrived longest ago
-//! (item 5, and ruling 308 answer 11 for the per-source rule). A tie on both
-//! goes to the partial created first, so the choice never depends on map
-//! order or a hash seed.
+//! to the one whose most recent accepted fragment arrived longest ago. A
+//! tie on both goes to the partial created first, so the choice never
+//! depends on map order or a hash seed.
 //!
 //! A straggler for a key that has already completed opens a new
 //! one-fragment partial that cannot complete; being least complete, it is
-//! the first evicted, and it ages out (item 7).
+//! the first evicted, and it ages out.
 //!
-//! # Bounded, and aged: §6.1's carve-out
+//! # Bounded, and aged
 //!
-//! §6.1 forbids anything durable keyed on the source address or
+//! Nothing durable is otherwise keyed on the source address or
 //! `sender_index`. This table is keyed on both, and it is the second
 //! structure in the endpoint keyed on an unauthenticated quantity (the
-//! first is the intro queue's `by_addr`). Ruling 289 item 10 admits it on
-//! the grounds that admit `by_addr`: it is **bounded**, and **every partial
-//! ages out**.
+//! first is the intro queue's `by_addr`). It is admitted on the same
+//! grounds: it is **bounded**, and **every partial ages out**.
 //!
 //! * Bounded: at most [`FRAG_TABLE_CAP`] partials at every instant, and at
 //!   most [`FRAG_PARTIALS_PER_SOURCE`] per source `SocketAddr`. Only a new
@@ -71,7 +68,7 @@
 //!   entry's fixed bookkeeping and the map's own nodes. That bound holds
 //!   with traffic and without it.
 //! * Aged: a partial is removed [`FRAG_PARTIAL_TTL`] after its **first**
-//!   fragment arrived, whatever arrives later (ruling 308 answer 10). The
+//!   fragment arrived, whatever arrives later. The
 //!   endpoint announces the earliest expiry in its deadline and removes due
 //!   partials in `handle_timeout`, so on a quiet endpoint every buffer is
 //!   freed at its expiry, not at the next fragment.
@@ -96,7 +93,7 @@ use crate::core::Deadline;
 use crate::packet::fragment;
 
 /// One message-1 partial: one buffer of the whole message plus a bitmap of
-/// the fragments it holds (ruling 308 answer 8).
+/// the fragments it holds.
 struct Partial {
     /// Exactly `MSG1_LEN` bytes, reserved when the first fragment arrived.
     buf: Box<[u8]>,
@@ -116,9 +113,8 @@ struct Partial {
 
 impl Partial {
     /// When this partial is removed: [`kem::FRAG_PARTIAL_TTL`] after its
-    /// first fragment, whatever arrives later (ruling 308 answer 10).
-    /// Derived without overflow (ruling 284): an unrepresentable sum is never
-    /// due and never announced.
+    /// first fragment, whatever arrives later. Derived without overflow: an
+    /// unrepresentable sum is never due and never announced.
     fn expiry(&self) -> Deadline {
         Deadline::after(self.created, kem::FRAG_PARTIAL_TTL)
     }
@@ -130,7 +126,7 @@ impl Partial {
     }
 }
 
-/// Ruling 289's responder reassembly table (see the module documentation).
+/// The responder's reassembly table (see the module documentation).
 pub(crate) struct FragTable {
     partials: BTreeMap<(SocketAddr, u32), Partial>,
     /// The most partials the table holds: [`kem::FRAG_TABLE_CAP`].
