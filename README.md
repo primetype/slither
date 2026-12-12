@@ -4,7 +4,7 @@
 
 <img src="docs/courier-banner.svg" alt="Slither — encrypted UDP transport. Sealed datagrams, ordered streams, and connections that change address mid-journey." width="900">
 
-**v0.4.0** | MSRV **1.97** (edition 2024) | `MIT OR Apache-2.0` |
+**v0.5.0** | MSRV **1.97** (edition 2024) | `MIT OR Apache-2.0` |
 `#![forbid(unsafe_code)]` | wire version 1, specified in
 [`docs/spec/`](docs/spec/00-overview.md) | **not independently audited**
 (see [`SECURITY.md`](SECURITY.md)).
@@ -30,7 +30,7 @@ ML-KEM-1024).
 
 ```toml
 [dependencies]
-slither = "0.4.0"
+slither = "0.5.0"
 # The suite macros expand to `::hiss::...`: your crate needs hiss too,
 # on the same line as slither's.
 hiss = "0.5.4"

@@ -10,7 +10,7 @@ obligations: [integrating.md](integrating.md).
 
 ```toml
 [dependencies]
-slither = "0.4.0"
+slither = "0.5.0"
 hiss = "0.5.4"        # the suite macros expand to ::hiss paths: depend on it directly
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 rand_chacha = "0.10"  # identities take an RNG you own

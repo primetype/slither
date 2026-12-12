@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Added
 
 - Post-quantum suites: `kem_channel!` (pqIK) and `kem_channel_psk!` (pqIKpsk1)
@@ -298,7 +300,8 @@ First published release.
 - **Requires hiss 0.4.0** and `cryptoxide >=0.6.3, <0.7`. Your crate's own
   `hiss` dependency, which `channel!` needs, must be on the same 0.4 line.
 
-[Unreleased]: https://github.com/primetype/slither/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/primetype/slither/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/primetype/slither/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/primetype/slither/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/primetype/slither/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/primetype/slither/compare/v0.2.0...v0.2.1
