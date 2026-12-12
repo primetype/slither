@@ -1,47 +1,51 @@
-//! §16.11's service face — `feature = "tower"`.
+//! `tower_service::Service` impls over slither handles. Requires the
+//! `tower` feature (which pulls in only `tower-service`).
 //!
-//! Three shapes over [`tower_service::Service`]: the dialer on
-//! [`Endpoint`], the stream-opener on `&`[`Connection`], and [`serve`] for
-//! the accepting side.
+//! | Service | Request | Response |
+//! |---|---|---|
+//! | [`Endpoint`] (dialer) | `(SocketAddr, peer public key)` | [`Connection`] |
+//! | `&`[`Connection`] (stream opener) | `()` | a new [`BiStream`] |
+//! | [`Connection`], owned (stream opener) | `()` | a new [`BiStream`] |
 //!
-//! # One bi stream per call — **ruling 225**
+//! and [`serve`] for the accepting side: it runs your service once per
+//! bidirectional stream the peer opens.
 //!
-//! slither has **no request/response correlation on the wire**, so a
-//! `Service` over §9.8's message verb would need a request id the transport
-//! does not carry — slither would have to invent application framing above
-//! its own frame layer to find one, which would be the first place the crate
-//! defined wire semantics above §8. The correlation slither already has is a
-//! **stream**: `call()` opens one bi stream, `finish()` ends the request and
-//! EOF ends the response.
+//! ```text
+//! let stream = (&conn).oneshot(()).await?;   // client: one stream per call
+//! let lost = slither::compat::serve(&conn, my_service).await; // server
+//! ```
 //!
-//! There is **no `Rpc`** (ruling 230): it is cut from this slice, nothing
-//! here carries a codec bound, and the `tower` feature stays the cheap
-//! `tower-service` dependency with no `tokio-util` in it.
+//! # One bidirectional stream per call
 //!
-//! # The `!Send` caveat, stated rather than discovered — **S33**
+//! slither carries **no request/response correlation on the wire**, so a
+//! `Service` over messages would need a request id the transport does not
+//! carry. The correlation slither already has is a **stream**: `call()`
+//! opens one bidirectional stream, `finish()` ends the request and end of
+//! file ends the response. Nothing here carries a codec bound; frame the
+//! stream yourself or with `compat::codec`.
 //!
-//! §16.3's driver is `!Send` **by requirement**, not by accident, and S21 is
-//! why: a hardware-backed static key (an iOS Secure Enclave `SecKey`) is not
-//! `Send`, and a transport that demanded it would exclude the case the DH
-//! provider seam exists for.
+//! Back-pressure: the stream opener is always ready, and its future waits
+//! until the peer allows another stream. [`serve`] runs one task per
+//! accepted stream; how many can be open at once is bounded by the stream
+//! allowance this side grants the peer, which grows only as streams fully
+//! close (`docs/spec/10-flow-control.md` FC-4).
 //!
-//! This surface composes regardless. [`tower_service::Service`] itself,
-//! `tokio_util::codec`, `futures`' `Stream`/`Sink` combinators and
-//! `tokio::io::copy` all carry **no `Send` bound**.
+//! # No `Send` bound
 //!
-//! What does **not** compose is anything that spawns onto a work-stealing
-//! executor:
+//! The endpoint's driver is `!Send` by design: a hardware-backed static key
+//! (an iOS Secure Enclave `SecKey`) is not `Send`, and requiring it would
+//! exclude the case the key-provider seam exists for.
+//!
+//! [`tower_service::Service`] itself, `tokio_util::codec`, `futures`'
+//! `Stream`/`Sink` combinators and `tokio::io::copy` carry **no `Send`
+//! bound**, so they compose. What does **not** compose is anything that
+//! spawns onto a work-stealing executor:
 //!
 //! - `tower::buffer::Buffer` and `tower::util::spawn_ready`;
 //! - `tower::util::BoxService` — use **`UnsyncBoxService`** instead;
 //! - hyper;
 //! - plain `tokio::spawn` on any slither handle. `spawn_local` is the
 //!   substitute, and it is what [`serve`] uses.
-//!
-//! A `Send` façade over a driver on its own thread would close that gap and
-//! is **deliberately out of v0.2 scope**: it re-crosses the core→shell seam
-//! with channels. The handle shapes are already compatible with adding one
-//! later without a breaking change.
 
 use std::fmt;
 use std::future::Future;
@@ -79,7 +83,7 @@ use crate::shell::{BiStream, Connecting, Connection, Endpoint, WakerSlot};
 /// [`channel_psk!`](crate::channel_psk) endpoint's dial is
 /// [`Endpoint::connect_with`] — a verb with an argument tower has no slot
 /// for. A psk suite composes with tower at the *stream* layer below, which
-/// takes an established connection and never dials (ruling 280).
+/// takes an established connection and never dials.
 impl<I: Identity> Service<(SocketAddr, PublicKeyOf<I>)> for Endpoint<I>
 where
     I::Suite: Handshake<Psk = ()>,
@@ -89,7 +93,7 @@ where
     type Future = Connect<I>;
 
     /// Always ready. An endpoint has no admission control of its own — the
-    /// one-connection-per-static test is §16.1's and it is answered inside
+    /// one-connection-per-static test is answered inside
     /// `call`, synchronously, from the endpoint core's own static map.
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
@@ -108,16 +112,15 @@ where
 /// The future [`Endpoint`]'s [`Service`] returns.
 ///
 /// It exists to fold `connect`'s **synchronous** error into a future.
-/// [`ConnectError::AlreadyConnected`] arrives *before any await* (rulings 87
-/// and 90: `mint_pending` costs 0 DH and runs in the verb itself), and
+/// [`ConnectError::AlreadyConnected`] arrives *before any await*
+/// (`mint_pending` costs no DH and runs in the verb itself), and
 /// [`Service::call`] cannot return a `Result`.
 ///
 /// On the success path it **owns the [`Connecting`]**, not a copy of its
-/// parts. That is load-bearing: dropping a `Connecting` is ruling 50's
-/// cancellation, which retires the pending in the endpoint core's static map
-/// in the same instant, so a dropped `Service` future cancels exactly as
-/// `drop(connecting)` does — including the *"succeeds on the very next
-/// line"* retry that ruling 50 makes structural.
+/// parts. That is load-bearing: dropping a `Connecting` cancels the dial,
+/// which retires the pending entry in the endpoint core's static map in the
+/// same instant, so a dropped `Service` future cancels exactly as
+/// `drop(connecting)` does — and a retry on the very next line succeeds.
 pub struct Connect<I: Identity> {
     state: ConnectState<I>,
 }
@@ -144,10 +147,8 @@ impl<I: Identity> Future for Connect<I> {
     }
 }
 
-/// **[RATIFIED 2026/08/18 — ruling 259(v)]** C-DEBUG. Hand-written for the
-/// reason `compat::stream`'s eight are: a derive would emit
-/// `impl<I: Identity + Debug>`, and §16.2's surface must be `Debug` for
-/// every identity.
+/// Hand-written: a derive would emit `impl<I: Identity + Debug>`, and the
+/// public surface must be `Debug` for every identity.
 ///
 /// The state is worth naming — *did `connect()` already fail
 /// synchronously?* is the question this future exists to answer, and it
@@ -169,13 +170,11 @@ impl<I: Identity> fmt::Debug for Connect<I> {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// `&Connection` as a stream-opener: `call(())` opens one bidirectional
-/// stream, and **the stream is the correlation** (ruling 225).
+/// stream, and **the stream is the correlation**.
 ///
 /// # Why the receiver is `&'a Connection<S>` and not `Connection<S>`
 ///
-/// `PLAN.md` §3.4 sketches `impl Service<()> for Connection`, and
-/// `CONTRACT-8.md` §0.0 repeats that sketch when restating ruling 225. **The
-/// sketched form cannot be written.** [`Connection::open_bi`] takes `&self`,
+/// [`Connection::open_bi`] takes `&self`,
 /// so the future it produces borrows the connection; but
 /// [`Service::call`] is `call(&mut self, req)` and hands the body an
 /// *anonymous* lifetime, while `type Future` is an associated type that has
@@ -183,9 +182,6 @@ impl<I: Identity> fmt::Debug for Connect<I> {
 /// `&'a Connection<S>` puts the lifetime in `Self`, where the associated
 /// type can name it.
 ///
-/// Ruling 225 decided *which verb* the service face is built over — one bi
-/// stream per call rather than the message verb — and says nothing about the
-/// receiver; this is the shape that carries that decision into code.
 /// `&'a Connection<S>` is `Copy`, so `call(&mut self, ..)` moves it into the
 /// future freely, and a consumer writes:
 ///
@@ -194,8 +190,8 @@ impl<I: Identity> fmt::Debug for Connect<I> {
 /// let stream = svc.call(()).await?;
 /// ```
 ///
-/// `S: 'static` is ruling 228's bound on the waker slot `OpenBi` holds, not
-/// a new one: it restricts nothing that can exist, because a `Connection<S>`
+/// `S: 'static` is required by the boxed waker slot `OpenBi` holds; it
+/// restricts nothing that can exist, because a `Connection<S>`
 /// is only reachable through an `Endpoint<I>` and `EndpointBuilder::build`
 /// already requires `I: 'static`.
 impl<'a, S: SessionKeys + 'static> Service<()> for &'a Connection<S> {
@@ -203,9 +199,9 @@ impl<'a, S: SessionKeys + 'static> Service<()> for &'a Connection<S> {
     type Error = ConnectionLost;
     type Future = OpenBi<'a, S>;
 
-    /// Always ready. §10.4's cumulative stream limit is **not** admission
-    /// control that belongs here: ruling 101 makes an exhausted stream space
-    /// a *park* rather than a failure, so the waiting happens in the future.
+    /// Always ready. The peer's cumulative stream limit is **not** admission
+    /// control that belongs here: an exhausted stream allowance is a *park*
+    /// rather than a failure, so the waiting happens in the future.
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
@@ -230,7 +226,7 @@ impl<'a, S: SessionKeys + 'static> Service<()> for &'a Connection<S> {
 pub struct OpenBi<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     /// Held for the future's whole life and released on drop, which is the
-    /// whole of `poll_open_bi`'s cancel-safety (ruling 228).
+    /// whole of `poll_open_bi`'s cancel-safety.
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
@@ -243,7 +239,7 @@ impl<S: SessionKeys> Future for OpenBi<'_, S> {
     }
 }
 
-/// **[RATIFIED 2026/08/18 — ruling 259(v)]** C-DEBUG. Hand-written: the
+/// Hand-written: the
 /// `WakerSlot` holds a `Box<dyn FnMut(u64)>`, which no derive can print.
 impl<S: SessionKeys> fmt::Debug for OpenBi<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -256,26 +252,17 @@ impl<S: SessionKeys> fmt::Debug for OpenBi<'_, S> {
 ///
 /// # Why both this and the `&Connection` impl exist
 ///
-/// **[RATIFIED — ruling 239; this reverses ruling 236.]** `CONTRACT-8.md`
-/// §6.2 held that the owned form *"cannot be written"*, because
-/// [`Connection::open_bi`] takes `&self` and [`Service::call`] hands the body
-/// an anonymous lifetime that `type Future` cannot name. **The premise is
-/// sound and the conclusion does not follow**: the future does not have to
-/// borrow. It can *own* a second handle, and an in-crate `clone_handle`
-/// mints one with the same accounting `Drop` reverses, so nothing about
-/// §16.2's last-handle rule moves.
-///
-/// The reason it must exist is a bound neither §6.2 nor ruling 236 looked at:
-/// `UnsyncBoxService::new<S>` requires `S: Service<..> + 'static`, and
-/// `&'a Connection<S>` is not `'static`. **S33's acceptance clause — *"an
-/// `UnsyncBoxService` composes"* — is unsatisfiable on the borrowed form**,
-/// and a story is the acceptance criterion.
+/// `UnsyncBoxService::new` requires `'static`, and `&'a Connection<S>` is
+/// not, so boxing a stream opener needs this owned form. Its future does
+/// not borrow: it owns a second, counted handle to the connection, so the
+/// last-handle rule (dropping the last handle closes the connection) is
+/// unchanged.
 ///
 /// # The hazard, stated because it is silent
 ///
 /// `ServiceExt::oneshot` takes `self` **by value**. On this impl
 /// `conn.oneshot(())` therefore **moves the connection into the combinator**,
-/// and dropping the resulting future runs §16.2's last-handle rule —
+/// and dropping the resulting future runs the last-handle rule —
 /// `close(NO_ERROR, "")`. That is a closed connection from a call that looks
 /// like a request. Reach for `(&conn).oneshot(())`, which moves a `Copy`
 /// reference and leaves the handle where it is, or call
@@ -285,7 +272,7 @@ impl<S: SessionKeys + 'static> Service<()> for Connection<S> {
     type Error = ConnectionLost;
     type Future = OpenBiOwned<S>;
 
-    /// Always ready — see the `&Connection` impl for why §10.4's stream
+    /// Always ready — see the `&Connection` impl for why the peer's stream
     /// limit is not admission control.
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
@@ -301,7 +288,7 @@ impl<S: SessionKeys + 'static> Service<()> for Connection<S> {
 /// The future [`Connection`]'s owned [`Service`] returns: one
 /// [`open_bi`](Connection::open_bi), over a handle the future owns.
 ///
-/// Cancel-safe on `open_bi`'s terms, and handle-safe on §16.2's: the handle
+/// Cancel-safe on `open_bi`'s terms, and handle-safe: the handle
 /// inside is accounted, so dropping this future decrements the count it
 /// incremented and never triggers the last-handle close while the caller
 /// still holds one.
@@ -309,11 +296,11 @@ pub struct OpenBiOwned<S: SessionKeys> {
     /// **Boxed deliberately.** `Pin::get_mut` in `poll` needs `Self: Unpin`,
     /// and `Connection<S>` is `Unpin` only if `S`'s public-key type is —
     /// which is an associated type with no such bound. `Box<T>` is `Unpin`
-    /// unconditionally, and this module is `#![forbid(unsafe_code)]`, so the
+    /// unconditionally, and the crate is `#![forbid(unsafe_code)]`, so the
     /// projection alternatives are closed. One allocation per `call()`,
     /// against opening a stream.
     conn: Box<Connection<S>>,
-    /// Held for the future's whole life and released on drop (ruling 228).
+    /// Held for the future's whole life and released on drop.
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
@@ -326,8 +313,7 @@ impl<S: SessionKeys> Future for OpenBiOwned<S> {
     }
 }
 
-/// **[RATIFIED 2026/08/18 — ruling 259(v)]** C-DEBUG, [`OpenBi`]'s reason.
-/// The owned handle is printed through `Connection`'s own `Debug`, which
+/// Hand-written, for [`OpenBi`]'s reason. The owned handle is printed through `Connection`'s own `Debug`, which
 /// already withholds the peer static and the session id.
 impl<S: SessionKeys> fmt::Debug for OpenBiOwned<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -345,15 +331,14 @@ impl<S: SessionKeys> fmt::Debug for OpenBiOwned<S> {
 /// connection dies.
 ///
 /// One task per accepted stream, spawned with
-/// [`spawn_local`](tokio::task::spawn_local) — **never `tokio::spawn`**,
-/// which is S21 and the whole of the `!Send` actor path. That is what the
+/// [`spawn_local`](tokio::task::spawn_local) — **never `tokio::spawn`**:
+/// the handles are `!Send`. That is what the
 /// `'static` bounds are for: `spawn_local` needs the spawned future to
 /// outlive any borrow. **No `Send` bound appears anywhere on this path.**
 ///
 /// # It returns `ConnectionLost`, not `Result<(), ConnectionLost>`
 ///
-/// `PLAN.md` §3.4 writes the `Result`, and `CONTRACT-8.md` §6.3 flags this
-/// as a deliberate deviation: the loop **has no success exit**. It runs
+/// The loop **has no success exit**. It runs
 /// until `accept_bi()` fails, and the only way `accept_bi()` can fail is the
 /// connection dying. A `Result` whose `Ok` is unreachable is a shape rather
 /// than information, so the death reason is returned directly.
@@ -361,9 +346,8 @@ impl<S: SessionKeys> fmt::Debug for OpenBiOwned<S> {
 /// # The service's own errors are the service's
 ///
 /// `Svc::Response` and `Svc::Error` are unconstrained and both are
-/// **discarded**. `serve` does not trace them: §18.2's trace targets are a
-/// **closed list of exactly five**, and adding one is a protocol revision.
-/// A service that wants its failures recorded records them itself.
+/// **discarded**, and `serve` does not log them. A service that wants its
+/// failures recorded records them itself.
 ///
 /// # Readiness
 ///

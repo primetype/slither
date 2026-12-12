@@ -1,9 +1,9 @@
-//! §16.2's `Endpoint`, its builder, and `Connecting`.
+//! [`Endpoint`], its builder, and [`Connecting`].
 //!
-//! What an endpoint *is*, and the `LocalSet` it must be built inside, are in
-//! [the shell module docs](super). What is here is §16.3's thin client: the
-//! command-channel verbs, `connect()`'s synchronous 0-DH half, and the
-//! builder that spawns the driver.
+//! What an endpoint is, and the `LocalSet` it must be built inside, are in
+//! [the shell module docs](super). Here are the handle side of the endpoint
+//! verbs, `connect()`'s synchronous half, and the builder that spawns the
+//! driver.
 
 use std::cell::RefCell;
 use std::future::{Future, poll_fn};
@@ -23,25 +23,30 @@ use super::shared::{Command, PendingOutcome, PendingSlot, Shell, now};
 use super::staged::Intro;
 use super::wire::Wire;
 
-/// One endpoint: a [`Wire`], an [`Identity`], and everything §16.1's object
-/// model hangs off them.
+/// One endpoint: a [`Wire`], an [`Identity`], and the connections dialled
+/// or accepted over them.
+///
+/// Built with [`Endpoint::builder`]; dial with [`connect`](Self::connect)
+/// (or [`connect_with`](Self::connect_with) on a pre-shared-key suite),
+/// accept with [`accept`](Self::accept) in a loop.
 ///
 /// # It is a handle
 ///
-/// The driver lives while any handle lives (§16.3). An `Endpoint` is one;
-/// so is a [`Connecting`] (ruling 62) and so is a [`Connection`]. A staged
-/// object is **not**, and neither is a `closed()` future.
+/// The driver task runs while any handle lives. An `Endpoint` is one; so
+/// is a [`Connecting`] and so is a [`Connection`]. A staged accept object
+/// ([`Intro`] and the rungs after it) is **not**, and neither is a
+/// `closed()` future.
 ///
 /// Dropping an `Endpoint` while a `Connection` lives does **not** tear
-/// anything down — that is documentation obligation #4, and it is the
-/// opposite of the obvious guess.
+/// anything down: the connection keeps working, and the driver stops when
+/// the last handle is gone.
 ///
 /// # One connection per remote static
 ///
 /// [`connect`](Self::connect) to a static that already has a live
 /// connection, or an outbound attempt still in flight, returns
-/// [`ConnectError::AlreadyConnected`]. **Reconnecting is `close()` then
-/// dial**, not `connect()` again — documentation obligation #1.
+/// [`ConnectError::AlreadyConnected`]. **To reconnect, `close()` the old
+/// connection, then dial**; calling `connect()` again is not a reconnect.
 pub struct Endpoint<I: Identity> {
     shell: Shell<I>,
 }
@@ -49,15 +54,16 @@ pub struct Endpoint<I: Identity> {
 impl<I: Identity> Endpoint<I> {
     /// Start building an endpoint.
     ///
-    /// The builder is where §16.3's `Wire` is supplied, so an application
-    /// that needs its own socket options, a dual-stack arrangement, a
-    /// tunnel or a simulator installs one without forking the crate.
+    /// The builder takes the identity, the [`Wire`] (a bound
+    /// `tokio::net::UdpSocket`, or your own implementation) and an optional
+    /// [`Config`]; [`build`](EndpointBuilder::build) spawns the driver and
+    /// must run inside a `tokio::task::LocalSet`.
     pub fn builder<W: Wire>() -> EndpointBuilder<I, W> {
         EndpointBuilder::new()
     }
 
     /// How many inbound message 1s the endpoint's token bucket has dropped
-    /// since it was built (ruling 302).
+    /// since it was built.
     ///
     /// Every complete, mac1-valid message 1 a peer sends takes one token
     /// from one endpoint-wide bucket, configured by
@@ -75,52 +81,53 @@ impl<I: Identity> Endpoint<I> {
         self.shell.state.borrow().endpoint.intro_rate_drops()
     }
 
-    /// Wait for the next introduction (§6.2, §6.3).
+    /// Wait for the next introduction: a peer's message 1, parked and
+    /// offered to you.
     ///
-    /// `None` means the endpoint is closed — the driver has stopped. On a
-    /// live endpoint this never resolves until a peer initiates.
+    /// `None` means the endpoint is closed (the driver has stopped). On a
+    /// live endpoint this resolves only when a peer initiates.
     ///
-    /// Costs **0 DH**: an [`Intro`] is msg1's parked bytes and its source,
-    /// nothing more. The ladder starts at
-    /// [`Intro::read_identity`](super::staged::Intro::read_identity).
+    /// It costs **no key operation**: an [`Intro`] is message 1's bytes and
+    /// its source address, nothing more. Climb the staged accept from
+    /// [`Intro::read_identity`](super::staged::Intro::read_identity), or drop
+    /// the `Intro` to refuse in silence.
     ///
-    /// # Keep calling it — documentation obligation #6
+    /// # Keep calling it
     ///
-    /// **This is a loop for the lifetime of the endpoint, not one call per
-    /// connection.** §6.5: *"Every application SHOULD treat `accept()` as a
-    /// loop for the lifetime of its endpoint — diallers and responders
-    /// alike."* Two conditions are visible only as a later [`Intro`], and
-    /// nothing else repairs them.
+    /// **This is a loop for the lifetime of the endpoint, in both roles, not
+    /// one call per connection** (`docs/integrating.md` INT-2). Spawn the
+    /// work for each `Intro` so one slow peer does not stall the loop. Some
+    /// conditions are visible only as a later `Intro`, and nothing else
+    /// repairs them.
     ///
-    /// A **lost msg2**. msg2 is never retransmitted — every retransmit is a
-    /// completely fresh initiation (§5.5) — so one dropped msg2 leaves this
-    /// endpoint holding a live, never-confirmed connection while the peer
-    /// re-offers a fresh introduction every `RETRANSMIT_BASE` (~5 s) until
-    /// `HANDSHAKE_GIVEUP` (90 s). **No error announces it**: this call
-    /// *succeeded*, and the connection it produced simply never carries
-    /// anything. A **restarted peer** (§6.8) is the same shape against a
-    /// zombie connection that keeps running untouched.
+    /// A **lost message 2**. The responder never retransmits message 2; the
+    /// dialler instead sends a completely fresh message 1 every
+    /// `RETRANSMIT_BASE` (about 5 s) until `HANDSHAKE_GIVEUP` (90 s). One
+    /// dropped message 2 therefore leaves this endpoint holding a live
+    /// connection the peer never completed, while the peer's retries arrive
+    /// here as new introductions. **No error announces it**: the earlier
+    /// accept *succeeded*, and the connection it produced never carries
+    /// anything. A **restarted peer** has the same shape, against an old
+    /// connection that keeps running untouched.
     ///
-    /// Admitting the fresh introduction **is** the replacement (§5.4),
-    /// under §6.4's §16.1 guard. Against a connection this endpoint
-    /// **accepted** — replacement basis `Some(t)`, the new initiation's
-    /// timestamp strictly greater — the old connection's handle sees
-    /// [`ConnectionLost::Replaced`](crate::error::ConnectionLost::Replaced)
-    /// and the new chain completes. Against one it **dialled** the basis is
-    /// `None`, so no initiation can replace it:
+    /// Accepting the fresh introduction **is** the replacement. Against a
+    /// connection this endpoint **accepted**, a new initiation with a
+    /// strictly greater timestamp replaces it: the old connection's handle
+    /// sees [`ConnectionLost::Replaced`](crate::error::ConnectionLost::Replaced)
+    /// and the new accept completes. Against one it **dialled**, no
+    /// initiation can replace it:
     /// [`AcceptError::Stale`](crate::error::AcceptError::Stale) comes back
-    /// and the live connection is untouched. Documentation obligation #6 in
-    /// the [crate docs](crate) states both halves.
+    /// and the live connection is untouched.
     ///
     /// # On the KEM suites
     ///
-    /// The ladder ends at an accept handle,
+    /// The staged accept ends at an accept handle,
     /// [`Answering`](super::Answering), not at a `Connection`: no connection
-    /// exists until the initiator confirms the session (ruling 292). **Spawn
-    /// each handle (`tokio::task::spawn_local`) and keep calling
-    /// `accept()`**; awaited inline, one forged or lost initiation stalls
-    /// this loop for up to the unconfirmed lifetime (4 s, provisional). The
-    /// lost-msg2 case above takes another shape: no never-confirmed
+    /// exists until the initiator confirms the session. **Spawn each handle
+    /// (`tokio::task::spawn_local`) and keep calling `accept()`**; awaited
+    /// inline, one forged or lost initiation stalls this loop for up to the
+    /// unconfirmed lifetime (4 s). The
+    /// lost-message-2 case above takes another shape: no never-confirmed
     /// connection is left behind, and the handle resolves to
     /// [`UnconfirmedError::NeverConfirmed`](super::UnconfirmedError::NeverConfirmed).
     /// When the initiator's retried message 1 has been answered as well,
@@ -130,49 +137,39 @@ impl<I: Identity> Endpoint<I> {
     ///
     /// One item here may be a session **already confirmed**: the peer's,
     /// kept from a dial of ours that crossed it and was no longer waiting
-    /// when it confirmed. Its ladder resolves at once and sends nothing,
-    /// and dropping any object of its chain closes that connection rather
-    /// than refusing it silently; untaken, it is closed 15 s
-    /// (`INTRO_TTL`, a provisional lifetime) after its confirmation (see
-    /// [`Answering`](super::Answering)).
+    /// when it confirmed. Its staged accept resolves at once and sends
+    /// nothing, and dropping any object of its chain closes that connection
+    /// rather than refusing it silently; untaken, it is closed `INTRO_TTL`
+    /// (15 s) after its confirmation (see [`Answering`](super::Answering)).
     ///
     /// # Cancel-safety
     ///
     /// Dropping the future before it resolves takes nothing: the
     /// introduction is handed to the next caller. If it was handed over in
     /// the same instant the future was dropped, the `Intro` is dropped with
-    /// it — which is §6.2's silent reject, the documented meaning of
-    /// dropping a staged object, not a loss.
+    /// it, which is a silent refusal (the meaning of dropping any staged
+    /// object), not a loss.
     pub async fn accept(&self) -> Option<Intro<I>> {
         let mut pending = None;
         poll_fn(|cx| self.poll_accept(cx, &mut pending)).await
     }
 
-    /// The one implementation of [`accept`](Self::accept) — **ruling 229**.
+    /// The one implementation of [`accept`](Self::accept).
     ///
-    /// §16.11 lists the `Stream`/`Sink` faces and ruling 229 added
-    /// `incoming` to that list, which had named seven faces and none of them
-    /// the endpoint's. The reason it was missed is this function's absence:
-    /// `accept()` is on ruling 53's **channel** side — §6.2 requires the DH
-    /// to land on the driver task — so it was the one verb with no `poll_*`
-    /// behind it, and an adapter built on the `async fn` would have had to
-    /// **box and store an in-flight future**, which is precisely the cost
-    /// §16.3 names as what ruling 53 exists to avoid. A face that could not
-    /// be built the way the section builds every other face is a face that
-    /// quietly falls off the section's list.
+    /// `accept()` is a command-channel verb (the key operations of the
+    /// staged accept run on the driver task), so without this it would have
+    /// no `poll_*` form, and a `Stream` adapter built on the `async fn` would
+    /// have to box and store an in-flight future. Instead `accept()` is
+    /// `poll_fn` over this, and `compat::Incoming` holds the same
+    /// `Option<Receiver>` this takes; a `oneshot::Receiver` is `Unpin`, so
+    /// the adapter stays `Unpin` too.
     ///
-    /// So this is ruling 53's *"written once"* rule applied to the verb that
-    /// escaped it: `accept()` above is `poll_fn` over this, and
-    /// `compat::Incoming` holds the same `Option<Receiver>` this takes —
-    /// a `oneshot::Receiver` is `Unpin`, so the adapter stays `Unpin` too.
-    ///
-    /// # `pending` is the caller's, and dropping it is §6.2's silent reject
+    /// # `pending` is the caller's, and dropping it is a silent refusal
     ///
     /// The slot holds the outstanding request between polls. Dropping it
-    /// with a request in flight — dropping the `accept()` future, or the
-    /// `Incoming` adapter — may drop one `Intro` that the driver handed over
-    /// in that same instant, which is *"the documented meaning of dropping a
-    /// staged object, not a loss"*.
+    /// with a request in flight (dropping the `accept()` future, or the
+    /// `Incoming` adapter) may drop one `Intro` that the driver handed over
+    /// in that same instant, which refuses that introduction in silence.
     ///
     /// # The slot is cleared before `Ready`
     ///
@@ -211,18 +208,25 @@ impl<I: Identity> Endpoint<I> {
     }
 }
 
-/// §16.2's `connect()`, defined **only where the suite's pattern has no
-/// pre-shared key** — every [`channel!`](crate::channel) suite.
+/// `connect()`, defined **only where the suite's pattern has no pre-shared
+/// key** ([`channel!`](crate::channel) and [`kem_channel!`](crate::kem_channel)
+/// suites).
 ///
-/// A [`channel_psk!`](crate::channel_psk) suite gets
-/// [`connect_with`](Endpoint::connect_with) instead, and gets it as the
-/// only dial: the bound is what makes "there is no PSK-shaped default to
-/// fall into" a compile error rather than a convention (ruling 280).
+/// A PSK suite gets [`connect_with`](Endpoint::connect_with) as its only
+/// dial: the bound makes forgetting the key a compile error rather than a
+/// silent default.
 impl<I: Identity> Endpoint<I>
 where
     I::Suite: crate::packet::Handshake<Psk = ()>,
 {
-    /// Dial `remote_static` at `remote` (§5.5).
+    /// Dial the peer whose static key is `remote_static` at the address
+    /// `remote`.
+    ///
+    /// Returns a [`Connecting`] future that resolves to the
+    /// [`Connection`], or to a [`ConnectError`] (for instance
+    /// [`ConnectError::TimedOut`] when no answer comes before
+    /// `HANDSHAKE_GIVEUP`). The call itself is synchronous and can fail
+    /// at once with [`ConnectError::AlreadyConnected`].
     ///
     /// # Example
     ///
@@ -257,9 +261,9 @@ where
     ///         .config(Config::new())
     ///         .build();
     ///
-    ///     // Synchronous, 0 DH: this mints the pending and answers
+    ///     // Synchronous: this registers the dial and answers
     ///     // `AlreadyConnected` here, before any await. Awaiting the
-    ///     // [`Connecting`] is what runs §6.1's handshake.
+    ///     // `Connecting` is what runs the handshake.
     ///     let conn = endpoint.connect(peer_addr, peer_key)?.await?;
     ///
     ///     conn.send_message(b"hello").await?;
@@ -270,24 +274,15 @@ where
     /// # }
     /// ```
     ///
-    /// **Not `async`** — §16.2 declares it so, and rulings 87 and 90 are why
-    /// it can be. Ruling 87 settled the signature on the grounds that
-    /// "`connect()` performs no DH — §6.1's initiator costs are paid when
-    /// msg1 is built, on the driver; the verb itself only mints the
-    /// pending". **Ruling 90 is the core factoring that makes that sentence
-    /// true**: `core::Endpoint::mint_pending` costs 0 DH, so this verb calls
-    /// it here, synchronously, and `core::Endpoint::start_attempt` spends
-    /// §6.1's two on the driver where §6.2 requires them.
+    /// # Synchronous, then awaited
     ///
-    /// So [`ConnectError::AlreadyConnected`] arrives **before any await**,
-    /// and it arrives from the **endpoint core's own static map** — §16.1's
-    /// NONE/PENDING/LIVE test read from the one authority, not from a
-    /// shell-side copy of it. There is no second record of
-    /// one-connection-per-static to disagree with the first.
+    /// The call is **not `async`**. It performs no key operation: it only
+    /// registers the attempt in the endpoint's map of remote statics, and
+    /// the handshake's key operations run on the driver when message 1 is
+    /// built. So [`ConnectError::AlreadyConnected`] arrives **before any
+    /// await**, from the same map that enforces one connection per static.
     ///
-    /// That same synchronous call is what makes ruling 50's
-    /// cancellation-ordering **MUST** structural rather than a discipline:
-    /// [`Connecting::drop`] retires the pending in that same map, in the
+    /// Dropping the [`Connecting`] removes the attempt from that map in the
     /// same instant, so
     ///
     /// ```text
@@ -295,29 +290,23 @@ where
     /// let retry = endpoint.connect(a, k)?; // succeeds, on the very next line
     /// ```
     ///
-    /// works **with no advance of the clock between them** — which is the
-    /// `timeout()` idiom every consumer writes.
+    /// works **with no advance of the clock between them**, which is what a
+    /// dial wrapped in `tokio::time::timeout` and retried needs.
     ///
-    /// # A connection you are not using dies — S5
+    /// # A connection you are not using dies
     ///
     /// **Do not connect ahead of need.** slither has no idle state: a
-    /// session over which neither side sends dies at the representable
-    /// deadline for its effective dead timeout (`DEAD_TIMEOUT`, 25 s, under
-    /// the v1 profile), and this is deliberate rather than a gap. Dialling at
-    /// start-up so the path is
+    /// session over which neither side sends dies at its dead timeout
+    /// (`DEAD_TIMEOUT`, 25 s by default). Dialling at start-up so the path is
     /// "warm" for a request several minutes later gets you a dead connection
-    /// and a surprising error at the moment you first try to use it.
+    /// and an error at the moment you first try to use it.
     ///
-    /// Two shapes work. **Dial when you need it** — the handshake is one
+    /// Two shapes work. **Dial when you need it**: the handshake is one
     /// round trip. Or enable
     /// [`Connection::set_persistent_keepalive`](super::Connection::set_persistent_keepalive)
     /// for a mutually idle path that must remain open. Once ordinary traffic
-    /// has started §7.5's passive keepalive dance is automatic; no recurring
-    /// application heartbeat is required.
-    ///
-    /// The default deliberately lets a never-used session quiesce. Keeping
-    /// one open is an explicit per-connection decision rather than an
-    /// endpoint-wide side effect of having dialled it once.
+    /// has started, keepalives are automatic; no application heartbeat is
+    /// required.
     ///
     /// On a [`kem_channel!`](crate::kem_channel) suite the dial resolves one
     /// round trip later, and a crossed dial may deliver the peer's session
@@ -333,35 +322,35 @@ where
 }
 
 impl<I: Identity> Endpoint<I> {
-    /// [`connect`](Endpoint::connect), naming the pre-shared key.
+    /// Dial like [`connect`](Endpoint::connect), naming the pre-shared key.
     ///
-    /// Available on **every** suite; on an `IK` one the key is `()` and
-    /// `connect` is the same call with it elided. On a
-    /// [`channel_psk!`](crate::channel_psk) suite this is the *only* dial —
-    /// `connect` is defined only where `Psk = ()`, so there is no
-    /// PSK-shaped default to fall into (ruling 280).
+    /// Available on **every** suite; on a suite without a PSK the key is
+    /// `()` and `connect` is the same call with it elided. On a
+    /// [`channel_psk!`](crate::channel_psk) or
+    /// [`kem_channel_psk!`](crate::kem_channel_psk) suite this is the *only*
+    /// dial, so there is no PSK-less default to fall into.
     ///
-    /// Every word of [`connect`](Endpoint::connect)'s documentation applies
-    /// unchanged, including the two that matter most: **a connection you
-    /// are not using dies**, and a `Connecting` dropped before it resolves
-    /// cancels the dial synchronously.
+    /// Everything on [`connect`](Endpoint::connect) applies unchanged,
+    /// including the two that matter most: **a connection you are not using
+    /// dies**, and a `Connecting` dropped before it resolves cancels the
+    /// dial synchronously.
     ///
     /// # The key is held for the dial's whole life
     ///
-    /// §5.5 rebuilds msg1 on a **fresh ephemeral** every retransmit, so the
-    /// PSK is re-mixed each time; it is released when the pending is, on
-    /// success, give-up or cancel. It is also the key §6.6's internal
-    /// tie-break completes with, should this peer's own initiation cross
-    /// ours — that path has no application in the loop to ask, and the key
-    /// this call named is the right one by construction.
+    /// Every retry rebuilds message 1 on a **fresh ephemeral key**, so the
+    /// PSK is mixed in again each time; it is released when the attempt
+    /// ends, on success, give-up or cancel. It is also the key used if this
+    /// peer's own initiation crosses ours and the endpoint completes the
+    /// crossing internally: no application is asked on that path, and the
+    /// key this call named is the right one.
     ///
     /// # A wrong key is not a distinguishable outcome
     ///
-    /// The peer answers a bad PSK the way it answers a bad identity: msg1's
-    /// tail tag fails and nothing is sent. From here that is silence, and
+    /// The peer answers a bad PSK the way it answers a bad identity: message
+    /// 1 fails to open and nothing is sent. From here that is silence, and
     /// the dial ends at [`ConnectError::TimedOut`] like any unanswered
-    /// handshake. There is no "wrong PSK" error, deliberately — §18.1 gives
-    /// an unauthenticated peer no oracle.
+    /// handshake. There is no "wrong PSK" error, deliberately: an
+    /// unauthenticated peer gets no oracle.
     ///
     /// So on a PSK suite ([`channel_psk!`](crate::channel_psk) or
     /// [`kem_channel_psk!`](crate::kem_channel_psk)) a dial that ends
@@ -373,7 +362,7 @@ impl<I: Identity> Endpoint<I> {
     /// `claimed` (a prefix of the static the message claims), whenever the
     /// responder supplied a PSK for that static, through
     /// `authenticate_with` or `check_claim_with` or through its own pending
-    /// dial to it. The level, target, name and fields are provisional.
+    /// dial to it.
     ///
     /// # On the KEM suites
     ///
@@ -382,8 +371,9 @@ impl<I: Identity> Endpoint<I> {
     /// dial, and the `Connecting` resolves **one round trip later** than on
     /// a classical suite: after message 2 the connection sends one PING that
     /// confirms the session to the responder, and the dial resolves when a
-    /// record from the responder opens under the new keys (ruling 297). The
-    /// retransmit schedule is the KEM one (seven whole-message attempts).
+    /// record from the responder opens under the new keys. The retry
+    /// schedule is the KEM one: seven whole-message attempts, starting at 0,
+    /// 1, 3, 7, 15, 31 and 63 s, giving up at about 127 s.
     ///
     /// **A crossed dial.** When this dial and the peer's own initiation
     /// cross, the session kept may be the peer's. If it confirms while a
@@ -394,8 +384,7 @@ impl<I: Identity> Endpoint<I> {
     /// [`Answering`](super::Answering)); a `Connection` this dial already
     /// returned can close as [`ConnectionLost::Replaced`](crate::error::ConnectionLost::Replaced),
     /// its successor coming through `accept()`. Untaken, that session is
-    /// closed `INTRO_TTL` (15 s, a provisional lifetime) after its
-    /// confirmation. While it is on offer, as once it is taken, `connect()`
+    /// closed `INTRO_TTL` (15 s) after its confirmation. While it is on offer, as once it is taken, `connect()`
     /// to that peer answers [`ConnectError::AlreadyConnected`].
     pub fn connect_with(
         &self,
@@ -406,17 +395,17 @@ impl<I: Identity> Endpoint<I> {
         let (id, core) = {
             let mut state = self.shell.state.borrow_mut();
             if state.driver_stopped {
-                // Unreachable while this `Endpoint` lives — it is a handle,
+                // Unreachable while this `Endpoint` lives: it is a handle,
                 // and the driver runs while any handle does. `ConnectError`
-                // deliberately has no `EndpointDropped` (ruling 62); a
-                // local fault with 0 DH spent is what `Local` names.
+                // deliberately has no `EndpointDropped`; a local fault with
+                // no key operation spent is what `Local` names.
                 return Err(ConnectError::Local);
             }
             let minted = state
                 .endpoint
                 .mint_pending(now(), remote, remote_static.clone(), psk)?;
-            // §16.4: every mutating core call is followed by a drain. This
-            // one emits nothing; see `ShellState::drain_endpoint`.
+            // Every mutating core call is followed by a drain. This one
+            // emits nothing; see `ShellState::drain_endpoint`.
             state.drain_endpoint();
             minted
         };
@@ -446,36 +435,33 @@ impl<I: Identity> Drop for Endpoint<I> {
     }
 }
 
-/// An outbound attempt in flight — §16.2's `connect()` future.
+/// An outbound attempt in flight: the future [`Endpoint::connect`] and
+/// [`Endpoint::connect_with`] return.
 ///
-/// You get one from [`Endpoint::connect`] and you await it; the example on
-/// that method is the whole shape.
+/// Await it for the [`Connection`] or a [`ConnectError`]; the example on
+/// [`Endpoint::connect`] is the whole shape.
 ///
 /// # It is a handle, and dropping it cancels
 ///
-/// **[RATIFIED 2026/08/14 — rulings 62 and 50]** A `Connecting` owns an
-/// in-flight protocol attempt: a pending, its index, and §5.5's retransmit
-/// train. So the driver lives while one lives, and dropping it **cancels
-/// the attempt immediately** — the train stops, the pending and its index
-/// go (§17.3), its dialled address leaves §6.5's hint set (§17.4), and the
-/// static leaves PENDING for NONE (§5.4).
+/// A `Connecting` owns an in-flight attempt: its index and its retry
+/// schedule. The driver runs while one lives, and dropping it before it
+/// resolves **cancels the attempt immediately**: the retries stop, the
+/// index is freed, and the remote static is free to dial again.
 ///
 /// **Nothing is transmitted.** An attempt that never completed has no
-/// session to close and no wire signal to send, as in §15.4's
-/// endpoint-dropped row. If the peer already answered and installed a
-/// half-open session, it is *not* told: it ordinarily reaps it at that
-/// endpoint's representable effective-dead-timeout deadline (25 s under the
-/// v1 profile) in silence. A deadline beyond the platform clock horizon is
-/// retained logically and never replaced by an earlier timeout.
+/// session to close and no wire signal to send. If the peer already
+/// answered and holds a half-open session, it is *not* told; it drops that
+/// session in silence at its dead timeout (25 s by default).
 ///
-/// The cancellation is ordered **ahead of any endpoint verb issued after
-/// the drop returns**, so an immediate redial cannot observe the corpse.
+/// The cancellation is ordered **ahead of any endpoint call made after the
+/// drop returns**, so an immediate redial never sees
+/// [`ConnectError::AlreadyConnected`] from the cancelled attempt.
 pub struct Connecting<I: Identity> {
     shell: Shell<I>,
     slot: Rc<RefCell<PendingSlot<I>>>,
-    /// Minted synchronously by `mint_pending` (ruling 90), so it exists from
-    /// the instant this handle does — which is what lets `Drop` retire the
-    /// pending in the core rather than ask the driver to.
+    /// Minted synchronously by `mint_pending`, so it exists from the instant
+    /// this handle does, which is what lets `Drop` retire the pending in the
+    /// core rather than ask the driver to.
     id: ConnectionId,
     /// Set once this future has handed its result out, so `Drop` knows the
     /// attempt is no longer in flight.
@@ -534,16 +520,16 @@ impl<I: Identity> Drop for Connecting<I> {
             !self.resolved && matches!(self.slot.borrow().outcome, PendingOutcome::Waiting);
 
         if in_flight {
-            // Ruling 50's MUST, and after ruling 90 it is discharged in the
-            // **core's own map**, synchronously, right here.
+            // Cancellation must be ordered ahead of any later endpoint call,
+            // so it is done in the **core's own map**, synchronously, here.
             //
-            // §16.4 lists no cancel verb; `Retired` is the event whose
-            // documented effects are exactly cancellation's — it stops
-            // §5.5's train, frees the pending index (§17.3), takes the
-            // dialled address out of §6.5's hint set (§17.4), releases the
-            // §17.1 pin, and **returns the static to NONE**. It costs 0 DH,
-            // which is the whole reason a handle may call it: §6.2 puts DH
-            // on the driver, and there is none here.
+            // The core has no cancel verb; `Retired` is the event whose
+            // effects are exactly cancellation's: it stops the retry
+            // schedule, frees the pending index, takes the dialled address
+            // out of the address-hint set, releases the static's pin, and
+            // **returns the static to NONE**. It costs no key operation,
+            // which is why a handle may call it: key operations belong on
+            // the driver, and there is none here.
             //
             // `our_index: 0` is provably safe: `IndexTables::mint` draws a
             // random **nonzero** `u32`, so no live route is ever keyed on
@@ -563,7 +549,7 @@ impl<I: Identity> Drop for Connecting<I> {
                     self.id,
                     ToEndpoint::Retired { our_index: 0 },
                 );
-                // §16.4's drain contract; this call emits nothing.
+                // Every mutating core call is drained; this one emits nothing.
                 state.drain_endpoint();
             }
             // What is left for the driver is its own bookkeeping: the
@@ -575,18 +561,20 @@ impl<I: Identity> Drop for Connecting<I> {
     }
 }
 
-/// Builds an [`Endpoint`] and spawns its driver (§16.2).
+/// Builds an [`Endpoint`] and spawns its driver.
+///
+/// Get one from [`Endpoint::builder`]; [`identity`](Self::identity) and
+/// [`wire`](Self::wire) are required, [`config`](Self::config) is optional.
 ///
 /// # A `LocalSet` is required
 ///
 /// [`build`](Self::build) calls `tokio::task::spawn_local`, which **panics
-/// outside a `LocalSet`** — with slither's own message, naming
+/// outside a `LocalSet`**, with slither's own message naming
 /// [`block_on`](crate::compat::block_on) and `LocalSet::run_until` (see
-/// [`build`](Self::build)'s panics section). That is §16.3's architecture,
-/// not an implementation detail: the driver is a single `!Send` actor
-/// because a DH provider is not required to be `Send` — a hardware-backed
-/// static key is the case the seam exists for — and a `Wire` is not
-/// required to be `Send` either.
+/// [`build`](Self::build)'s panics section). The driver is a single `!Send`
+/// task because an identity's key operations need not be `Send` (a
+/// hardware-backed static key is the motivating case), and a `Wire` need
+/// not be `Send` either.
 ///
 /// ```no_run
 /// # use slither::prelude::*;
@@ -625,18 +613,19 @@ impl<I: Identity, W: Wire> EndpointBuilder<I, W> {
         }
     }
 
-    /// The static-key seam (§2.4). Required.
+    /// The endpoint's identity: its static key pair, or a provider that
+    /// performs the key operations for it. Required.
     #[must_use]
     pub fn identity(mut self, identity: I) -> Self {
         self.identity = Some(identity);
         self
     }
 
-    /// The datagram substrate (§16.3). Required.
+    /// The datagram substrate the endpoint sends and receives on. Required.
     ///
-    /// A `tokio::net::UdpSocket` is a [`Wire`] out of the box; so is
-    /// `testutil::FlakyWire`, which is what makes §16.10's kernel-free
-    /// drivability work.
+    /// A bound `tokio::net::UdpSocket` is a [`Wire`] out of the box; so is
+    /// `testutil::FlakyWire` (feature `test-util`), an in-memory network
+    /// for tests on tokio's paused clock.
     #[must_use]
     pub fn wire(mut self, wire: W) -> Self {
         self.wire = Some(wire);
@@ -650,28 +639,27 @@ impl<I: Identity, W: Wire> EndpointBuilder<I, W> {
         self
     }
 
-    /// Seed §16.6's one endpoint RNG explicitly.
+    /// Seed the endpoint's random number generator explicitly.
     ///
     /// # This is a test-only facility
     ///
-    /// §16.6: session and pending indices **MUST** be unpredictable to an
-    /// off-path observer — index unpredictability is load-bearing for
-    /// §5.5's on-path-only completion spend and §15.2's authenticated-only
-    /// linger reply. A caller-chosen seed is therefore **security-relevant**
-    /// and is documented as such here rather than being quietly available:
-    /// with it, one root seed reproduces every index, every jitter draw and
-    /// every connection sub-seed. Without it the endpoint seeds from OS
-    /// entropy, which is what a production endpoint must do.
+    /// Session and pending indices must be unpredictable to an off-path
+    /// observer; the handshake's and the closing linger's defences against
+    /// off-path injection rely on it. A caller-chosen seed is
+    /// therefore **security-relevant**: one root seed reproduces every
+    /// index, every jitter draw and every connection sub-seed. Without it
+    /// the endpoint seeds from OS entropy, which is what a production
+    /// endpoint must do.
     #[must_use]
     pub fn rng_seed(mut self, seed: [u8; 32]) -> Self {
         self.rng_seed = Some(seed);
         self
     }
 
-    /// Spawn the driver and return the endpoint (§16.3).
+    /// Spawn the driver and return the endpoint.
     ///
     /// Named `build` for the builder convention, but note what it does:
-    /// **it spawns a task**. The driver is the endpoint — there is no
+    /// **it spawns a task**. The driver is the endpoint; there is no
     /// separate `run()` for a caller to forget.
     ///
     /// # Panics
@@ -683,21 +671,18 @@ impl<I: Identity, W: Wire> EndpointBuilder<I, W> {
     ///
     /// The `LocalSet` case panics with **slither's own message**, which
     /// names [`block_on`](crate::compat::block_on) and
-    /// `tokio::task::LocalSet::run_until` as the two fixes: `spawn_local`'s
-    /// own wording names tokio and no slither symbol, and a consumer who has
-    /// just written `#[tokio::main]` needs to be told which of the two to
-    /// reach for. Under `panic = "abort"` the guard cannot intercept —
-    /// `catch_unwind` does not catch an aborting panic — so that profile
-    /// still shows tokio's raw *"`spawn_local` called from outside of a
-    /// `task::LocalSet`"*.
+    /// `tokio::task::LocalSet::run_until` as the two fixes (under
+    /// `#[tokio::main]` alone there is no `LocalSet`). Under
+    /// `panic = "abort"` the guard cannot intercept, since `catch_unwind`
+    /// does not catch an aborting panic, so that profile shows tokio's own
+    /// *"`spawn_local` called from outside of a `task::LocalSet`"*.
     ///
-    /// Seeding from OS entropy can also fail; `getrandom` panics there, and
-    /// an endpoint that silently continued with a predictable seed would
-    /// violate §16.6.
+    /// It also panics if seeding from OS entropy fails: continuing with a
+    /// predictable seed would make the endpoint's indices predictable.
     ///
     /// The `'static` bounds are the spawned task's, not a `Send`
     /// requirement: `spawn_local` needs the future to outlive any borrow,
-    /// and **no `Send` bound appears anywhere on this path** (§16.3).
+    /// and **no `Send` bound appears anywhere on this path**.
     #[must_use]
     pub fn build(self) -> Endpoint<I>
     where
@@ -723,14 +708,13 @@ impl<I: Identity, W: Wire> EndpointBuilder<I, W> {
         // can observe a zero.
         endpoint.shell.acquire();
 
-        // **[RATIFIED 2026/08/19 — round 44 §8(ii)]** `spawn_local`'s own
-        // panic names tokio and no slither symbol, so the consumer who has
-        // just written `#[tokio::main]` is told nothing about what to do.
-        // There is no public tokio predicate for "am I inside a `LocalSet`"
-        // — a `LocalSet` runs on a multi-thread runtime via `run_until`, so
-        // a runtime-flavour check would falsely panic on a valid
-        // configuration — which leaves catching the panic as the only way to
-        // answer the question that was actually asked.
+        // `spawn_local`'s own panic names tokio and no slither symbol, so
+        // the consumer who has just written `#[tokio::main]` is told nothing
+        // about what to do. There is no public tokio predicate for "am I
+        // inside a `LocalSet`" (a `LocalSet` can run on a multi-thread
+        // runtime via `run_until`, so a runtime-flavour check would falsely
+        // panic on a valid configuration), which leaves catching the panic
+        // as the only way to answer the question.
         let driver = Driver::new(wire, shell, commands).run();
         let spawned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             tokio::task::spawn_local(driver);
@@ -768,22 +752,19 @@ impl<I: Identity, W: Wire> std::fmt::Debug for EndpointBuilder<I, W> {
     }
 }
 
-/// The KEM accept handle and the KEM final staged verb: acceptance
-/// tests written apart from the code they test.
+/// The KEM accept handle and the KEM final staged verb.
 #[cfg(test)]
 mod kem_accept_shell_tests;
-/// The KEM dial's resolution at acknowledgement: acceptance tests
-/// written apart from the code they test.
+/// The KEM dial's resolution at acknowledgement.
 #[cfg(test)]
 mod kem_dial_shell_tests;
-/// A session kept from a crossed dial, offered through `accept()`:
-/// acceptance tests written apart from the code they test.
+/// A session kept from a crossed dial, offered through `accept()`.
 #[cfg(test)]
 mod kem_rd7_accept_tests;
 
 #[cfg(test)]
 mod tests {
-    //! The `LocalSet` guard's pin — round 44 §8(ii).
+    //! The `LocalSet` guard's pin.
     //!
     //! Not a protocol test: it asserts that the *diagnostic* a consumer
     //! meets on the first mistake they can make is slither's own, and names

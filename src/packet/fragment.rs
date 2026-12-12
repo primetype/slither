@@ -1,4 +1,5 @@
-//! Ruling 289 — the KEM family's fragment codec.
+//! The KEM family's fragment codec (`docs/spec/01-packets.md` PKT-6;
+//! split rule and counts in `docs/spec/05-handshake-kem.md` HK-2).
 //!
 //! ```text
 //! INIT_FRAG: type(1) ‖ version(1) ‖ sender_index(4) ‖ frag_index(1) ‖ chunk ‖ mac1(16)
@@ -7,22 +8,22 @@
 //! ```
 //!
 //! A KEM handshake message is too large for one datagram, so it is split
-//! into a per-suite constant number of fragments (ruling 289 item 5) whose
-//! chunk lengths differ by at most one byte, with no padding (item 4).
-//! **Each fragment carries its own mac1**, over all of that fragment's
-//! bytes preceding the tag and keyed on the **recipient's** static: an
-//! `INIT_FRAG` on the responder's, a `RESP_FRAG` on the initiator's. There
-//! is no mac2 field and no reserved byte (item 7).
+//! into a per-suite constant number of fragments (the fewest that fit
+//! `MAX_DATAGRAM`) whose chunk lengths differ by at most one byte, with
+//! no padding. **Each fragment carries its own mac1**, over all of that
+//! fragment's bytes preceding the tag and keyed on the **recipient's**
+//! static: an `INIT_FRAG` on the responder's, a `RESP_FRAG` on the
+//! initiator's. There is no mac2 field and no reserved byte.
 //!
 //! The fragment arithmetic lives here too: [`frag_count`], [`chunk_len`]
-//! and [`chunk_offset`] (ruling 289 items 4 and 5), used by the writers
-//! below, by the suite stamp's derived counts and compile-time ties, and by
+//! and [`chunk_offset`], used by the writers
+//! below, by the suite macro's derived counts and compile-time ties, and by
 //! the length gate through [`init_frag_len`] / [`resp_frag_len`].
 //!
 //! The headers are `#[derive(Packed)]` with plain integer fields, exactly as
 //! [`super::header`]'s are: packtool packs little-endian, so **the derive is
-//! the encoder** and ruling 64's byte order reaches both index fields (item
-//! 6) with no hand-written conversion anywhere in this file.
+//! the encoder**, and the index fields are little-endian with no
+//! hand-written conversion anywhere in this file.
 //!
 //! **Crate-private**, and unreachable from the DH path: nothing outside
 //! the KEM family's own modules and tests calls it.
@@ -33,8 +34,8 @@ use super::kem_suite::{init_frag_len, resp_frag_len};
 use super::{Channel, Mac1Key};
 use crate::constants::{self, MAX_DATAGRAM, kem};
 
-/// Ruling 289's `INIT_FRAG` header: `type(1) ‖ version(1) ‖
-/// sender_index(4) ‖ frag_index(1)` — 7 bytes.
+/// `INIT_FRAG` header: `type(1) ‖ version(1) ‖ sender_index(4) ‖
+/// frag_index(1)`, 7 bytes.
 #[derive(Packed, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InitFragHeader {
     /// `PKT_INIT_FRAG`. Private: a settable packet-type field is a struct
@@ -43,10 +44,10 @@ pub(crate) struct InitFragHeader {
     /// `VERSION`. Private, for the same reason.
     version: u8,
     /// The initiator's session index, the same on every fragment of one
-    /// message. Little-endian on the wire (ruling 64, ruling 289 item 6).
+    /// message. Little-endian on the wire.
     pub(crate) sender_index: u32,
-    /// This fragment's position, `0 ..= count − 1`. One byte (ruling 289
-    /// item 6); the count is a per-suite constant and is not on the wire.
+    /// This fragment's position, `0 ..= count − 1`. One byte; the count is
+    /// a per-suite constant and is not on the wire.
     pub(crate) frag_index: u8,
 }
 
@@ -63,8 +64,8 @@ impl InitFragHeader {
     }
 }
 
-/// Ruling 289's `RESP_FRAG` header: `type(1) ‖ version(1) ‖
-/// sender_index(4) ‖ receiver_index(4) ‖ frag_index(1)` — 11 bytes.
+/// `RESP_FRAG` header: `type(1) ‖ version(1) ‖ sender_index(4) ‖
+/// receiver_index(4) ‖ frag_index(1)`, 11 bytes.
 #[derive(Packed, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RespFragHeader {
     /// `PKT_RESP_FRAG`. Private.
@@ -76,7 +77,7 @@ pub(crate) struct RespFragHeader {
     /// The initiator's index this response answers — **theirs**.
     /// Little-endian.
     pub(crate) receiver_index: u32,
-    /// This fragment's position, `0 ..= count − 1`. Ruling 289 item 6.
+    /// This fragment's position, `0 ..= count − 1`.
     pub(crate) frag_index: u8,
 }
 
@@ -95,22 +96,21 @@ impl RespFragHeader {
 }
 
 // packtool's layout is the one source of each header's size; these tie it
-// to ruling 289's grammar, so a field added, removed or resized fails the
-// build.
+// to the header length constants, so a field added, removed or resized
+// fails the build.
 const _: () = assert!(<InitFragHeader as Packed>::SIZE == kem::INIT_FRAG_HEADER_LEN);
 const _: () = assert!(<RespFragHeader as Packed>::SIZE == kem::RESP_FRAG_HEADER_LEN);
 
 // ═══════════════════════════════════════════════════════════════════════
-// Fragment arithmetic (ruling 289 items 4 and 5)
+// Fragment arithmetic
 // ═══════════════════════════════════════════════════════════════════════
 
 /// The fewest fragments of `MAX_DATAGRAM - overhead` chunk bytes that
-/// carry `msg_len`. Ruling 289 item 5: *"The counts are arithmetic,
-/// not a choice."*
+/// carry `msg_len`. The counts are this arithmetic, not a tunable.
 ///
 /// Returns 0 when `overhead` leaves no room for a chunk at all, rather
 /// than dividing by zero: a suite whose count is 0 then fails its
-/// stamp's `>= 2` assertion at build time.
+/// suite macro's `>= 2` assertion at build time.
 #[doc(hidden)]
 pub const fn frag_count(msg_len: usize, overhead: usize) -> usize {
     match MAX_DATAGRAM.checked_sub(overhead) {
@@ -120,8 +120,8 @@ pub const fn frag_count(msg_len: usize, overhead: usize) -> usize {
 }
 
 /// The length of chunk `index` when `msg_len` bytes are split into
-/// `count` chunks. Ruling 289 item 4: near-equal, no padding — the
-/// first `msg_len % count` chunks are one byte longer than the rest.
+/// `count` chunks: near-equal, no padding; the first `msg_len % count`
+/// chunks are one byte longer than the rest.
 ///
 /// Precondition `index < count`; returns 0 otherwise and never panics.
 /// That 0 is a no-panic fallback, **not** the fragment-index gate:
@@ -142,7 +142,6 @@ pub const fn chunk_len(msg_len: usize, count: usize, index: usize) -> usize {
 }
 
 /// The byte offset of chunk `index`: the sum of the chunks before it.
-/// Ruling 289 item 4.
 ///
 /// Written closed-form — `index` short chunks plus one byte for each
 /// long chunk before it. An `index` at or above `count` gives
@@ -157,12 +156,12 @@ pub(crate) const fn chunk_offset(msg_len: usize, count: usize, index: usize) -> 
     (msg_len / count) * index + long_before
 }
 
-// The four message lengths are ruling 288 item 7's figures. They appear
-// here and nowhere else in the library: every per-suite size in the crate
-// is derived from hiss by the stamp, which asserts its own against hiss's
-// MSG1_SIZE / MSG2_SIZE. These four tie the named counts in
-// `constants::kem` to item 5's arithmetic, so a count that is not the
-// fewest that fit fails the build.
+// The four message lengths are the ML-KEM-768 / ML-KEM-1024 pqIK message
+// sizes. They appear here and nowhere else in the library: every per-suite
+// size in the crate is derived from hiss by the suite macro, which asserts
+// its own against hiss's MSG1_SIZE / MSG2_SIZE. These four tie the named
+// counts in `constants::kem` to the arithmetic above, so a count that is
+// not the fewest that fit fails the build.
 const _: () = assert!(frag_count(4748, kem::INIT_FRAG_OVERHEAD) == kem::MLKEM1024_INIT_FRAG_COUNT);
 const _: () = assert!(frag_count(3168, kem::RESP_FRAG_OVERHEAD) == kem::MLKEM1024_RESP_FRAG_COUNT);
 const _: () = assert!(frag_count(3500, kem::INIT_FRAG_OVERHEAD) == kem::MLKEM768_INIT_FRAG_COUNT);
@@ -174,14 +173,13 @@ const _: () = assert!(frag_count(2208, kem::RESP_FRAG_OVERHEAD) == kem::MLKEM768
 
 /// Split a Noise message 1 into the suite's `INIT_FRAG` count of datagrams,
 /// in `frag_index` order, each sealed with mac1 under `responder_mac1` —
-/// the **responder's** static, the recipient's. Ruling 289.
+/// the **responder's** static, the recipient's.
 ///
 /// `None` iff `msg1.len() != K::MSG1_LEN`. Never panics.
 ///
-/// Bound on [`Channel`] rather than `KemChannel` (slice S6, as slice S5 did
-/// for [`frame_resp_frags`]) so the endpoint core, generic over its
-/// identity's suite, can call it; the count is computed from the same two
-/// inputs `KemChannel::INIT_FRAG_COUNT` is.
+/// Bound on [`Channel`] rather than `KemChannel` so the endpoint core,
+/// generic over its identity's suite, can call it; the count is computed
+/// from the same two inputs `KemChannel::INIT_FRAG_COUNT` is.
 pub(crate) fn frame_init_frags<K: Channel>(
     sender_index: u32,
     msg1: &[u8],
@@ -199,15 +197,14 @@ pub(crate) fn frame_init_frags<K: Channel>(
 
 /// Split a Noise message 2 into `K::RESP_FRAG_COUNT` `RESP_FRAG` datagrams,
 /// in `frag_index` order, each sealed with mac1 under `initiator_mac1` —
-/// the **initiator's** static, the recipient's. Ruling 289.
+/// the **initiator's** static, the recipient's.
 ///
 /// `sender_index` is ours and `receiver_index` theirs, as in
 /// [`RespFragHeader::new`]. `None` iff `msg2.len() != K::MSG2_LEN`. Never
 /// panics.
 ///
-/// Bound on [`Channel`] rather than `KemChannel` (slice S5, as slice S4 did
-/// for [`resp_frag_len`]) so the endpoint core, generic over its identity's
-/// suite, can call it; the count is computed from the same two inputs
+/// Bound on [`Channel`] rather than `KemChannel` so the endpoint core,
+/// generic over its identity's suite, can call it; the count is computed from the same two inputs
 /// `KemChannel::RESP_FRAG_COUNT` is, so every `KemChannel` caller gets the
 /// same fragments.
 pub(crate) fn frame_resp_frags<K: Channel>(
@@ -233,15 +230,14 @@ pub(crate) fn frame_resp_frags<K: Channel>(
 }
 
 /// The writers' shared body: `header ‖ chunk ‖ mac1` per fragment, the
-/// same shape as `core::endpoint::handshake::frame_init`. Ruling 289 items
-/// 4 and 5.
+/// same shape as `core::endpoint::handshake::frame_init`.
 ///
-/// mac1's preimage is the buffer built so far — §4.1's "all packet bytes
-/// preceding the tag" — rather than a re-encoding, so there is no second
+/// mac1's preimage is the buffer built so far (every packet byte
+/// preceding the tag) rather than a re-encoding, so there is no second
 /// encoding to disagree with the first. Every step that could fail is a
-/// `?` rather than an index or an `unwrap`: under the stamp's compile-time
-/// ties none of them can, and the honest outcome if one ever did is `None`,
-/// not a panic.
+/// `?` rather than an index or an `unwrap`: under the suite macro's
+/// compile-time ties none of them can, and the outcome if one ever did is
+/// `None`, not a panic.
 fn frame_frags<H: AsRef<[u8]>>(
     msg: &[u8],
     msg_len: usize,

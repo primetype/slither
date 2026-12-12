@@ -1,19 +1,15 @@
-//! Capturing `tracing` events, so §18.2's operator contract is testable.
+//! Capturing `tracing` events, so the crate's trace targets are testable.
 //!
 //! # Why this exists
 //!
-//! §18.2's five trace targets are **contract** — *"renaming or dropping one
-//! is a protocol revision"* — and two obligations are stated as MUSTs with
-//! no other surface at all: ruling 49's failing-`send_to` trace (§16.3,
-//! S25) and ruling 59's message-mode overflow reset (§9.8, S30). Neither
-//! resolves a verb, produces a `Notification` or adds an error variant, on
-//! purpose: §18.1's taxonomy is closed. The trace **is** the whole
-//! obligation, so a suite with no way to observe an event cannot discharge
-//! either of them, and `tests/spec_shell.rs`'s gap **G7** records exactly
-//! that.
+//! slither's five trace targets are a stable, documented surface
+//! (`docs/integrating.md` INT-9), and some behaviour is visible **only**
+//! there: a failing `send_to` and a message-mode overflow reset resolve no
+//! verb, produce no `Notification` and add no error variant, on purpose.
+//! A test with no way to observe an event cannot check either.
 //!
-//! [`Capture`] closes it: install one, drive the protocol, and assert on
-//! the events by target, level and field.
+//! [`Capture`] provides that: install one, drive the protocol, and assert
+//! on the events by target, level and field.
 //!
 //! ```no_run
 //! # use slither::testutil::{Capture, local};
@@ -47,7 +43,7 @@
 //! matter for flow tests:
 //!
 //! * The whole shell is a `!Send` actor driven on one thread inside a
-//!   `LocalSet` (§16.3), so every event a driver emits is emitted on the
+//!   `LocalSet`, so every event a driver emits is emitted on the
 //!   thread that installed the capture, and is seen.
 //! * Tests in one binary run on different threads, so two `Capture`s never
 //!   see each other's events — where a global default would be a single
@@ -72,7 +68,7 @@ use tracing::{Dispatch, Event, Metadata, Subscriber};
 /// string comparison either way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedEvent {
-    /// The §18.2 target, e.g. `"slither::io"`.
+    /// The trace target, e.g. `"slither::io"`.
     pub target: String,
     /// `"TRACE"`, `"DEBUG"`, `"INFO"`, `"WARN"` or `"ERROR"`.
     ///
@@ -91,8 +87,8 @@ impl CapturedEvent {
     /// The value reported for `name`, or `None` if the event has no such
     /// field.
     ///
-    /// Distinguishing *absent* from *empty* is the point: §18.2 names the
-    /// payload a target carries, so "the field is not there at all" is the
+    /// Distinguishing *absent* from *empty* is the point: each target's
+    /// fields are documented, so "the field is not there at all" is the
     /// failure a conformance test is looking for.
     pub fn field(&self, name: &str) -> Option<&str> {
         self.fields
@@ -103,8 +99,8 @@ impl CapturedEvent {
 
     /// Whether the message contains `needle`.
     ///
-    /// For the one §18.2 payload that is prose rather than a field: ruling
-    /// 59's *"the mode conflict"*.
+    /// For the one documented payload that is prose rather than a field:
+    /// the message-mode reset's *"the mode conflict"*.
     pub fn message_contains(&self, needle: &str) -> bool {
         self.message.contains(needle)
     }
@@ -151,7 +147,7 @@ impl Capture {
         self.lock().clone()
     }
 
-    /// Everything captured so far on one §18.2 target, in emission order.
+    /// Everything captured so far on one trace target, in emission order.
     pub fn with_target(&self, target: &str) -> Vec<CapturedEvent> {
         self.lock()
             .iter()

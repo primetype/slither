@@ -1,36 +1,30 @@
-//! The KEM responder's accept handle (slice S10; rulings 292 and 296).
+//! The KEM responder's accept handle, [`Answering`], and its error,
+//! [`UnconfirmedError`].
 //!
-//! **Every name a working name.** Ruling 292's first open point leaves the
-//! names of the KEM rungs, the final verb and the handle to the API review.
-//! [`Answering`] and [`UnconfirmedError`] are re-exported from
-//! [`shell`](super); everything else here stays crate-private.
+//! Both are re-exported from [`shell`](super); everything else here is
+//! crate-private.
 //!
 //! On the post-quantum suites the last staged verb writes message 2 and
-//! returns this handle at once (ruling 292 item 1). The handle **mirrors
-//! `Connecting`**: it is a future, it keeps the driver alive (ruling 62's
-//! test: a future that changes protocol state when dropped is a handle),
-//! and dropping it while it waits cancels silently — the unconfirmed
-//! session is discarded, its place in ruling 296's bound is freed, and
-//! nothing is transmitted (ruling 292, decided 2026-12-07); dropped after
-//! confirmation, the connection it holds is closed. It resolves to
-//! `Ok(Connection)` at confirmation — the first record from the initiator
-//! that opens under the session's receive half and is fresh — and to
-//! [`UnconfirmedError::NeverConfirmed`] at any of ruling 296 item 5's
-//! never-confirmed endings, or when the driver stops. **A `Connection`
-//! always means a proven peer** (ruling 292 item 2): none exists before
-//! confirmation.
+//! returns this handle at once. The handle **mirrors `Connecting`**: it is a
+//! future, it keeps the driver alive (a future whose drop changes protocol
+//! state is a handle), and dropping it while it waits cancels silently (the
+//! unconfirmed session is discarded, its place in the endpoint's bound is
+//! freed, and nothing is transmitted); dropped after confirmation, the
+//! connection it holds is closed. It resolves to `Ok(Connection)` at
+//! confirmation (the first record from the initiator that opens under the
+//! session's receive half and is fresh) and to
+//! [`UnconfirmedError::NeverConfirmed`] at any never-confirmed ending, or
+//! when the driver stops. **A `Connection` always means a proven peer**:
+//! none exists before confirmation.
 //!
 //! The stall this handle can see is bounded by the unconfirmed lifetime
-//! (ruling 292 open point 8: a consequence, not a choice; provisional 4 s,
-//! `constants::kem::UNCONFIRMED_LIFETIME`). Applications keep calling
-//! `accept()` in a loop and `spawn_local` each handle, as diallers already
-//! await `Connecting` (ruling 292's accepted residual; the public text is on
-//! [`Answering`]).
+//! (4 s, `constants::kem::UNCONFIRMED_LIFETIME`). Applications keep calling
+//! `accept()` in a loop and `spawn_local` each handle, as diallers await
+//! `Connecting`.
 //!
 //! The face is written once, as [`Answering::poll_confirmed`] over a shared
-//! slot (ruling 53's split by cost: a cell plus a waker, like
-//! `PendingSlot`); `Future` is that function. There is no `Stream` or
-//! `AsyncRead` adapter over handles, so ruling 58 has no object here.
+//! slot (a cell plus a waker, like `PendingSlot`); `Future` is that
+//! function. There is no `Stream` or `AsyncRead` adapter over handles.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -49,15 +43,11 @@ use super::shared::{Command, Shell};
 
 /// What an accept handle resolves to when its session never confirms.
 ///
-/// **One plain case**, as ruling 292 open point 3 recommends ("one plain
-/// variant, with no split by cause"); the open point is not yet decided,
-/// so this shape is provisional. The core's five causes
-/// (`core::endpoint::unconfirmed::NeverConfirmed`) stay
-/// crate-private; the driver's stop answers the same value (ruling 292:
-/// the handle's error "needs no `EndpointDropped`"). Not a variant of any
-/// existing public enum: ruling 61 keeps those closed. A type of its own,
-/// beside [`ReadIdentityError`](super::ReadIdentityError). §18.1's list
-/// does not name it, and whether it joins that list is not yet ruled.
+/// [`Answering`] resolves to it. **One plain case**, with no split by
+/// cause: the lifetime ran out, the session was pushed out by newer ones,
+/// a retry confirmed instead, our own dial won, or the driver stopped (the
+/// full list is on [`Answering`]). In every case there is nothing to close
+/// and nothing was delivered; keep accepting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum UnconfirmedError {
     /// The initiator never confirmed the session; nothing was delivered.
@@ -115,8 +105,7 @@ pub(crate) enum KemCommand<I: Identity> {
     /// The KEM final verb: write message 2 for a chain whose claim was
     /// checked, and hand back the accept handle. Carries no static: the
     /// `Connection`'s static is read at confirmation from the row the
-    /// confirmation wrote (rulings 290 and 291; see
-    /// `core::endpoint::kem_shell_reads`).
+    /// confirmation wrote (see `core::endpoint::kem_shell_reads`).
     Answer {
         id: IntroId,
         reply: oneshot::Sender<Result<Answering<I>, AcceptError>>,
@@ -127,18 +116,17 @@ pub(crate) enum KemCommand<I: Identity> {
     Forget(ConnectionId),
 }
 
-/// The KEM accept handle (working name): what
+/// The KEM accept handle: what
 /// [`CheckedClaim::answer`](super::CheckedClaim::answer) returns once
 /// message 2 is out.
 ///
 /// It **mirrors [`Connecting`](super::Connecting)**: a future that resolves
 /// to `Ok(Connection)` when the initiator confirms the session (its first
-/// record opens and is fresh; ruling 292 item 1), or to
+/// record opens and is fresh), or to
 /// [`UnconfirmedError::NeverConfirmed`] when it never does. That happens
-/// at whichever of these comes first (ruling 292 item 1, ruling 296 item
-/// 5):
+/// at whichever of these comes first:
 ///
-/// - the unconfirmed lifetime (4 s, provisional) runs out;
+/// - the unconfirmed lifetime (4 s) runs out;
 /// - the endpoint's bound on unconfirmed sessions is full when another
 ///   message 1 is answered, and this session is the oldest;
 /// - another session claiming the same static, answered after this one
@@ -150,11 +138,10 @@ pub(crate) enum KemCommand<I: Identity> {
 ///   [`Connecting`](super::Connecting);
 /// - the endpoint's driver stops.
 ///
-/// A `Connection` always means a proven peer (ruling 292 item 2).
+/// A `Connection` always means a proven peer.
 ///
 /// **Spawn each handle and keep `accept()` looping.** Awaited inline, one
-/// forged or lost initiation stalls the loop for up to that lifetime (ruling
-/// 292 open point 8).
+/// forged or lost initiation stalls the loop for up to that lifetime.
 ///
 /// **Dropping it** while it waits cancels the inbound session silently:
 /// nothing is transmitted. Dropped after confirmation without being polled,
@@ -164,19 +151,19 @@ pub(crate) enum KemCommand<I: Identity> {
 /// initiation cross, the session kept may be the peer's; if it confirms
 /// when no dial of ours to that peer is waiting for it, it comes through
 /// [`Endpoint::accept`](super::Endpoint::accept) as an ordinary `Intro`
-/// (ruling 294), queued behind the items already waiting. Its ladder runs
+/// queued behind the items already waiting. Its staged accept runs
 /// at once, with no KEM operation and nothing sent: `read_identity()`
 /// returns the static the confirmation proved,
 /// [`check_claim_with`](super::Claimed::check_claim_with) that static and
 /// the timestamp the confirmation recorded, and
 /// [`answer`](super::CheckedClaim::answer) this handle, which resolves to
-/// the `Connection` on its first poll. **The PSK given to the check rung is
-/// not checked**: the session was keyed under the PSK our own dial
-/// supplied, so the rung cannot refuse it. Dropping the `Intro`, any later
+/// the `Connection` on its first poll. **The PSK given to the check is not
+/// checked**: the session was keyed under the PSK our own dial supplied, so
+/// the check cannot refuse it. Dropping the `Intro`, any later
 /// object of its chain or this handle **closes** that connection (the
 /// peer's ends [`ConnectionLost::PeerClosed`](crate::error::ConnectionLost::PeerClosed)),
 /// where dropping an ordinary chain is a silent refusal. Not taken by the
-/// final verb within `INTRO_TTL` (15 s, a provisional lifetime) of its
+/// final verb within `INTRO_TTL` (15 s) of its
 /// confirmation, it is closed the same way. While it is on offer, as once
 /// it is taken, `connect()` to that peer answers
 /// [`ConnectError::AlreadyConnected`](crate::error::ConnectError::AlreadyConnected).
@@ -215,7 +202,7 @@ pub struct Answering<I: Identity> {
     shell: Shell<I>,
     slot: Rc<RefCell<AnsweringSlot<I>>>,
     /// The connection id the core reserved at message 2. After the re-home
-    /// walk (slice S9) it may be a candidate's session rather than the
+    /// walk it may be a candidate's session rather than the
     /// inspected chain's: the handle follows whatever id the final verb
     /// returned.
     conn: ConnectionId,
@@ -240,7 +227,7 @@ impl<I: Identity> Answering<I> {
     /// Cancel, on the driver task, a handle the driver built but could not
     /// hand over: the session is discarded as `Drop` discards it, but the
     /// endpoint's queued outputs are left to the driver's own drain, which
-    /// runs next (§16.4). `Drop`'s drain is the handle side's, and run here
+    /// runs next. `Drop`'s drain is the handle side's, and run here
     /// it would pop the output the final verb just queued.
     pub(crate) fn cancel_on_driver(mut self) {
         self.resolved = true;
@@ -252,7 +239,7 @@ impl<I: Identity> Answering<I> {
             .discard_unconfirmed(self.conn);
     }
 
-    /// The handle's one face (ruling 53: written once).
+    /// The handle's one face, written once; `Future::poll` is this.
     pub(crate) fn poll_confirmed(
         &mut self,
         cx: &mut Context<'_>,
@@ -294,16 +281,17 @@ impl<I: Identity> Drop for Answering<I> {
         let in_flight =
             !self.resolved && matches!(self.slot.borrow().outcome, AnsweringOutcome::Waiting);
         if in_flight {
-            // Ruling 296 item 5 (d): the session is discarded here, in the
-            // instant the handle dies, so its place in the bound is free
-            // before any verb issued after the drop. 0 KEM operations, and
-            // nothing is transmitted (the core's ending sends nothing).
+            // The session is discarded here, in the instant the handle
+            // dies, so its place in the bound is free before any verb
+            // issued after the drop. No KEM operation, and nothing is
+            // transmitted (the core's ending sends nothing).
             {
                 let mut state = self.shell.state.borrow_mut();
                 let _discarded = state.endpoint.discard_unconfirmed(self.conn);
-                // §16.4's drain contract; this call emits nothing through
-                // `poll_output` (its outcome goes to the KEM queue, which
-                // the driver drains and ignores for a handle that is gone).
+                // Every mutating core call is drained; this one emits
+                // nothing through `poll_output` (its outcome goes to the
+                // KEM queue, which the driver drains and ignores for a
+                // handle that is gone).
                 state.drain_endpoint();
             }
             self.shell.send(Command::Kem(KemCommand::Forget(self.conn)));

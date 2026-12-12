@@ -1,12 +1,30 @@
-//! Everything you call: [`Endpoint`], [`Connection`], the staged accept
-//! ladder and the stream handles.
+//! Everything you call: [`Endpoint`], [`Connection`], the staged accept and
+//! the stream handles.
 //!
-//! One `!Send` driver task owns the cores and the [`Wire`](wire::Wire).
-//! `SPEC.md` §16.
+//! # The model
 //!
-//! The cores are sans-io state machines that never read a clock; the shell
-//! is the single `!Send` tokio actor that gives them a socket and a timer,
-//! and the handles the application holds.
+//! An endpoint is **one driver task** plus the handles that talk to it. The
+//! driver owns the [`Wire`](wire::Wire) (a UDP socket, or your own
+//! substrate), the identity, the timers and the protocol state of every
+//! connection; the handles you hold ([`Endpoint`], [`Connecting`],
+//! [`Connection`], the stream handles) send it commands or share state with
+//! it. The driver runs while any handle lives.
+//!
+//! The driver is a single `!Send` task, spawned with
+//! `tokio::task::spawn_local` when you call
+//! [`EndpointBuilder::build`]. Build the endpoint inside a
+//! `tokio::task::LocalSet` on a current-thread runtime:
+//! [`block_on`](crate::compat::block_on) is that runtime and that `LocalSet`
+//! in one call, and building outside one panics with a message that says
+//! so. Every handle is `!Send` too. In a multi-threaded application, give
+//! slither its own thread and bridge with channels (`docs/integrating.md`
+//! INT-1).
+//!
+//! **No `Send` bound may be added to this path.** An identity's key
+//! operations need not be `Send` (a hardware-held key, such as one in a
+//! phone's secure element, is the case this exists for), and neither need a
+//! [`Wire`](wire::Wire). The shell's types hold `Rc`s, so the type system
+//! enforces this.
 //!
 //! ```text
 //! Endpoint ──connect()──▶ Connecting ──▶ Connection
@@ -14,104 +32,125 @@
 //!            (0 DH)      (1 DH)    (2 DH)     (4 DH)
 //! ```
 //!
-//! # The four things in this module
+//! # Dialling
 //!
-//! [`Endpoint`] is one socket's worth of protocol state, and the handle an
-//! application dials and accepts through. It is a **thin client over the
-//! driver** (§16.3): it owns no socket, sends nothing itself, and holds no
-//! second copy of the cores' state. [`EndpointBuilder`] is where the
-//! [`Wire`](wire::Wire) is supplied, and [`Connecting`] is an outbound
-//! attempt in flight.
+//! [`Endpoint::connect`] takes the peer's address and its static public key
+//! (learned out of band; slither never learns a static key from the wire)
+//! and returns a [`Connecting`] future that resolves to the [`Connection`].
+//! The call is synchronous and answers
+//! [`ConnectError::AlreadyConnected`](crate::error::ConnectError::AlreadyConnected)
+//! at once if that static already has a connection or a dial in flight.
+//! Dropping the `Connecting` cancels the dial. On a pre-shared-key suite
+//! the dial is [`Endpoint::connect_with`].
 //!
-//! [`Intro`], [`Claimed`] and [`Proven`] are §6.2's staged accept ladder —
-//! the subject of its own section below.
+//! # Accepting: the staged accept
 //!
-//! [`Connection`] is a live session: `close()`, `closed()`, the four
-//! accessors, the four stream verbs (`open_bi`, `open_uni`, `accept_bi`,
-//! `accept_uni`), `acked()`, the four sugar verbs of §9.8 and §11
-//! (`send_message`, `recv_message`, `send_datagram`, `recv_datagram`),
-//! `notified()`, `set_persistent_keepalive()` and `persistent_keepalive()`.
-//! §16.2's surface is complete.
+//! [`Endpoint::accept`] yields an [`Intro`] for each peer's message 1. Call
+//! it **in a loop for the endpoint's whole life**, in both roles, and spawn
+//! the work for each `Intro` so one slow peer does not stall the loop: a
+//! lost message 2 or a restarted peer is repaired only by a later `Intro`
+//! (`docs/integrating.md` INT-2).
 //!
-//! [`SendStream`], [`RecvStream`] and [`BiStream`] are §16.2's three stream
-//! handles.
-//!
-//! # A `LocalSet` is required
-//!
-//! [`Endpoint::builder`]'s `build()` calls `tokio::task::spawn_local`, so
-//! the endpoint must be built inside a `tokio::task::LocalSet` on a
-//! current-thread runtime — [`block_on`](crate::compat::block_on) is that
-//! runtime and that `LocalSet` in one call, and building outside one panics
-//! with a message that says so. **No `Send` bound may be added to this
-//! path.** §16.3 is explicit about why: a DH provider is not required to be
-//! `Send` — an iOS Secure Enclave key is the story that forbids it — and
-//! neither is a [`Wire`](wire::Wire). The shell's types hold `Rc`s, so the
-//! invariant is enforced by the type system rather than by review.
-//!
-//! # The staged accept ladder — §6.2
-//!
-//! The ladder an application climbs **one DH at a time**, so it can look at
-//! a peer's *claimed* identity before spending a second DH proving it. Each
-//! stage's `async` verb is a driver round-trip, because §6.2 requires the DH
-//! cost to land on the driver task (§16.3, ruling 53).
+//! The staged accept lets the application look at a peer before paying for
+//! it. Each stage is an `async` round-trip to the driver, because the key
+//! operations run on the driver task; on the classical suites:
 //!
 //! ```text
 //! Intro     0 DH   source(), sender_index()
 //!   │ read_identity()   +1 DH  (es)
 //! Claimed   1 DH   claimed_static()          ← CLAIMED, not proven
-//!   │ authenticate()    +1 DH  (ss)          ← §17.1's guard admits here
+//!   │ authenticate()    +1 DH  (ss)          ← the replay guard admits here
 //! Proven    2 DH   peer_static(), timestamp()
-//!   │ accept()          +2 DH  (ee, se)
+//!   │ accept()          +2 DH  (ee, se)      ← message 2 is sent
 //! Connection
 //! ```
 //!
-//! ## Dropping is the rejection
+//! A claimed static is an unauthenticated assertion: **authorise on it,
+//! never punish on it**. Only [`Proven::peer_static`] is safe to deny on.
 //!
-//! Dropping a staged object at **any** stage is the application's
-//! rejection, and the only rejection there is: slither keeps no record of it
-//! (§6.1, ruling 48) and the peer is told nothing. There is no `reject()`
-//! verb because there is nothing for one to do that `drop` does not.
+//! ```no_run
+//! use slither::prelude::*;
+//!
+//! async fn serve<I: Identity + 'static>(endpoint: Endpoint<I>)
+//! where
+//!     I::Suite: slither::packet::Handshake<Psk = ()>,
+//!     slither::identity::CurveOf<I>: hiss::curve::DhCurve,
+//! {
+//!     while let Some(intro) = endpoint.accept().await {
+//!         tokio::task::spawn_local(async move {
+//!             let Ok(claimed) = intro.read_identity().await else { return };
+//!             // Decide on `claimed.claimed_static()` here; dropping refuses.
+//!             let Ok(proven) = claimed.authenticate().await else { return };
+//!             let Ok(connection) = proven.accept().await else { return };
+//!             let _ = connection.recv_message().await;
+//!         });
+//!     }
+//! }
+//! ```
+//!
+//! ## The ML-KEM suites
+//!
+//! On a [`kem_channel!`](crate::kem_channel) or
+//! [`kem_channel_psk!`](crate::kem_channel_psk) suite the staged accept has
+//! no `Proven` stage, because a KEM proves the initiator only when it uses
+//! the session:
+//!
+//! ```text
+//! Intro ─read_identity()─▶ Claimed ─check_claim()─▶ CheckedClaim
+//!       (1 decapsulation)          (no KEM operation)
+//!   ─answer()─▶ Answering ─(initiator confirms)─▶ Connection
+//!   (2 encapsulations; message 2 is sent)
+//! ```
+//!
+//! [`CheckedClaim::answer`] returns an [`Answering`] handle, a future that
+//! resolves to the `Connection` when the initiator confirms, or to
+//! [`UnconfirmedError::NeverConfirmed`] after at most 4 s. Spawn each
+//! `Answering` and keep accepting. On the dialling side the only difference
+//! is timing: the [`Connecting`] resolves one round trip later than on a
+//! classical suite.
+//!
+//! ## Dropping is the refusal
+//!
+//! Dropping a staged object at **any** stage is the application's refusal,
+//! and the only refusal there is: slither keeps no record of it and the
+//! peer is told nothing. There is no `reject()` verb because there is
+//! nothing for one to do that `drop` does not. (The one exception is a KEM
+//! session already confirmed and offered through `accept()`; see
+//! [`Answering`].)
 //!
 //! ## A staged object is not a handle
 //!
-//! §16.3 is explicit: "a staged object's verb is a **round-trip to a driver
-//! it does not keep alive**". Holding an [`Intro`] while dropping every
-//! [`Endpoint`], [`Connecting`] and [`Connection`] stops the driver, and the
-//! next verb resolves `EndpointDropped` — which is exactly why `IntroError`,
-//! `AuthError` and `AcceptError` each carry that variant while
-//! `ConnectError` does not (ruling 62).
+//! A staged object's verb is a round-trip to a driver it does not keep
+//! alive. Holding an [`Intro`] while dropping every [`Endpoint`],
+//! [`Connecting`] and [`Connection`] stops the driver, and the next verb
+//! resolves `EndpointDropped`, which is why `IntroError`, `AuthError` and
+//! `AcceptError` each carry that variant while `ConnectError` does not.
 //!
-//! # The seam, in one paragraph (§16.3, ruling 53)
+//! # Inside: two kinds of call
 //!
-//! Endpoint verbs — `accept()` and §6.2's three staged verbs — are a
-//! command channel plus a oneshot reply, because §6.2 requires the DH costs
-//! to land on the driver task. `connect()` is the exception (rulings 87 and
-//! 90): it is not `async` because its first half, `mint_pending`, costs **0
-//! DH**, so the handle calls it on the shared cell and answers §16.1's
-//! NONE/PENDING/LIVE test out of the endpoint core's **own** static map.
-//! Its second half, `start_attempt`, carries §6.1's two initiator DH and
-//! rides the command channel like every other DH-bearing verb.
+//! Endpoint verbs (`accept()` and the staged verbs) are a command channel
+//! plus a oneshot reply, because their key operations run on the driver
+//! task. `connect()` is the exception: its first half costs no key
+//! operation, so the handle runs it on the shared state and answers the
+//! one-connection-per-static test from the endpoint core's **own** map; its
+//! second half, which builds message 1, rides the command channel.
 //!
-//! The connection data path, the stream handles and the four accessors sit
-//! on the **shared-cell** side: they share an `Rc<RefCell<_>>` with the
-//! driver, so a verb borrows that cell, calls the sans-io core directly —
-//! which seals synchronously (§16.7, ruling 114) — marks the cell dirty and
-//! wakes the driver, which drains `poll_output()` to `Timeout` and performs
-//! the I/O. **Nothing on that side is a driver round-trip, and the stream
-//! verbs do not await at all.** Each such verb is written **once**, as
-//! `poll_*`; the `async fn` §16.2 declares is `poll_fn` over it, and the
-//! `AsyncWrite` impl is the same function with its error mapped.
+//! The connection data path, the stream handles and the accessors share an
+//! `Rc<RefCell<_>>` with the driver: a verb borrows that cell, calls the
+//! sans-io core directly (which seals synchronously), marks the cell dirty
+//! and wakes the driver, which drains the core's output and performs the
+//! I/O. **Nothing on that side is a driver round-trip.** Each such verb is
+//! written **once**, as `poll_*`; the `async fn` is `poll_fn` over it, and
+//! the `AsyncWrite` impl is the same function with its error mapped.
 //!
 //! # What is not here
 //!
-//! The composability layer — [`AsyncRead`]/[`AsyncWrite`] (ruling 96),
-//! `Sink`/`Stream` and `tower::Service` — lives in [`crate::compat`], where
-//! it **wraps** these verbs rather than adding to them.
+//! The composability layer ([`AsyncRead`]/[`AsyncWrite`], `Sink`/`Stream`
+//! and `tower::Service`) lives in [`crate::compat`], where it **wraps**
+//! these verbs rather than adding to them.
 //!
-//! Nothing in this module tree is stubbed. It is a standing rule here that
-//! an unimplemented verb is a claim about the protocol, so a verb slither
-//! does not implement is **absent** rather than present and returning an
-//! error.
+//! A verb slither does not implement is **absent** rather than present and
+//! returning an error.
 //!
 //! [`AsyncRead`]: https://docs.rs/tokio/latest/tokio/io/trait.AsyncRead.html
 //! [`AsyncWrite`]: https://docs.rs/tokio/latest/tokio/io/trait.AsyncWrite.html
@@ -133,31 +172,24 @@ pub use self::shared::Notification;
 pub use self::staged::{CheckedClaim, Claimed, Intro, Proven, ReadIdentityError};
 pub use self::stream::{BiStream, RecvStream, SendStream};
 
-/// **[ruling 228]** — the crate-internal name `crate::compat` builds against.
+/// The crate-internal name `crate::compat` builds against.
 ///
-/// Ruling 228 promoted seven type-erased slot minters on [`Connection`] to
-/// `pub(crate)` *"so `crate::compat` can obtain a key"*, and their return
-/// type is `WakerSlot<Box<dyn FnMut(u64)>>` — a type every `Stream` adapter
-/// stores in a field for its whole life. **`mod shared` is private to
-/// `shell`**, so without this line the type the ruling names is not
-/// nameable from `crate::compat` and the accessors cannot be called at all.
-///
-/// The ruling states the construction and not its scope, which is working
-/// rule 8's shape; this is the smallest thing that discharges it — one
-/// re-export, no module made visible, and no behaviour changed.
+/// [`Connection`]'s type-erased slot minters are `pub(crate)` so
+/// `crate::compat` can obtain a waker key; they return
+/// `WakerSlot<Box<dyn FnMut(u64)>>`, which every `Stream` adapter stores in
+/// a field for its whole life. `mod shared` is private to `shell`, so
+/// without this re-export that type is not nameable from `crate::compat`.
 #[cfg(any(feature = "sink", feature = "tower"))]
 pub(crate) use self::shared::WakerSlot;
 
 #[cfg(test)]
 mod tests {
-    //! Implementation smoke tests — **not** slice 3b's story tests.
+    //! Implementation smoke tests.
     //!
     //! `tests/story_lifecycle.rs`, `tests/story_dial.rs` and
-    //! `tests/spec_shell.rs` are the acceptance criteria and were written
-    //! independently (working rule 6). What is here exercises the *seam*
-    //! from inside: the borrow discipline, the drop rules, the latch, and
-    //! the cancel-then-redial ordering — the five things round 7 found
-    //! defects in.
+    //! `tests/spec_shell.rs` hold the acceptance tests. What is here
+    //! exercises the *seam* from inside: the borrow discipline, the drop
+    //! rules, the latch, and the cancel-then-redial ordering.
 
     use std::time::Duration;
 
@@ -165,7 +197,7 @@ mod tests {
     use crate::testutil::{Pair, local, settle};
 
     /// The whole ladder, end to end: a dial and a staged accept complete,
-    /// both sides get a `Connection`, and the initiator paid §6.1's 4 DH.
+    /// both sides get a `Connection`, and the initiator paid its 4 DH.
     #[tokio::test(start_paused = true)]
     async fn a_dial_and_a_staged_accept_meet() {
         local(async {
@@ -177,14 +209,14 @@ mod tests {
             assert_eq!(a.remote_address(), pair.b.addr());
             assert_eq!(a.remote_static().as_ref(), pair.b.public_static.as_ref());
             assert_eq!(b.remote_static().as_ref(), pair.a.public_static.as_ref());
-            // Ruling 89: both peers of one session produce the same value.
+            // Both peers of one session produce the same value.
             assert_eq!(a.session_id(), b.session_id());
             assert_eq!(pair.a.dhs.get(), 4, "§6.1's initiator ladder is 4 DH");
         })
         .await;
     }
 
-    /// `close()` resolves at the seal (§16.2), and the peer surfaces
+    /// `close()` resolves at the seal, and the peer surfaces
     /// `PeerClosed` with the same code and reason.
     #[tokio::test(start_paused = true)]
     async fn a_close_reaches_the_peer_as_peer_closed() {
@@ -205,7 +237,7 @@ mod tests {
         .await;
     }
 
-    /// Ruling 46's latch, all four properties in one place: concurrent
+    /// The death latch, all four properties in one place: concurrent
     /// awaiters all resolve, a future first awaited **after** the death
     /// resolves too, and a dropped one leaves nothing behind.
     #[tokio::test(start_paused = true)]
@@ -239,7 +271,7 @@ mod tests {
         .await;
     }
 
-    /// Ruling 87 + ruling 50, structurally: drop the `Connecting` and
+    /// Cancellation is ordered structurally: drop the `Connecting` and
     /// redial **on the very next line**, with no advance of the clock
     /// between them.
     #[tokio::test(start_paused = true)]
@@ -274,7 +306,7 @@ mod tests {
         .await;
     }
 
-    /// §16.3: the driver lives while any handle lives. Dropping the
+    /// The driver lives while any handle lives. Dropping the
     /// `Endpoint` while a `Connection` lives leaves the connection usable;
     /// dropping the connection then stops the driver.
     #[tokio::test(start_paused = true)]
@@ -306,7 +338,7 @@ mod tests {
         .await;
     }
 
-    /// Ruling 88: dropping the last `Connection` when it is **also** the
+    /// Dropping the last `Connection` when it is **also** the
     /// last handle in the process transmits nothing.
     ///
     /// The count is **A's sends alone**, taken from the tap by source.
@@ -314,7 +346,7 @@ mod tests {
     /// whole here so that nothing on its side can close A's connection
     /// first — a connection already closing seals nothing on drop, and the
     /// assertion would then pass for a reason that has nothing to do with
-    /// ruling 88.
+    /// the rule under test.
     #[tokio::test(start_paused = true)]
     async fn the_coincident_last_handle_drop_transmits_nothing() {
         local(async {
@@ -327,9 +359,8 @@ mod tests {
             } = pair;
             let tap = net.tap();
             // Read the address out before the closure: `Peer::addr()` is a
-            // method (ruling 180), so capturing it inline would borrow the
-            // whole `peer_a` and block the `drop(peer_a.endpoint)` below.
-            // As a field it was captured disjointly and this compiled.
+            // method, so capturing it inline would borrow the whole `peer_a`
+            // and block the `drop(peer_a.endpoint)` below.
             let a_addr = peer_a.addr();
             let from_a = |tap: &crate::testutil::Tap| {
                 tap.snapshot()
@@ -359,7 +390,7 @@ mod tests {
         .await;
     }
 
-    /// The other half of ruling 88, and the reason the test above is a pin
+    /// The other half of that rule, and the reason the test above is a pin
     /// rather than a tautology: the **non**-coincident drop *does* seal a
     /// CLOSE, so the two rules really are different.
     #[tokio::test(start_paused = true)]
@@ -390,8 +421,8 @@ mod tests {
         .await;
     }
 
-    /// Dropping an `Intro` is §6.2's silent reject: nothing is sent, and
-    /// the peer simply retransmits on §5.5's schedule.
+    /// Dropping an `Intro` is a silent refusal: nothing is sent, and the
+    /// peer simply retries on its schedule.
     #[tokio::test(start_paused = true)]
     async fn dropping_an_intro_is_silent() {
         local(async {
@@ -420,7 +451,7 @@ mod tests {
         .await;
     }
 
-    /// §5.5's give-up reaches the shell: the `Connecting` resolves
+    /// The dial's give-up reaches the shell: the `Connecting` resolves
     /// `TimedOut`, and **not before** `HANDSHAKE_GIVEUP`.
     ///
     /// The lower bound is the half that separates a working timer from one
@@ -462,9 +493,8 @@ mod tests {
         .await;
     }
 
-    /// Documentation obligation #3, reached through the shell: a connection
-    /// with nothing to say dies at `DEAD_TIMEOUT`, and `closed()` says so
-    /// **with no verb in flight** (§7.4, §15.4's first row).
+    /// Reached through the shell: a connection with nothing to say dies at
+    /// `DEAD_TIMEOUT`, and `closed()` says so **with no verb in flight**.
     #[tokio::test(start_paused = true)]
     async fn an_idle_connection_dies_at_dead_timeout() {
         local(async {
@@ -480,18 +510,18 @@ mod tests {
             );
             assert_eq!(b.closed().await, ConnectionLost::TimedOut);
 
-            // §15.4's liveness row transmits nothing, and the state is gone.
+            // A liveness death transmits nothing, and the state is gone.
             assert!(!a.is_established());
             assert!(!b.is_established());
         })
         .await;
     }
 
-    /// Rulings 81/84's ordering, from the outside: `Closed(_)` fires at
+    /// The notification ordering, from the outside: `Closed(_)` fires at
     /// the death, `ToEndpoint::Retired` only at `CLOSE_LINGER` expiry, and
     /// the shell hands that `Retired` to the endpoint core **before**
-    /// releasing its own bookkeeping (§16.4's MUST) — "else the index
-    /// route and the guard-entry pin leak for the endpoint's life".
+    /// releasing its own bookkeeping, or else the index route and the
+    /// guard-entry pin leak for the endpoint's life.
     ///
     /// # The two degenerate builds this separates, and how
     ///
@@ -500,33 +530,23 @@ mod tests {
     ///    and the shell tears the record down the moment `close()` seals,
     ///    dropping the connection core *before* it ever emits `Retired`.
     ///    The **first half** below is what sees that: during the linger
-    ///    §15.2 still holds the session — that is what makes the linger
+    ///    the session is still held: that is what makes the linger
     ///    able to receive, and its reply rule is CLOSE's only reliability
     ///    mechanism — so `is_established()` must still answer `true` and
     ///    the static must still be occupied.
     ///
     /// 2. **`Retired` dropped on the floor.** Delete the
     ///    `handle_connection_event` call in `Driver::serve_connection`'s
-    ///    `ToEndpoint` arm. The **second half** is what sees that. Before
-    ///    ruling 90 it was the half that used to assert nothing: *neither*
-    ///    `is_established()` *nor* `Endpoint::connect`'s `Ok` could observe
-    ///    the mutation, because `release_dead` freed the shell's **mirror**
-    ///    of the static map whether or not the `Retired` had been
-    ///    delivered, and `connect()` was answered from that mirror — so
-    ///    only the **resolved `Connecting`** reported the core's real
-    ///    answer, and a dropped one threw it away. Ruling 90 deleted the
-    ///    mirror: the redial's admission test is now `mint_pending` reading
-    ///    the core's own map, so under the mutation `connect()` itself
-    ///    answers `AlreadyConnected` and the `expect` below is the first
-    ///    thing that fires. The wire reading and the completed handshake
-    ///    are kept anyway — they were the assertions that separated the two
-    ///    builds when nothing cheaper could, and a test does not get weaker
-    ///    because the seam got stronger.
+    ///    `ToEndpoint` arm. The **second half** is what sees that: the
+    ///    redial's admission test is `mint_pending` reading the core's own
+    ///    map, so under the mutation `connect()` itself answers
+    ///    `AlreadyConnected` and the `expect` below is the first thing that
+    ///    fires. The wire reading and the completed handshake are further
+    ///    checks of the same thing.
     ///
     /// The third build — a *core* that emits `Retired` at the death
     /// instead of at the expiry — is a mutation of frozen `src/core/**`,
-    /// pinned there (`src/core/connection/tests.rs`, §15.2's linger
-    /// tests). At this seam it is indistinguishable from build 1.
+    /// pinned there (`src/core/connection/tests.rs`, the linger tests). At this seam it is indistinguishable from build 1.
     #[tokio::test(start_paused = true)]
     async fn a_closed_connection_frees_its_static_when_the_linger_expires() {
         local(async {
@@ -537,7 +557,7 @@ mod tests {
             settle().await;
 
             // Still lingering: the session is alive, and the static is not
-            // free — §15.2 keeps the state for `CLOSE_LINGER` so it can
+            // free: the state is kept for `CLOSE_LINGER` so it can
             // reply to authenticated inbound.
             assert!(a.is_established(), "the linger dropped state early");
             assert_eq!(
@@ -558,10 +578,7 @@ mod tests {
 
             // Take a wire reading first — under the mutation the endpoint
             // core refuses before anything is sealed, so **no msg1 leaves
-            // at all**, and this separates without B's cooperation. Before
-            // ruling 90 this was the *only* thing that separated them,
-            // because `connect()`'s `Ok` was the shell mirror's answer
-            // rather than the core's; it is now both.
+            // at all**, and this separates without B's cooperation.
             let tap = pair.net.tap();
             let from_a = || {
                 tap.snapshot()
@@ -610,9 +627,8 @@ mod tests {
         .await;
     }
 
-    /// §10.6, in the one place slice 3 can reach it: the driver's
-    /// ready-introduction queue must not accumulate ids for entries the
-    /// core has already expired.
+    /// No unbounded shell queue: the driver's ready-introduction queue
+    /// must not accumulate ids for entries the core has already expired.
     ///
     /// The broken version hands the stale id out first, and
     /// `read_identity()` answers `IntroError::Expired` while a perfectly
@@ -632,7 +648,7 @@ mod tests {
             settle().await;
 
             // Stop the retransmit train, so nothing refreshes the entry,
-            // and let it age out of §6.3's queue.
+            // and let it age out of the introduction queue.
             drop(dialling);
             tokio::time::advance(crate::constants::INTRO_TTL + Duration::from_secs(1)).await;
             settle().await;
@@ -664,8 +680,8 @@ mod tests {
     /// tokio does — re-enters `Connection::poll_closed` synchronously, and
     /// `poll_closed` takes `ConnCell`'s `borrow_mut`.
     ///
-    /// The broken version is what `Driver::latch` used to be: `borrow_mut`
-    /// held across `closed_wakers.wake_all()`. The inline poll below then
+    /// The broken version of `Driver::latch` holds a `borrow_mut` across
+    /// `closed_wakers.wake_all()`. The inline poll below then
     /// hits `already mutably borrowed` **inside the driver task**, mid-drain
     /// — which `spawn_local` swallows, so the only evidence left is the two
     /// assertions here: the inline poll never completed, and `Driver::drop`
@@ -759,12 +775,12 @@ mod tests {
         .await;
     }
 
-    /// The second half of the same finding, on the other waker site:
-    /// `PendingSlot::resolve` used to call `Waker::wake` while the
-    /// caller's `slot.borrow_mut()` was live, and `Connecting::poll`
+    /// The same hazard at the other waker site: the broken version of
+    /// `PendingSlot::resolve` calls `Waker::wake`
+    /// while the caller's `slot.borrow_mut()` is live, and `Connecting::poll`
     /// borrows that same slot.
     ///
-    /// Driven by §5.5's give-up rather than by a death, because that is
+    /// Driven by the dial's give-up rather than by a death, because that is
     /// the path that resolves a `Connecting` from the driver:
     /// `fail_pending` → `resolve_slot`.
     ///
@@ -781,7 +797,7 @@ mod tests {
 
         local(async {
             let pair = Pair::seeded(13);
-            // Nobody answers, so the attempt runs to §5.5's give-up.
+            // Nobody answers, so the attempt runs to its give-up.
             pair.net.partition(pair.b.addr());
 
             let dialling = pair
@@ -790,7 +806,7 @@ mod tests {
                 .connect(pair.b.addr(), pair.b.public_static)
                 .expect("the static is NONE");
             // The driver must *start* the attempt before the clock jumps,
-            // or §5.5's 90 s give-up is measured from the far side of the
+            // or the 90 s give-up is measured from the far side of the
             // advance and nothing fires.
             settle().await;
             type Dial = Pin<Box<crate::shell::Connecting<crate::testutil::TestIdentity>>>;
@@ -845,7 +861,7 @@ mod tests {
     // `Waker` is supplied by the consumer, so nothing in this crate gets
     // to assume `wake()` merely pushes to a run queue — tokio's does, and
     // that is why no ordinary test here can reach the two re-entrancy
-    // sites F10 names. `std::task::Wake` requires `Send + Sync` and every
+    // sites tested here. `std::task::Wake` requires `Send + Sync` and every
     // cell being re-entered is `!Send`, so the action travels through a
     // thread-local; the driver cannot tell the difference, because the
     // re-entry is a synchronous call out of `wake()` either way.
@@ -893,13 +909,10 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // Slice 4b: end-to-end smoke
+    // Streams: end-to-end smoke
     //
-    // **Not** the slice's acceptance tests — `tests/story_streams.rs` and
-    // `tests/spec_streams.rs` are, and they were written independently
-    // (working rule 6). These two exist because the implementer needs to
-    // know the seam works at all, and because the first of them is the
-    // shape that catches the slice's named worst defect.
+    // The acceptance tests are `tests/story_streams.rs` and
+    // `tests/spec_streams.rs`. These check that the seam works at all.
     // ═══════════════════════════════════════════════════════════════════
 
     /// A uni stream carries its bytes, and **dropping the `SendStream`
@@ -948,21 +961,19 @@ mod tests {
         .await;
     }
 
-    /// **Ruling 124: a handle's own terminal state outranks the
-    /// connection's death latch.**
+    /// **A handle's own terminal state outranks the connection's death
+    /// latch.**
     ///
     /// The receive half. A reader that reached EOF *completed its
     /// transfer*; the connection dying afterwards does not un-complete it,
     /// and answering `ConnectionLost` to the next `read` reports a failure
-    /// about a success — ruling 121's misreport with its sign flipped.
-    /// Slice 8 makes it load-bearing rather than tidy: `AsyncRead` requires
-    /// a sticky EOF, so `read_to_end` over a connection that dies after the
+    /// about a success. `AsyncRead` makes it load-bearing: it requires a
+    /// sticky EOF, so `read_to_end` over a connection that dies after the
     /// FIN would surface a spurious `io::Error`.
     ///
-    /// **What the broken build does:** with the death latch checked first —
-    /// which is what `CONTRACT-4b.md` §8 said, and what the implementer
-    /// built and correctly flagged as C4 — the final `read` is
-    /// `Err(ConnectionLost)` and this test fails on its last assertion.
+    /// **What the broken build does:** with the death latch checked first,
+    /// the final `read` is `Err(ConnectionLost)` and this test fails on its
+    /// last assertion.
     /// Every other stream test in this file passes against both orders,
     /// because none of them reads again after the connection is gone.
     #[tokio::test(start_paused = true)]
@@ -996,8 +1007,8 @@ mod tests {
         .await;
     }
 
-    /// **Ruling 124, the send half** — and the reason `local_end` is an
-    /// enum rather than the `bool` the contract specified.
+    /// **The same rule, the send half**, and the reason `local_end` is an
+    /// enum rather than a `bool`.
     ///
     /// The two terminal answers differ: `finish()` is idempotent, so a
     /// second one is `Ok(())`, while `write()` after it is
@@ -1039,15 +1050,13 @@ mod tests {
         .await;
     }
 
-    /// **Ruling 115's consequence, and the one thing in 4b the contract
-    /// left unstated — see `IMPLEMENTATION-4b.md` D1.**
+    /// **A stream handle is a handle, so the last one can close the
+    /// connection.**
     ///
-    /// §16.2:4392 is unconditional: *dropping the last handle to a
-    /// `Connection` performs `close(NO_ERROR, "")`*. Ruling 115 has just
-    /// made a stream handle a handle, so the last one can now be a
-    /// `SendStream` — which is the *ordinary* shape ruling 115's own
-    /// rationale names, a task that owns a stream and has let the connection
-    /// handle go.
+    /// Dropping the last handle to a `Connection` performs
+    /// `close(NO_ERROR, "")`, unconditionally. A stream handle is a handle,
+    /// so the last one can be a `SendStream`: the ordinary shape of a task
+    /// that owns a stream and has let the connection handle go.
     ///
     /// Two things are pinned here. Dropping the `Connection` while a stream
     /// lives must **not** close (the stream is still a handle), and dropping
@@ -1085,9 +1094,9 @@ mod tests {
         .await;
     }
 
-    /// `reset()` reaches the peer as `Err(ReadError::Reset)`, and **ruling
-    /// 121's latch makes it stick**: without it the retry reads `Ok(None)`
-    /// out of the core and §9.6's abandoned data is reported as a complete
+    /// `reset()` reaches the peer as `Err(ReadError::Reset)`, and **the
+    /// reset latch makes it stick**: without it the retry reads `Ok(None)`
+    /// out of the core and the abandoned data is reported as a complete
     /// transfer.
     #[tokio::test(start_paused = true)]
     async fn a_reset_is_sticky_at_the_reader() {
@@ -1123,9 +1132,9 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // Slice 4b: the three faults `FlakyWire` cannot express
+    // Streams: the three faults `FlakyWire` cannot express
     //
-    // Working rule 13. The fixture models a **network** — it loses,
+    // The fixture models a **network**: it loses,
     // delays, duplicates, reorders and fails sends — and none of that
     // reaches a stopped driver, an inline-polling waker or a drop with no
     // runtime entered. All three are stream-handle faults, so all three
@@ -1133,12 +1142,13 @@ mod tests {
     // them.
     // ═══════════════════════════════════════════════════════════════════
 
-    /// §16.8's maps are keyed by a value the **application** controls, so
-    /// what bounds them has to be asserted — and asserted from the side that
-    /// separates a build which removes its entries from one that does not.
+    /// The stream waker maps are keyed by a value the **application**
+    /// controls, so what bounds them has to be asserted, and asserted from
+    /// the side that separates a build which removes its entries from one
+    /// that does not.
     ///
-    /// A `<= N` assertion would pass a build that never inserts at all
-    /// (working rule 9). This one parks a reader and a writer on every
+    /// A `<= N` assertion would pass a build that never inserts at all.
+    /// This one parks a reader and a writer on every
     /// stream, checks the maps actually hold them, drops the handles and
     /// requires **zero** entries: the broken build leaves eight.
     #[tokio::test(start_paused = true)]
@@ -1197,8 +1207,8 @@ mod tests {
     /// only way it can, since a parked waiter is holding a handle — and both
     /// must resolve rather than park for ever.
     ///
-    /// The wake is delivered to an [`InlineWaker`], so this is also §16.8's
-    /// finding F10 for the two stream maps: `Driver::latch` takes the wakers
+    /// The wake is delivered to an [`InlineWaker`], so this also covers
+    /// reentrant wakes for the two stream maps: `Driver::latch` takes the wakers
     /// under `ConnCell`'s borrow and wakes them after it, and an executor
     /// that re-polls inline lands in `poll_read`/`poll_write`, which take
     /// that same borrow. With the wake inside the borrow this test panics in
@@ -1252,7 +1262,7 @@ mod tests {
                     // The reader parks at once: nothing has been written.
                     assert!(recv.poll_read(&mut cx, &mut buf).is_pending());
 
-                    // The writer parks on §10.1's stream window. The core
+                    // The writer parks on the stream window. The core
                     // call is what arms the wakeup — `StreamWritable` fires
                     // only for a half whose `blocked` flag `SendHalf::write`
                     // set — so this fills by writing, never by consulting a
@@ -1353,22 +1363,22 @@ mod tests {
         drop(pair);
     }
 
-    // ── slice 6's seam, from inside ─────────────────────────────────────
+    // ── messages and datagrams: the seam, from inside ───────────────────
     //
-    // S15, S16 and S30 are two independent authors' (working rule 6) and
-    // live in `tests/story_datagram.rs` and `tests/story_message.rs`. What
-    // is here is the *seam*: the three new waker sets, whose occupancy is
+    // The acceptance tests live in `tests/story_datagram.rs` and
+    // `tests/story_message.rs`. What is here is the *seam*: the three
+    // waker sets, whose occupancy is
     // the one thing `LocalSet::run_until` can hide — it re-polls its body
     // on any local-task wake, so a build that never wired `MessageReadable`
     // to `message_readers` can still pass an `.await`-based test, woken
-    // incidentally by the driver (`PLAN-6.md` §9).
+    // incidentally by the driver.
 
     /// A parked `recv_message()` and a parked `recv_datagram()` each hold
     /// exactly one slot, and dropping the future gives it back.
     ///
     /// Asserted from **both** sides: nonzero while parked separates this
     /// from a build that never parks at all, and zero after the drop
-    /// separates it from one that never releases (working rule 9).
+    /// separates it from one that never releases.
     #[tokio::test(start_paused = true)]
     async fn the_claim_verbs_park_in_their_own_sets_and_release_on_drop() {
         local(async {
@@ -1415,9 +1425,9 @@ mod tests {
         .await;
     }
 
-    /// §11.4's bound is checked **at the handle, before any queue** — so an
-    /// oversize send is an error and the next claim still sees only the
-    /// datagram that was legal.
+    /// The message size bound is checked **at the handle, before any
+    /// queue**, so an oversize send is an error and the next claim still
+    /// sees only the datagram that was legal.
     #[tokio::test(start_paused = true)]
     async fn an_oversize_datagram_is_rejected_and_queues_nothing() {
         local(async {
@@ -1437,9 +1447,8 @@ mod tests {
         .await;
     }
 
-    /// §16.2's own idiom, end to end: `send_message`, `acked`, `close` —
-    /// and the receiver still drains the message **after** the latch
-    /// (ruling 152).
+    /// The documented idiom, end to end: `send_message`, `acked`, `close`,
+    /// and the receiver still drains the message **after** the latch.
     #[tokio::test(start_paused = true)]
     async fn a_message_survives_the_senders_close() {
         local(async {
@@ -1479,15 +1488,15 @@ mod tests {
         .await;
     }
     // ══════════════════════════════════════════════════════════════════
-    // Ruling 262 — the driver reads deadlines without popping
+    // The driver reads deadlines without popping
     // ══════════════════════════════════════════════════════════════════
 
     thread_local! {
         /// The live send half the reentrant consumer writes on. Parked here
         /// rather than captured by the waker's closure on purpose: dropping
-        /// a `SendStream` sends RESET_STREAM (§9.6), and an earlier draft of
-        /// this test failed with `Reset(0)` for that reason rather than for
-        /// the one it exists to catch.
+        /// a `SendStream` sends RESET_STREAM, which would fail this test
+        /// with `Reset(0)` for that reason rather than for the one it
+        /// exists to catch.
         static REENTRANT_STREAM: std::cell::RefCell<Option<crate::testutil::TestSendStream>> =
             const { std::cell::RefCell::new(None) };
         static REENTRANT_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1532,13 +1541,13 @@ mod tests {
         }
     }
 
-    /// **[RATIFIED 2026/08/18 — ruling 262]** A consumer that mutates a core
+    /// A consumer that mutates a core
     /// from inside `serve()`'s post-drain tail does not lose its datagram.
     ///
     /// # The window
     ///
     /// `Driver::run` step 1 is `serve()` and step 2 is `deadline()`, with no
-    /// `.await` between them — which is what the old code relied on. But
+    /// `.await` between them. But
     /// `serve()`'s **tail** runs *after* its last `dirty` scan and calls into
     /// consumer code with no yield involved: `dispatch_intros` sends an
     /// `Intro` down a `oneshot`, and `release_dead` resolves a `Connecting`
@@ -1546,11 +1555,11 @@ mod tests {
     /// there re-enters the data path, and the `Transmit` it queues is
     /// scanned for by nobody before `deadline()` runs.
     ///
-    /// So the old precondition — *"no yield since the drain"* — was true and
-    /// insufficient. The one that matters is *"no consumer code since the
-    /// last `dirty` scan"*, and `serve()` violated it itself.
+    /// So *"no yield since the drain"* is true and insufficient. The
+    /// precondition that matters is *"no consumer code since the last
+    /// `dirty` scan"*, which `serve()`'s tail can break by itself.
     ///
-    /// # Why the assertion separates the builds (working rule 9)
+    /// # Why the assertion separates the builds
     ///
     /// The pin is delivery **with no advance of virtual time**. That clause
     /// is load-bearing rather than decorative: the core records the popped
@@ -1567,7 +1576,7 @@ mod tests {
     ///   timed out;
     /// * **release** — no panic at all, and the read below still timed out.
     ///
-    /// The release row is the finding: no panic, no log, nothing red, and
+    /// The release row is the hazard: no panic, no log, nothing red, and
     /// the application's accepted bytes gone. Note also that the debug panic
     /// did **not** fail the test — it happened on the `spawn_local` task
     /// whose `JoinHandle` the shell drops — so the arm was never the
@@ -1583,9 +1592,9 @@ mod tests {
             let (send, _recv) = b.open_bi().await.expect("open_bi").split();
             settle().await;
 
-            // A third endpoint: §16.1's LIVE test refuses a second dial from
-            // A's static, so the fresh introduction must carry a static this
-            // endpoint has never seen.
+            // A third endpoint: the one-connection-per-static test refuses
+            // a second dial from A's static, so the fresh introduction must
+            // carry a static this endpoint has never seen.
             let third: crate::testutil::TestIdentity =
                 crate::testutil::CountingIdentity::seeded([0x5C; 32]);
             let third = super::Endpoint::builder()

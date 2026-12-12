@@ -1,21 +1,18 @@
-//! The `LocalSet` tax, paid once — `PLAN.md` §3.5.
+//! Runtime helper: [`block_on`]. Always available.
 //!
-//! Every slither handle and the driver behind them are `!Send` by
-//! requirement rather than by accident (§16.3, S21: a hardware-backed static
-//! key such as an iOS Secure Enclave `SecKey` is not `Send`), so every
-//! consumer must build a **current-thread** runtime inside a
-//! [`tokio::task::LocalSet`]. That is the first thing a new consumer hits,
-//! and this module is the one line that answers it.
+//! Every slither handle and the driver behind them are `!Send` by design (a
+//! hardware-backed static key such as an iOS Secure Enclave `SecKey` is not
+//! `Send`), so a program must run slither on a **current-thread** runtime
+//! inside a [`tokio::task::LocalSet`]. [`block_on`] builds both in one
+//! call.
 
 use std::future::Future;
 
 /// Run `future` to completion on a current-thread runtime inside a
 /// [`LocalSet`](tokio::task::LocalSet).
 ///
-/// §16.11's `LocalSet` helper, and the one line that pays that tax. It is in
-/// [`slither::prelude`](crate::prelude), so `use slither::prelude::*;` brings
-/// it in; the adapter **types** in this module are not — they are named from
-/// `slither::compat::*`.
+/// It is in [`slither::prelude`](crate::prelude), so
+/// `use slither::prelude::*;` brings it in.
 ///
 /// **There is no `Send` bound on `F` or on `F::Output`, and that is the
 /// entire point.** `tokio::runtime::Runtime::block_on` alone is not enough:
@@ -36,8 +33,9 @@ use std::future::Future;
 /// # Not the test harness
 ///
 /// This builds an **unpaused** runtime. slither's own timers are asserted on
-/// tokio's paused clock (§16.10), so `block_on` must never appear in a test
-/// that asserts a timer.
+/// tokio's paused clock, so `block_on` must never appear in a test that
+/// asserts a timer: use `#[tokio::test(start_paused = true)]` with a
+/// `LocalSet` instead.
 ///
 /// # Example
 ///

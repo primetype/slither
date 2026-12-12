@@ -1,38 +1,37 @@
-//! QUIC variable-length integers — `SPEC.md` §8.1, byte-identical to
-//! RFC 9000 §16.
+//! QUIC variable-length integers, byte-identical to RFC 9000 §16
+//! (`docs/spec/08-frames.md` FR-1).
 //!
 //! The first two bits of the first byte give the encoded length: `00` is
 //! one byte and six value bits, `01` two bytes and fourteen, `10` four and
 //! thirty, `11` eight and sixty-two. The value space therefore stops at
-//! 2⁶² − 1, and §8.1's stated consequence is that ACK `largest`, stream
-//! offsets and final sizes all cap there.
+//! 2⁶² − 1, and ACK `largest`, stream offsets and final sizes all cap
+//! there.
 //!
 //! # Why a newtype
 //!
-//! [`VarInt`] makes that cap unrepresentable rather than checkable. Slices
-//! that carry offsets and limits cannot construct an unencodable value at
+//! [`VarInt`] makes that cap unrepresentable rather than checkable. Code
+//! that carries offsets and limits cannot construct an unencodable value at
 //! all, instead of testing for one at every call site and forgetting once.
 //!
 //! # The asymmetry that matters
 //!
-//! §8.1 is asymmetric on purpose, and it is the rule most likely to be
+//! The encoding rule is asymmetric on purpose, and it is the rule most likely to be
 //! implemented wrongly because the wrong answer looks safer:
 //!
 //! - A **sender** emits the *minimal* encoding. [`encode`] and
 //!   [`encode_to`] have no other mode.
 //! - A **receiver** accepts *any* valid encoding. [`decode`] therefore
 //!   accepts `40 25` as 37 and reports two bytes consumed. Rejecting a
-//!   non-minimal encoding would be a spec violation, not a hardening.
+//!   non-minimal encoding would violate the specification, not harden it.
 //!
 //! # Crate-private on purpose
 //!
-//! No §16 surface exposes a varint, and [`encode`]'s "value exceeds
-//! 2⁶² − 1" case would need a *new public error type* if this module were
-//! public — which §18.1's closed taxonomy forbids. Keeping the module
-//! crate-private keeps the overflow condition internal. Widening
+//! No public API exposes a varint, and the "value exceeds 2⁶² − 1" case
+//! would need a *new public error type* if this module were public. Keeping
+//! the module crate-private keeps the overflow condition internal. Widening
 //! `pub(crate)` to `pub` later is not a breaking change; the reverse is.
 
-/// A QUIC variable-length integer (RFC 9000 §16), byte-identical. §8.1.
+/// A QUIC variable-length integer (RFC 9000 §16), byte-identical.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct VarInt(u64);
 
@@ -62,11 +61,9 @@ impl VarInt {
     /// In `const` position an out-of-range `v` is a **compile error**;
     /// that is the intended use. Called at run time it panics, so prefer
     /// [`VarInt::new`] for any value that is not a literal.
-    // Slice 3's frame codec took the module-wide `dead_code` allow off:
-    // every other item here now has a caller. This one waits for the first
-    // varint *literal* on the wire — §9.5's stream flags and §10.3's
-    // credit grants, slices 4 and 5 — so it says so on its own line rather
-    // than hiding behind a blanket allow.
+    // Every other item here has a caller outside tests; this one is used
+    // only by the tests, so it carries its own `dead_code` allow rather than
+    // a module-wide one.
     #[allow(dead_code)]
     pub(crate) const fn from_const(v: u64) -> VarInt {
         assert!(
@@ -81,8 +78,8 @@ impl VarInt {
         self.0
     }
 
-    /// The *minimal* encoded length in bytes: 1, 2, 4 or 8. §8.1's sender
-    /// rule.
+    /// The *minimal* encoded length in bytes: 1, 2, 4 or 8 (the sender
+    /// rule).
     pub(crate) const fn encoded_len(self) -> usize {
         if self.0 < (1 << 6) {
             1
@@ -108,7 +105,7 @@ impl From<u32> for VarInt {
     }
 }
 
-/// Append the minimal encoding of `v` to `out`. §8.1.
+/// Append the minimal encoding of `v` to `out`.
 pub(crate) fn encode(v: VarInt, out: &mut Vec<u8>) {
     let mut buf = [0u8; 8];
     let n = encode_to(v, &mut buf).expect("eight bytes always suffice");
@@ -116,10 +113,10 @@ pub(crate) fn encode(v: VarInt, out: &mut Vec<u8>) {
 }
 
 /// Write the minimal encoding of `v` into `out`, returning the bytes
-/// written, or `None` if `out` is too short. §8.1.
+/// written, or `None` if `out` is too short.
 ///
 /// On `None` **`out` is left untouched**. The frame packer relies on that:
-/// §8.6 packs frames into a fixed plaintext buffer until one does not fit,
+/// it packs frames into a fixed plaintext buffer until one does not fit,
 /// and a partial write would corrupt the packet rather than end it.
 pub(crate) fn encode_to(v: VarInt, out: &mut [u8]) -> Option<usize> {
     let n = v.encoded_len();
@@ -137,7 +134,7 @@ pub(crate) fn encode_to(v: VarInt, out: &mut [u8]) -> Option<usize> {
 }
 
 /// Decode one varint from the front of `buf`: the value and the bytes
-/// consumed. `None` on a truncated input. §8.1.
+/// consumed. `None` on a truncated input.
 ///
 /// A receiver accepts **any** length, so a non-minimal encoding decodes
 /// successfully and reports the length it actually occupied.
@@ -190,7 +187,7 @@ mod tests {
         // The appendix's non-minimal example: `40 25` is 37 in two bytes.
         // It MUST decode (a receiver accepts any length) ...
         assert_eq!(decode(&[0x40, 0x25]), Some((VarInt::new(37).unwrap(), 2)));
-        // ... and MUST NOT be what a sender produces (§8.1's minimal rule).
+        // ... and MUST NOT be what a sender produces (the minimal rule).
         let mut out = Vec::new();
         encode(VarInt::new(37).unwrap(), &mut out);
         assert_eq!(out, vec![0x25]);
@@ -242,7 +239,7 @@ mod tests {
         assert_eq!(decode(&[0xc0, 0, 0, 0, 0, 0, 0]), None);
     }
 
-    /// §8.1's receiver rule, from the side that is easy to get wrong:
+    /// The receiver rule, from the side that is easy to get wrong:
     /// "reject non-minimal" is the safer-*looking* choice and the spec
     /// explicitly forbids it.
     #[test]

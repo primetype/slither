@@ -1,23 +1,33 @@
-//! §16.11's framing face — `feature = "codec"`.
+//! `tokio_util::codec` framing over a bidirectional stream. Requires the
+//! `codec` feature (which implies `sink`).
 //!
-//! Two constructors and nothing else. `PLAN.md` §3.3: the codec surface
-//! *"falls out of §3.1 for free; the constructors exist only to remove a
-//! `use`"*, and the result is *"identical to
-//! `Framed::new(conn.open_bi().await?, codec)`"*.
+//! Two constructors on [`Connection`]: [`framed_bi`](Connection::framed_bi)
+//! opens a stream and [`accept_framed_bi`](Connection::accept_framed_bi)
+//! accepts one, each wrapped in [`Framed`] with your codec. Each is exactly
+//! `Framed::new(conn.open_bi().await?, codec)` (or `accept_bi`); they exist
+//! to save the import. This works because [`BiStream`] implements
+//! `AsyncRead` and `AsyncWrite` (see [`compat::io`](crate::compat::io)).
 //!
-//! That it works at all is entirely `compat::io`'s doing:
-//! [`tokio_util::codec::Framed`] needs `AsyncRead + AsyncWrite` on its
-//! transport, which [`BiStream`] has because §3 of the contract gives it
-//! both. That is the whole of the dependency — which is why the `codec`
-//! feature implies `sink` in the manifest but the *type* needs nothing from
-//! `compat::stream`.
+//! ```no_run
+//! # async fn demo<S: slither::packet::SessionKeys>(
+//! #     conn: &slither::shell::Connection<S>,
+//! # ) -> Result<(), Box<dyn std::error::Error>> {
+//! use futures_util::{SinkExt, StreamExt};
+//! use tokio_util::codec::LinesCodec;
 //!
-//! # Deliberately absent
+//! let mut lines = conn.framed_bi(LinesCodec::new()).await?;
+//! lines.send("hello").await?;
+//! let reply = lines.next().await;
+//! # Ok(())
+//! # }
+//! ```
 //!
-//! There is **no `framed_uni` / `accept_framed_uni`**. `FramedWrite`/
-//! `FramedRead` over the two half-handles are not in `PLAN.md` §3.3, and a
-//! consumer writes `FramedWrite::new(conn.open_uni().await?, codec)` in one
-//! line.
+//! Back-pressure is `Framed`'s own: it reads from the stream only when
+//! polled, and its writes wait for the peer's flow-control credit.
+//!
+//! For one direction only, use
+//! `FramedWrite::new(conn.open_uni().await?, codec)` or
+//! `FramedRead::new(conn.accept_uni().await?, codec)` directly.
 
 use tokio_util::codec::Framed;
 
@@ -29,9 +39,9 @@ impl<S: SessionKeys> Connection<S> {
     /// `Framed::new(self.open_bi().await?, codec)`.
     ///
     /// Opens one bidirectional stream and wraps it in `codec`. Waits for
-    /// §10.4's stream allowance exactly as [`open_bi`](Self::open_bi) does,
-    /// and is cancel-safe for the same reason: a dropped future has opened
-    /// no stream.
+    /// the peer's stream-count allowance exactly as
+    /// [`open_bi`](Self::open_bi) does, and is cancel-safe for the same
+    /// reason: a dropped future has opened no stream.
     ///
     /// `C` carries **no bound** here — `Framed::new` requires none. The
     /// [`Encoder`](tokio_util::codec::Encoder)/[`Decoder`](tokio_util::codec::Decoder)
@@ -45,8 +55,8 @@ impl<S: SessionKeys> Connection<S> {
     ///
     /// Claims the next peer-opened bidirectional stream — FIFO, in open
     /// order — and wraps it in `codec`. [`accept_bi`](Self::accept_bi)'s
-    /// terms in every respect, including ruling 128's drain: a stream the
-    /// peer opened before the connection died is still handed over.
+    /// terms in every respect: a stream the peer opened before the
+    /// connection died is still handed over.
     pub async fn accept_framed_bi<C>(
         &self,
         codec: C,

@@ -1,4 +1,5 @@
-//! §5.2 — msg1's 12-byte encrypted payload.
+//! Message 1's 12-byte encrypted payload: the initiator's timestamp
+//! (`docs/spec/03-noise.md` NZ-8). Both families use it.
 //!
 //! ```text
 //! msg1 payload (12 B, encrypted in msg1's tail):
@@ -8,37 +9,36 @@
 //!
 //! # This file is big-endian, and every other byte in `packet` is not
 //!
-//! §3.1 makes the packet **header** little-endian (ruling 64), and it
-//! reaches exactly three fields — `sender_index`, `receiver_index` and
-//! `counter`. This timestamp is not one of them: it is a payload, it
-//! rides inside msg1's AEAD-sealed tail, and §3.1 names it as the second
-//! of the rule's three stated exclusions. It is big-endian
-//! **deliberately** — §5.3's strictly-greater test is an ordering, and a
-//! big-endian `ts_secs` orders correctly compared as an octet string.
+//! The packet **headers** are little-endian, and that reaches exactly
+//! three fields: `sender_index`, `receiver_index` and `counter`
+//! (`docs/spec/01-packets.md` PKT-2). This timestamp is not one of them:
+//! it is a payload, sealed inside msg1's AEAD tail. It is big-endian
+//! **deliberately**: the responder's strictly-greater test is an
+//! ordering, and big-endian timestamps order correctly compared as octet
+//! strings.
 //!
-//! Unlike §8.1's varints, this one genuinely *is* observable beside a
-//! little-endian header: the responder decrypts msg1 while still holding
-//! the header bytes. That is why the byte order lives in its own file
-//! with its own heading, and why this module is the only place in
-//! `src/packet/` where an integer's octet order is written by hand.
+//! The responder decrypts msg1 while still holding the little-endian
+//! header bytes, so the two byte orders meet in one place. That is why
+//! this module is the only place in `src/packet/` where an integer's octet
+//! order is written by hand.
 //!
 //! # What is not here
 //!
 //! No clock read, no monotonic forcing, no orphan cap, no `SystemTime`.
-//! §5.3's strictly-greater rule and §17.1's guard both consume this codec
-//! and neither belongs to it; the protocol's one wall-clock read (§16.5)
-//! is not made in the packet layer. This module encodes and decodes, and
+//! The initiator's strictly-increasing rule and the responder's
+//! per-static timestamp guard (`docs/spec/06-admission.md` AD-4) both
+//! consume this codec and neither belongs to it; the wall-clock read is
+//! not made in the packet layer. This module encodes and decodes, and
 //! that is all it does.
 
 use crate::constants;
 
-/// The 12-byte payload carried in msg1's encrypted tail. §5.2.
-///
-/// **Unattested name** — §5.2 names the payload, not a type.
+/// The 12-byte payload carried in msg1's encrypted tail.
 ///
 /// [`Ord`] is derived over `(secs, nanos)` in that field order, which is
-/// chronological order: §5.3's strictly-greater rule and §17.1's guard
-/// both compare timestamps, and this is the comparison they need.
+/// chronological order and the same order as comparing the encoded bytes:
+/// the initiator's strictly-increasing rule and the responder's timestamp
+/// guard both need that comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Msg1Payload {
     /// Seconds since the Unix epoch. **Big-endian on the wire.**

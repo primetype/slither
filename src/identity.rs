@@ -1,71 +1,73 @@
 //! Your static keypair, and the seam that lets it live in hardware.
 //!
-//! [`SoftwareIdentity`] is the in-memory default; implementing
-//! [`Identity`] yourself puts the key behind a Secure Enclave or an HSM.
-//! It is the `I` in §16.4's `core::Endpoint<I: Identity>`.
+//! Every endpoint is built on an [`Identity`]: the long-term static key
+//! peers know you by. Pick one:
 //!
-//! §16.4 parameterises the endpoint core over an identity because "the
-//! mid-state map is typed over `I::Provider`": a parked staged chain owns a
-//! suspended hiss handshake, and that type carries the provider. So the
-//! seam is not "a key" — it is the pair *(provider, static private handle)*
-//! a single handshake consumes.
+//! - [`SoftwareIdentity`]: the key in this process's memory, on any
+//!   classical suite (P-256, P-384, P-521, X25519, X448). Mint one with
+//!   [`SoftwareIdentity::generate`] or load a stored one with
+//!   [`SoftwareIdentity::from_scalar`].
+//! - [`SoftwareKemIdentity`]: the same for the ML-KEM suites; it can only
+//!   generate a key, not import one.
+//! - Your own [`Identity`] implementation: to keep the key in a Secure
+//!   Enclave, an HSM or another provider. Only P-256 has a hardware-key
+//!   provider in hiss (`hiss::provider::apple::AppleSecureEnclave`).
 //!
-//! # Why [`Identity::open`] is a factory
+//! [`Identity::public_static`] is what a peer needs to dial you; publish it
+//! out of band. What must stay secret is the private key, and, for the
+//! software identities, the generator you pass in: it produces every
+//! handshake's ephemeral keys (see [`SoftwareIdentity`]'s notes on seeding).
 //!
-//! Three facts about hiss force it:
+//! # Implementing `Identity`
 //!
-//! 1. Every handshake instance **consumes a provider by value** —
-//!    `IK::initiator(provider, …)` and `IK::responder(provider, …)`.
-//! 2. Each also needs our static private key **by value** — the responder
-//!    at construction, the initiator at `write_message_1`.
-//! 3. `CryptoKeyProvider::PrivateKey` is deliberately **not** `Clone`
-//!    ("secret keys should not be silently duplicated").
+//! [`Identity::open`] is a **factory**, not a key accessor, because of
+//! three facts about hiss:
 //!
-//! An endpoint runs many handshakes at once — up to `INTRO_QUEUE_CAP`
-//! parked mid-states, each of which §17.5 says "holds the endpoint's static
-//! provider". One provider and one key cannot serve them, so the seam mints
-//! a fresh pair per handshake. `&self`, so it can be called while the
-//! introduction queue is borrowed; fallible, because a hardware call can
-//! fail and the alternative is a panic on the accept path.
+//! 1. Every handshake **consumes a provider by value**.
+//! 2. Each also needs our static private key **by value**: the responder at
+//!    construction, the initiator when it writes message 1.
+//! 3. `CryptoKeyProvider::PrivateKey` is deliberately **not** `Clone`.
 //!
-//! Nothing here asks for key *bytes*. That is the whole point: an iOS
-//! Secure Enclave identity returns a retained `SecKey` handle — a refcount
-//! bump, not a copy — so S21's "key material is non-exportable" survives
-//! the seam intact. [`SoftwareIdentity`] does the same in software: each
-//! handshake's key is a handle to the one key it holds.
+//! An endpoint runs many handshakes at once (up to
+//! [`INTRO_QUEUE_CAP`](crate::constants::INTRO_QUEUE_CAP) parked
+//! introductions), so it asks for a fresh *(provider, private-key handle)*
+//! pair per handshake. `open` takes `&self` so it can be called while the
+//! introduction queue is borrowed, and is fallible because a hardware call
+//! can fail (that surfaces as a `Local` error variant, not a panic).
+//!
+//! Nothing here asks for key *bytes*. An iOS Secure Enclave identity
+//! returns a retained `SecKey` handle (a reference-count bump, not a copy),
+//! so a non-exportable key stays non-exportable. [`SoftwareIdentity`] does
+//! the same in software: each handshake gets a handle to the one key.
+//!
+//! When it is called: once per dial attempt on the initiator, and at
+//! `read_identity()` on the responder, never when a message 1 is merely
+//! parked.
 //!
 //! # No `Send`, deliberately
 //!
 //! Neither [`Identity`] nor its associated types carry a `Send` bound, and
 //! none may be added: an enclave-backed key is not `Send`, and a bound here
-//! would exclude the case the seam exists for (S21). `hiss::provider::DhProvider`
-//! itself carries no `Send` bound either, so the requirement is
-//! satisfiable end to end.
+//! would exclude the case the seam exists for. `hiss::provider::DhProvider`
+//! carries no `Send` bound either, so the requirement holds end to end.
 //!
-//! # `DhProviderAsync` is excluded on purpose
+//! # The provider must be synchronous
 //!
-//! A DH suite's provider must be `DhProvider` — the **synchronous**
-//! surface — and `hiss::provider::DhProviderAsync` is deliberately not
-//! accommodated. ([`Identity::Provider`] itself is bounded
-//! on `CryptoKeyProvider` only; the DH stamp's `HandshakeSteps<P>` impl is
-//! what requires `P: DhProvider`, and the KEM stamp's requires
-//! `P: KemProvider`, likewise synchronous.) Three independent reasons, so no one of them lapsing
-//! reopens the question:
+//! A classical suite's provider must implement `DhProvider`, the
+//! **synchronous** surface; `hiss::provider::DhProviderAsync` is not
+//! supported. ([`Identity::Provider`] itself is bounded on
+//! `CryptoKeyProvider` only; the suite's `HandshakeSteps<P>` impl requires
+//! `P: DhProvider`, or `P: KemProvider` on a KEM suite, likewise
+//! synchronous.) Three independent reasons:
 //!
 //! 1. **hiss cannot drive it.** The state machines `noise!` generates are
-//!    bounded `CP: DhProvider<Curve>` at every entry point; an async-only
-//!    backend cannot run an IK handshake through hiss at all.
-//! 2. **§16.4 forbids the shape.** The core's staged verbs are ratified
-//!    *synchronous*. An async DH would make `read_identity` /
-//!    `authenticate` / `accept` return futures inside the core, which is a
-//!    spec change rather than an implementation choice.
-//! 3. **It would reintroduce the very bound this seam exists to avoid.**
-//!    `DhProviderAsync::dh_async` returns `impl Future<Output = …> + Send`
-//!    — a `Send` requirement written into the trait. Accommodating it would
-//!    import `Send` into the one seam built to be free of it.
-//!
-//! Reason 3 is the counter-intuitive one, and it is why "support both
-//! surfaces" is the wrong instinct here.
+//!    bounded `CP: DhProvider<Curve>` at every entry point.
+//! 2. **slither's state machines are synchronous.** An async DH would make
+//!    `read_identity` / `authenticate` / `accept` return futures inside the
+//!    core.
+//! 3. **It would reintroduce `Send`.** `DhProviderAsync::dh_async` returns
+//!    `impl Future<Output = …> + Send`, a `Send` requirement written into
+//!    the trait, on the one seam built to be free of it.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -84,17 +86,16 @@ use rand_core::{CryptoRng, Rng, SeedableRng};
 use crate::packet::{Channel, Handshake, HandshakeSteps};
 pub(crate) mod kem;
 
-// The KEM family's software identity (rulings 291, 296, 298, 303). The
-// module stays crate-private; its three public items are re-exported here,
-// beside their DH counterparts. Working names.
+// The KEM family's software identity. The module stays crate-private; its
+// three public items are re-exported here, beside their DH counterparts.
 pub use self::kem::{SoftwareKem, SoftwareKemIdentity, SoftwareKemProvider};
 
 /// The curve an identity's suite uses: its DH curve, or its ML-KEM
 /// parameter set, as [`Channel::Curve`] says.
 pub type CurveOf<I> = <<I as Identity>::Suite as Channel>::Curve;
 
-/// The static public key type an identity's suite uses — §2.4's canonical
-/// encoding is `AsRef<[u8]>` on it.
+/// The static public key type an identity's suite uses. Its canonical
+/// byte encoding is `AsRef<[u8]>` on it.
 pub type PublicKeyOf<I> = <CurveOf<I> as Curve>::PublicKey;
 
 /// The private-key handle an identity's provider mints.
@@ -102,14 +103,17 @@ pub type PrivateKeyOf<I> = <<I as Identity>::Provider as CryptoKeyProvider<Curve
 
 /// The pre-shared key an identity's suite requires — `()` on every
 /// [`channel!`](crate::channel) suite, [`hiss::psk::Psk`] on a
-/// [`channel_psk!`](crate::channel_psk) one. Ruling 280.
+/// [`channel_psk!`](crate::channel_psk) or
+/// [`kem_channel_psk!`](crate::kem_channel_psk) one.
 pub type PskOf<I> = <<I as Identity>::Suite as Handshake>::Psk;
 
 /// An endpoint's long-term static identity, as a **factory** for the
 /// per-handshake `(provider, static private key)` pair hiss consumes.
 ///
-/// See the [module docs](self) for why this is a factory rather than a key
-/// holder, and for why the asynchronous DH surface is deliberately absent.
+/// Use [`SoftwareIdentity`] or [`SoftwareKemIdentity`] unless the key must
+/// live elsewhere. See the [module docs](self) for how to implement it, why
+/// it is a factory rather than a key holder, and why it has no `Send`
+/// bound.
 pub trait Identity {
     /// The crypto suite this identity's key belongs to.
     ///
@@ -130,7 +134,8 @@ pub trait Identity {
     /// Why [`open`](Identity::open) failed.
     type Error: ::core::error::Error + 'static;
 
-    /// The canonical static public key (§2.4).
+    /// The canonical static public key: the value a peer passes to
+    /// `connect()` to dial you.
     ///
     /// Cheap, cached and infallible: mac1 keying and every identity table
     /// read it, so it must not become a hardware round-trip.
@@ -167,10 +172,19 @@ pub trait Identity {
 
     /// Mint the provider and static-key handle for **one** handshake.
     ///
-    /// Called lazily — at `read_identity()` on the responder path, and once
-    /// per attempt on the initiator path — never at park (§17.5: an
-    /// enclave static would otherwise hold up to 1024 concurrent provider
-    /// handles for packets nobody has looked at yet).
+    /// Called lazily: at `read_identity()` on the responder path, and once
+    /// per attempt on the initiator path, never when a message 1 is parked
+    /// (an enclave static would otherwise hold up to 1024 concurrent
+    /// provider handles for packets nobody has looked at yet).
+    ///
+    /// # Errors
+    ///
+    /// Return an error when the key is unavailable (a locked enclave, a
+    /// hardware fault). slither reports it as a `Local` variant
+    /// ([`ConnectError::Local`](crate::error::ConnectError::Local),
+    /// [`IntroError::Local`](crate::error::IntroError::Local) or
+    /// [`AuthError::Local`](crate::error::AuthError::Local)) and logs your
+    /// error on the `slither::io` trace target.
     fn open(&self) -> Result<(Self::Provider, PrivateKeyOf<Self>), Self::Error>;
 }
 
@@ -203,7 +217,8 @@ mod sealed {
 /// | X448  | `[u8; 56]` | raw RFC 7748 scalar bytes, clamped by hiss at use | yes — any 56 bytes, all-zero included | 178 / 98 |
 ///
 /// The packet lengths are the suite's `INIT_PACKET_LEN` and
-/// `RESP_PACKET_LEN` (§2.3); the curve's public-key size is what moves them.
+/// `RESP_PACKET_LEN` (`docs/spec/01-packets.md` PKT-7); the curve's
+/// public-key size is what moves them.
 ///
 /// **Only P-256 has a hardware-key path in hiss** — the Apple Secure
 /// Enclave provider (`hiss::provider::apple::AppleSecureEnclave`)
@@ -485,8 +500,8 @@ impl SoftwareCurve for X25519 {
 /// [`SoftwareKey`].
 ///
 /// **Not `Clone`, deliberately.** Two copies of one provider would draw
-/// the same ephemerals, and §5.5 requires a completely fresh ephemeral on
-/// every retransmit. What the provider wraps is not API: the generator
+/// the same ephemerals, and every retransmitted initiation must use a
+/// completely fresh one. What the provider wraps is not API: the generator
 /// inside may be replaced without a change to this type's signature.
 pub struct SoftwareProvider {
     inner: EphemeralOnly<ChaCha20Rng>,
@@ -598,9 +613,8 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
     InvalidScalar(#[source] E),
 }
 
-/// The crates.io-only default identity: a static key held in memory, on
-/// the suite's curve — P-256, P-384, P-521, X25519 or X448 (see
-/// [`SoftwareCurve`]).
+/// The default identity: a static key held in memory, on the suite's curve
+/// (P-256, P-384, P-521, X25519 or X448; see [`SoftwareCurve`]).
 ///
 /// The suite's curve fixes the key's type and encoding; its *cipher* and
 /// *hash* stay generic. hiss exposes no generic "import a private key from
@@ -621,9 +635,9 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
 ///
 /// `open()` draws a **fresh 32-byte sub-seed** from `R` and seeds the
 /// handshake's [`SoftwareProvider`] with it.
-/// Cloning `R` into each handshake would be a catastrophe rather than a
-/// convenience: two clones of a seeded RNG produce the *same* ephemeral,
-/// and §5.5 requires a completely fresh ephemeral on every retransmit.
+/// Cloning `R` into each handshake would be a catastrophe: two clones of a
+/// seeded RNG produce the *same* ephemeral, and every retransmitted
+/// initiation must use a completely fresh one.
 /// Drawing a sub-seed advances the parent, so every handshake gets a
 /// distinct stream and a seeded parent still makes the whole sequence
 /// reproducible.
@@ -637,7 +651,7 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
 /// sub-seed `open()` draws. Reproducibility is a **testing** property
 /// here, exactly as
 /// [`EndpointBuilder::rng_seed`](crate::shell::EndpointBuilder::rng_seed) says it
-/// is for §16.6's endpoint RNG — but that one defaults to OS entropy when
+/// is for the endpoint's own RNG, but that one defaults to OS entropy when
 /// the caller says nothing, and this one has no default to fall back to,
 /// because `R` is a constructor argument. The asymmetry is a trap: the
 /// less critical RNG is the one that is safe by default.
@@ -651,9 +665,9 @@ pub enum SoftwareIdentityError<E = hiss::curve::p256::Error> {
 /// - [`from_scalar`](Self::from_scalar) keeps the static safe but still
 ///   feeds every ephemeral. Predict `R` and an initiator's ephemeral
 ///   private key follows, so `es = DH(e_i, S_r)` is computable from public
-///   data alone — which decrypts msg1's static field and its timestamp.
-///   That voids §5.3's stated guarantee that those are *"opaque to any
-///   passive observer"*, and forward secrecy with them. (`ss` still blocks
+///   data alone, which decrypts message 1's static field and its
+///   timestamp. Those are then readable by a passive observer, and lose
+///   forward secrecy. (`ss` still blocks
 ///   a full transcript break, so this is identity and metadata exposure,
 ///   not immediate session compromise.)
 ///
@@ -751,8 +765,8 @@ where
     ///
     /// **`rng` must be seeded from OS entropy in production** — it feeds
     /// every handshake ephemeral this identity produces, and a predictable
-    /// one makes msg1's static field and timestamp readable by a passive
-    /// observer (§5.3). See [the type's note](Self#r-must-be-seeded-from-os-entropy-in-production).
+    /// one makes message 1's static field and timestamp readable by a
+    /// passive observer. See [the type's note](Self#r-must-be-seeded-from-os-entropy-in-production).
     pub fn from_scalar(
         mut scalar: <S::Curve as SoftwareCurve>::Secret,
         rng: R,
@@ -803,8 +817,8 @@ where
     /// use rand_chacha::ChaCha20Rng;
     /// use rand_chacha::rand_core::SeedableRng;
     ///
-    /// // One suite per module (§2.2). The macro names the type; `IK` comes
-    /// // with it, so two invocations in one module collide.
+    /// // One suite per module: the macro also defines a type named `IK`,
+    /// // so two invocations in one module collide.
     /// slither::channel! {
     ///     pub MySuite<P256, ChaChaPoly, Blake2b>;
     /// }

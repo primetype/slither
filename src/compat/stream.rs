@@ -1,26 +1,41 @@
-//! §16.11's `Stream`/`Sink` faces — `feature = "sink"`.
+//! `futures` [`Stream`]s and [`Sink`]s over a connection's verbs. Requires
+//! the `sink` feature.
 //!
-//! Six `Stream`s and two `Sink`s over §16.2's verbs, using
-//! [`futures_core::Stream`] and [`futures_sink::Sink`].
+//! | Constructor | Item | Wraps |
+//! |---|---|---|
+//! | [`Connection::messages`] | `Result<Vec<u8>, ConnectionLost>` | [`Connection::recv_message`] |
+//! | [`Connection::datagrams`] | `Result<Vec<u8>, ConnectionLost>` | [`Connection::recv_datagram`] |
+//! | [`Connection::incoming_bi`] | `Result<BiStream<S>, ConnectionLost>` | [`Connection::accept_bi`] |
+//! | [`Connection::incoming_uni`] | `Result<RecvStream<S>, ConnectionLost>` | [`Connection::accept_uni`] |
+//! | [`Connection::notifications`] | `Result<Notification, ConnectionLost>` | [`Connection::notified`] |
+//! | [`Endpoint::incoming`] | `Intro<I>` | [`Endpoint::accept`] |
+//! | [`Connection::message_sink`] | `Sink<Vec<u8>>` | [`Connection::send_message`] |
+//! | [`Connection::datagram_sink`] | `Sink<Vec<u8>>` | [`Connection::send_datagram`] |
 //!
-//! # The one invariant that governs all of them — **ruling 58, normative**
+//! ```no_run
+//! # async fn demo<S: slither::packet::SessionKeys + 'static>(
+//! #     conn: slither::shell::Connection<S>,
+//! # ) {
+//! use futures_util::StreamExt;
 //!
-//! *"A `Stream` adapter over `recv_message`, `recv_datagram`,
-//! `accept_bi`/`accept_uni` or `notified()` claims **at most one item, and
-//! only from inside `poll_next`**. No prefetch, no read-ahead task, no
-//! intermediate queue."*
+//! let mut msgs = conn.messages().take_while(|r| std::future::ready(r.is_ok()));
+//! while let Some(Ok(msg)) = msgs.next().await {
+//!     println!("{} bytes", msg.len());
+//! }
+//! # }
+//! ```
 //!
-//! §16.4's pull model is precisely what keeps reliable data in the core
-//! until the application takes it (§16.8), and an adapter that claimed ahead
-//! of its consumer would rebuild the unbounded shell queue §10.6 forbids —
-//! **while looking like an ordinary ergonomic convenience**. Concretely,
-//! every `poll_next` below calls its underlying `poll_*` exactly once and
-//! returns what it got: no struct here holds a `VecDeque`, a `Vec<Item>` or
-//! an `Option<Item>` receive slot, and none spawns a task. The one buffer in
-//! the whole of `compat/` is [`MessageSink`]'s single pending slot, and it
-//! exists because `Sink`'s own protocol requires it on the **send** side.
+//! # Back-pressure: one item, only when polled
 //!
-//! # They never end — **ruling 226**
+//! Every `poll_next` below calls its underlying `poll_*` exactly once and
+//! returns what it got. No adapter holds a queue or a receive slot, and
+//! none spawns a task. Until you poll, reliable data stays in the
+//! connection, where flow control bounds it: a consumer that stops polling
+//! stops the peer, instead of growing an unbounded buffer on this side. The
+//! one buffer here is [`MessageSink`]'s single pending payload, which
+//! `Sink`'s protocol requires on the **send** side.
+//!
+//! # They never end
 //!
 //! Every `Result`-carrying face yields `Some(Err(ConnectionLost))` for as
 //! long as it is polled after the connection dies, and **never `None`**.
@@ -28,21 +43,19 @@
 //! re-report the latched death indefinitely, and [`ConnectionLost`] is
 //! `Clone` for exactly that reason — and it keeps the *reason* recoverable,
 //! which a `None` destroys. **A bare `while let Some(_) = s.next().await`
-//! therefore spins**; each type's rustdoc repeats that with the terminating
-//! shape.
+//! therefore spins**; stop on the first error, as above.
 //!
-//! [`Incoming`] is the exception, and not by a different rule: its item is
-//! not a `Result`, and `Endpoint::accept()` already answers `None` for *the
-//! endpoint is closed — the driver has stopped*.
+//! [`Incoming`] is the exception: its item is not a `Result`, and
+//! `Endpoint::accept()` already answers `None` for *the endpoint is closed —
+//! the driver has stopped*.
 //!
-//! # They borrow — **ruling 231**
+//! # They borrow
 //!
-//! Neither [`Connection`] nor [`Endpoint`] is `Clone`, and `Connection`'s
-//! last-handle-drop rule (`close(NO_ERROR, "")`) is load-bearing, so every
-//! adapter borrows its handle and carries a lifetime. The consequence a
-//! consumer meets is that **a borrowed adapter cannot be moved into
-//! `spawn_local`** — the handle moves in and the adapter is built inside the
-//! task. Each type's rustdoc shows that shape.
+//! Neither [`Connection`] nor [`Endpoint`] is `Clone`, and dropping a
+//! connection's last handle performs `close(NO_ERROR, "")`, so every adapter
+//! borrows its handle and carries a lifetime. A borrowed adapter cannot be
+//! moved into `spawn_local`: move the handle in and build the adapter inside
+//! the task. Each type's documentation shows that shape.
 
 use std::fmt;
 use std::pin::Pin;
@@ -66,22 +79,22 @@ use crate::shell::{BiStream, Connection, Endpoint, Intro, Notification, RecvStre
 // `src/shell/connection.rs` and `src/shell/endpoint.rs` need no edit for
 // the faces themselves.
 
-// `S: 'static` is ruling 228's bound, not a new one of this module's: the
+// `S: 'static` is required because the
 // type-erased slot the adapters hold is a `Box<dyn FnMut(u64)>`, whose
 // release closure owns an `Rc` into the connection cell. It restricts nothing
 // that can exist — `EndpointBuilder::build` already requires `I: 'static`,
 // and a `Connection<S>` is only reachable through an `Endpoint<I>`.
 impl<S: SessionKeys + 'static> Connection<S> {
-    /// A [`Stream`] over §9.8's messages — [`recv_message`] as a face.
+    /// A [`Stream`] over messages — [`recv_message`] as a face.
     ///
-    /// # Messages and streams do not mix — **S30, ruling 51**
+    /// # Messages and streams do not mix
     ///
     /// `messages()` and [`incoming_uni()`](Self::incoming_uni) **draw from
-    /// the same supply** and must not both be used on one connection. §9.8's
-    /// sugar rides auto-managed unidirectional streams and **the wire
+    /// the same supply** and must not both be used on one connection.
+    /// Messages ride auto-managed unidirectional streams and **the wire
     /// carries no discriminator**, so nothing can tell a "message" from an
-    /// application's own uni stream. Mixing them is **normatively a
-    /// programming error**, not a race you can win by being careful.
+    /// application's own uni stream (`docs/spec/09-streams.md` ST-6). Mixing
+    /// them is a programming error, not a race you can win by being careful.
     ///
     /// The safe and unsafe shapes look alike at the call site, which is why
     /// this is written down: if you want both objects and streams on one
@@ -89,7 +102,7 @@ impl<S: SessionKeys + 'static> Connection<S> {
     /// [`open_bi`](Self::open_bi)/[`incoming_bi()`](Self::incoming_bi),
     /// which are a separate supply.
     ///
-    /// # It never ends — ruling 226
+    /// # It never ends
     ///
     /// After the connection dies this yields `Some(Err(..))` for as long as
     /// it is polled, so **`while let Some(_) = msgs.next().await` spins**:
@@ -99,7 +112,7 @@ impl<S: SessionKeys + 'static> Connection<S> {
     /// while let Some(Ok(msg)) = msgs.next().await { /* … */ }
     /// ```
     ///
-    /// # It borrows — ruling 231
+    /// # It borrows
     ///
     /// ```text
     /// tokio::task::spawn_local(async move {   // the `Connection` moves in
@@ -116,13 +129,13 @@ impl<S: SessionKeys + 'static> Connection<S> {
         }
     }
 
-    /// A [`Stream`] over §11's unreliable datagrams —
+    /// A [`Stream`] over unreliable datagrams —
     /// [`recv_datagram`](Self::recv_datagram) as a face.
     ///
     /// Datagrams are a separate supply from messages and from streams, so
     /// this composes with any of the others.
     ///
-    /// # It never ends — ruling 226
+    /// # It never ends
     ///
     /// ```text
     /// let mut dgrams = conn.datagrams().take_while(|r| ready(r.is_ok()));
@@ -132,7 +145,7 @@ impl<S: SessionKeys + 'static> Connection<S> {
     /// A bare `while let Some(_) = dgrams.next().await` **spins** once the
     /// connection is dead.
     ///
-    /// # It borrows — ruling 231
+    /// # It borrows
     ///
     /// ```text
     /// tokio::task::spawn_local(async move {   // the `Connection` moves in
@@ -151,9 +164,9 @@ impl<S: SessionKeys + 'static> Connection<S> {
     /// [`accept_bi`](Self::accept_bi) as a face. FIFO, in open order.
     ///
     /// This is the safe companion to [`messages()`](Self::messages): bidi
-    /// streams are a different supply from §9.8's sugar, so the two compose.
+    /// streams are a different supply from messages, so the two compose.
     ///
-    /// # It never ends — ruling 226
+    /// # It never ends
     ///
     /// ```text
     /// let mut streams = conn.incoming_bi().take_while(|r| ready(r.is_ok()));
@@ -163,7 +176,7 @@ impl<S: SessionKeys + 'static> Connection<S> {
     /// A bare `while let Some(_) = streams.next().await` **spins** once the
     /// connection is dead.
     ///
-    /// # It borrows — ruling 231
+    /// # It borrows
     ///
     /// ```text
     /// tokio::task::spawn_local(async move {      // the `Connection` moves in
@@ -181,20 +194,20 @@ impl<S: SessionKeys + 'static> Connection<S> {
     /// A [`Stream`] over peer-opened unidirectional streams —
     /// [`accept_uni`](Self::accept_uni) as a face. FIFO, in open order.
     ///
-    /// # Messages and streams do not mix — **S30, ruling 51**
+    /// # Messages and streams do not mix
     ///
     /// `incoming_uni()` and [`messages()`](Self::messages) **draw from the
-    /// same supply** and must not both be used on one connection. §9.8's
-    /// messages *are* auto-managed unidirectional streams and **the wire
-    /// carries no discriminator**, so a peer's message and a peer's uni
-    /// stream are the same bytes: whichever face claims one first gets it.
-    /// Mixing them is **normatively a programming error**.
+    /// same supply** and must not both be used on one connection. Messages
+    /// *are* auto-managed unidirectional streams and **the wire carries no
+    /// discriminator**, so a peer's message and a peer's uni stream are the
+    /// same bytes: whichever face claims one first gets it. Mixing them is a
+    /// programming error.
     ///
     /// The safe and unsafe shapes look alike at the call site. If you want
     /// both, take objects from `messages()` and streams from
     /// [`incoming_bi()`](Self::incoming_bi).
     ///
-    /// # It never ends — ruling 226
+    /// # It never ends
     ///
     /// ```text
     /// let mut streams = conn.incoming_uni().take_while(|r| ready(r.is_ok()));
@@ -204,7 +217,7 @@ impl<S: SessionKeys + 'static> Connection<S> {
     /// A bare `while let Some(_) = streams.next().await` **spins** once the
     /// connection is dead.
     ///
-    /// # It borrows — ruling 231
+    /// # It borrows
     ///
     /// ```text
     /// tokio::task::spawn_local(async move {       // the `Connection` moves in
@@ -219,10 +232,10 @@ impl<S: SessionKeys + 'static> Connection<S> {
         }
     }
 
-    /// A [`Stream`] over §16.2's [`Notification`]s —
+    /// A [`Stream`] over the connection's [`Notification`]s —
     /// [`notified`](Self::notified) as a face.
     ///
-    /// # It never ends — ruling 226
+    /// # It never ends
     ///
     /// ```text
     /// let mut events = conn.notifications().take_while(|r| ready(r.is_ok()));
@@ -232,7 +245,7 @@ impl<S: SessionKeys + 'static> Connection<S> {
     /// A bare `while let Some(_) = events.next().await` **spins** once the
     /// connection is dead.
     ///
-    /// # It borrows — ruling 231
+    /// # It borrows
     ///
     /// ```text
     /// tokio::task::spawn_local(async move {        // the `Connection` moves in
@@ -247,19 +260,20 @@ impl<S: SessionKeys + 'static> Connection<S> {
         }
     }
 
-    /// A [`Sink`] over §9.8's messages —
+    /// A [`Sink`] over messages —
     /// [`send_message`](Self::send_message) as a face.
     ///
     /// It holds **at most one** pending `Vec<u8>`, because `Sink`'s protocol
     /// requires it: `start_send` may not block and `send_message` is
     /// `async`. That single slot is the only buffer in the whole of
-    /// `compat/`, and it is on the **send** side, so ruling 58 — which is
-    /// about claiming ahead of a *consumer* — is untouched.
+    /// `compat`, and it is on the **send** side. `poll_ready` returns
+    /// `Pending` until the previous payload has been accepted, so a writer
+    /// is slowed to the rate the connection admits.
     ///
     /// [`poll_close`](Sink::poll_close) **does not close the connection**;
     /// see its own note.
     ///
-    /// # It borrows — ruling 231
+    /// # It borrows
     ///
     /// ```text
     /// tokio::task::spawn_local(async move {   // the `Connection` moves in
@@ -275,17 +289,17 @@ impl<S: SessionKeys + 'static> Connection<S> {
         }
     }
 
-    /// A [`Sink`] over §11's unreliable datagrams —
+    /// A [`Sink`] over unreliable datagrams —
     /// [`send_datagram`](Self::send_datagram) as a face.
     ///
     /// It buffers **nothing**: `send_datagram` is synchronous and never
-    /// waits (§11.3's send queue is bounded at 64 with a drop-oldest
-    /// discipline, so pressure evicts rather than blocking), so
+    /// waits (the send queue is bounded, with a drop-oldest discipline, so
+    /// pressure evicts rather than blocking), so
     /// `poll_ready` is always `Ready` and `start_send` does the whole of the
     /// work. There is no waker slot here because there is nothing to park
     /// on.
     ///
-    /// # It borrows — ruling 231
+    /// # It borrows
     ///
     /// ```text
     /// tokio::task::spawn_local(async move {    // the `Connection` moves in
@@ -299,13 +313,8 @@ impl<S: SessionKeys + 'static> Connection<S> {
 }
 
 impl<I: Identity> Endpoint<I> {
-    /// A [`Stream`] over §6.2's introductions —
+    /// A [`Stream`] over incoming connection attempts ([`Intro`]s) —
     /// [`accept`](Self::accept) as a face.
-    ///
-    /// **[ruling 229]** §16.11's list of `Stream`/`Sink` faces named seven,
-    /// none of them the endpoint's, and this is the eighth — added rather
-    /// than the plan's face being struck, because ruling 58 governs it
-    /// identically and nothing in §16.11 wanted it excluded.
     ///
     /// # This one *does* end
     ///
@@ -314,7 +323,7 @@ impl<I: Identity> Endpoint<I> {
     /// stopped"*. So `while let Some(intro) = incoming.next().await` is the
     /// correct shape here, and does not spin.
     ///
-    /// # Dropping it with a request outstanding is §6.2's silent reject
+    /// # Dropping it with a request outstanding may reject one attempt silently
     ///
     /// The adapter holds one outstanding request between polls. Dropping it
     /// in the instant the driver handed an introduction over drops that
@@ -325,7 +334,7 @@ impl<I: Identity> Endpoint<I> {
     /// Costs **0 DH** per item: an `Intro` is msg1's parked bytes and its
     /// source, nothing more.
     ///
-    /// # It borrows — ruling 231
+    /// # It borrows
     ///
     /// ```text
     /// tokio::task::spawn_local(async move {     // the `Endpoint` moves in
@@ -347,7 +356,7 @@ impl<I: Identity> Endpoint<I> {
 
 /// The [`Stream`] returned by [`Connection::messages`].
 ///
-/// **Never ends** (ruling 226): after the connection dies it yields
+/// **Never ends**: after the connection dies it yields
 /// `Some(Err(ConnectionLost))` for as long as it is polled, so a bare
 /// `while let Some(_) = s.next().await` **spins**. Compose the terminating
 /// shape:
@@ -356,13 +365,13 @@ impl<I: Identity> Endpoint<I> {
 /// let mut msgs = conn.messages().take_while(|r| ready(r.is_ok()));
 /// ```
 ///
-/// **Borrows** its [`Connection`] (ruling 231), so it cannot be moved into
+/// **Borrows** its [`Connection`], so it cannot be moved into
 /// `spawn_local`; move the `Connection` in and build it inside the task.
 pub struct Messages<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     /// Held for the adapter's whole life and released on drop — the whole of
-    /// the underlying verb's cancel-safety, and the reason ruling 228 boxes
-    /// the release closure so this field can be named.
+    /// the underlying verb's cancel-safety. The release closure is boxed so
+    /// this field's type can be named.
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
 }
 
@@ -370,7 +379,7 @@ impl<S: SessionKeys> Stream for Messages<'_, S> {
     type Item = Result<Vec<u8>, ConnectionLost>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        // Ruling 58: one call, one item, and nothing kept.
+        // One call, one item, and nothing kept.
         let this = self.get_mut();
         this.conn.poll_recv_message(cx, this.slot.key()).map(Some)
     }
@@ -378,9 +387,9 @@ impl<S: SessionKeys> Stream for Messages<'_, S> {
 
 /// The [`Stream`] returned by [`Connection::datagrams`].
 ///
-/// **Never ends** (ruling 226) — a bare `while let Some(_)` **spins**; use
-/// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]
-/// (ruling 231): move the `Connection` into `spawn_local` and build this
+/// **Never ends** — a bare `while let Some(_)` **spins**; use
+/// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]:
+/// move the `Connection` into `spawn_local` and build this
 /// inside the task.
 pub struct Datagrams<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
@@ -398,9 +407,9 @@ impl<S: SessionKeys> Stream for Datagrams<'_, S> {
 
 /// The [`Stream`] returned by [`Connection::incoming_bi`].
 ///
-/// **Never ends** (ruling 226) — a bare `while let Some(_)` **spins**; use
-/// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]
-/// (ruling 231): move the `Connection` into `spawn_local` and build this
+/// **Never ends** — a bare `while let Some(_)` **spins**; use
+/// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]:
+/// move the `Connection` into `spawn_local` and build this
 /// inside the task.
 pub struct IncomingBi<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
@@ -418,12 +427,12 @@ impl<S: SessionKeys> Stream for IncomingBi<'_, S> {
 
 /// The [`Stream`] returned by [`Connection::incoming_uni`].
 ///
-/// **Never ends** (ruling 226) — a bare `while let Some(_)` **spins**; use
-/// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]
-/// (ruling 231): move the `Connection` into `spawn_local` and build this
+/// **Never ends** — a bare `while let Some(_)` **spins**; use
+/// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]:
+/// move the `Connection` into `spawn_local` and build this
 /// inside the task.
 ///
-/// **S30 / ruling 51:** this and [`Connection::messages`] draw from the same
+/// This and [`Connection::messages`] draw from the same
 /// supply and must not both be used on one connection.
 pub struct IncomingUni<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
@@ -441,9 +450,9 @@ impl<S: SessionKeys> Stream for IncomingUni<'_, S> {
 
 /// The [`Stream`] returned by [`Connection::notifications`].
 ///
-/// **Never ends** (ruling 226) — a bare `while let Some(_)` **spins**; use
-/// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]
-/// (ruling 231): move the `Connection` into `spawn_local` and build this
+/// **Never ends** — a bare `while let Some(_)` **spins**; use
+/// `.take_while(|r| ready(r.is_ok()))`. **Borrows** its [`Connection`]:
+/// move the `Connection` into `spawn_local` and build this
 /// inside the task.
 pub struct Notifications<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
@@ -470,15 +479,14 @@ impl<S: SessionKeys> Stream for Notifications<'_, S> {
 /// `while let Some(intro) = incoming.next().await` is correct here and does
 /// not spin.
 ///
-/// It holds a `oneshot::Receiver` rather than a boxed in-flight future
-/// (**ruling 229**), which is what keeps it `Unpin` and keeps the adapter
-/// clear of the cost §16.3 names as the thing ruling 53 exists to avoid.
+/// It holds a `oneshot::Receiver` rather than a boxed in-flight future,
+/// which keeps it `Unpin` and free of a per-item allocation.
 ///
-/// **Dropping it with a request outstanding may drop one `Intro`** — §6.2's
+/// **Dropping it with a request outstanding may drop one `Intro`** — a
 /// silent reject, *"the documented meaning of dropping a staged object, not
-/// a loss"*.
+/// a loss"*: the initiator retransmits.
 ///
-/// **Borrows** its [`Endpoint`] (ruling 231).
+/// **Borrows** its [`Endpoint`].
 pub struct Incoming<'a, I: Identity> {
     endpoint: &'a Endpoint<I>,
     /// The outstanding request, between polls. `Unpin`, so this adapter is.
@@ -489,8 +497,8 @@ impl<I: Identity> Stream for Incoming<'_, I> {
     type Item = Intro<I>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        // Ruling 58 holds here too: at most one introduction is claimed, and
-        // only from inside this call.
+        // At most one introduction is claimed, and only from inside this
+        // call.
         let this = self.get_mut();
         this.endpoint.poll_accept(cx, &mut this.pending)
     }
@@ -505,9 +513,9 @@ impl<I: Identity> Stream for Incoming<'_, I> {
 /// Holds **at most one** pending payload — `Sink`'s protocol requires it,
 /// because `start_send` may not block while
 /// [`Connection::send_message`] is `async`. That slot is the only buffer in
-/// `compat/`, and it is on the send side.
+/// `compat`, and it is on the send side.
 ///
-/// **Borrows** its [`Connection`] (ruling 231).
+/// **Borrows** its [`Connection`].
 pub struct MessageSink<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
     slot: WakerSlot<Box<dyn FnMut(u64)>>,
@@ -571,11 +579,12 @@ impl<S: SessionKeys> Sink<Vec<u8>> for MessageSink<'_, S> {
 ///
 /// Buffers **nothing**: [`Connection::send_datagram`] is synchronous, so
 /// `start_send` does the whole of the work and `poll_ready` is always
-/// `Ready`. §11.1 promises nothing about a datagram beyond its entering the
-/// queue — no delivery, no ordering, no retransmission — and this face
-/// promises exactly as much.
+/// `Ready`. A datagram is promised nothing beyond entering the send queue —
+/// no delivery, no ordering, no retransmission
+/// (`docs/spec/11-datagrams.md` DG-1) — and this face promises exactly as
+/// much.
 ///
-/// **Borrows** its [`Connection`] (ruling 231).
+/// **Borrows** its [`Connection`].
 pub struct DatagramSink<'a, S: SessionKeys> {
     conn: &'a Connection<S>,
 }
@@ -607,8 +616,7 @@ impl<S: SessionKeys> Sink<Vec<u8>> for DatagramSink<'_, S> {
 // `Debug`, for all eight
 // ═══════════════════════════════════════════════════════════════════════
 //
-// **[RATIFIED 2026/08/18 — ruling 259(v)]** Rust API guideline C-DEBUG:
-// every public type is `Debug`. All eight are written by hand rather than
+// Rust API guideline C-DEBUG: every public type is `Debug`. All eight are written by hand rather than
 // derived, for two reasons, both of which apply to every one of them.
 //
 // 1. Most hold a [`WakerSlot`], whose payload here is a
@@ -616,7 +624,7 @@ impl<S: SessionKeys> Sink<Vec<u8>> for DatagramSink<'_, S> {
 //    not compile.
 // 2. A derive on a generic type emits `impl<S: SessionKeys + Debug>`, so the
 //    impl would silently vanish for any suite whose type is not itself
-//    `Debug` — and §16.2's surface must be `Debug` for *every* suite.
+//    `Debug` — and the public surface must be `Debug` for *every* suite.
 //
 // The output is the shape the rest of the crate already uses (`Endpoint`,
 // `SendStream`, `Connection`): the type's name, whatever is cheap and
@@ -658,7 +666,7 @@ impl<I: Identity> fmt::Debug for Incoming<'_, I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Whether a request is outstanding is the one thing worth seeing
         // here: it is what decides whether dropping this adapter may drop
-        // an `Intro` — §6.2's silent reject.
+        // an `Intro` (a silent reject).
         f.debug_struct("Incoming")
             .field("request_outstanding", &self.pending.is_some())
             .finish_non_exhaustive()

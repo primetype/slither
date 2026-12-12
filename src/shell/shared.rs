@@ -1,4 +1,4 @@
-//! The shell's shared state — §16.3's `Rc<RefCell<_>>` cell, the command
+//! The shell's shared state: the `Rc<RefCell<_>>` cell, the command
 //! channel, and the waker map.
 //!
 //! Nothing here decides anything. It is the plumbing [`driver`] and the
@@ -32,8 +32,8 @@ use crate::packet::SessionKeys;
 /// The instant every mutating core call is given.
 ///
 /// **`tokio::time::Instant`, converted — never `std::time::Instant::now()`.**
-/// §16.10 requires the whole protocol to be drivable on tokio's paused
-/// clock, and a core fed a real `Instant` while the driver sleeps on a
+/// The whole protocol must be drivable on tokio's paused clock, and a core
+/// fed a real `Instant` while the driver sleeps on a
 /// virtual one has two clocks. The cores compare instants only against each
 /// other, so one source is all that is needed — and this is it, for the
 /// driver and for every handle-side mutating verb alike.
@@ -45,11 +45,10 @@ pub(crate) fn now() -> std::time::Instant {
 /// own entry instead of accumulating one per poll, and so a **dropped**
 /// future removes exactly its own.
 ///
-/// This is §16.8's "quinn pattern" in its smallest useful form: slice 3
-/// needs it only for `closed()` and `accept()`, and slice 4's per-stream
-/// blocked-readers / blocked-writers maps are the same type keyed by
+/// The same type serves `closed()`, `accept()` and the per-stream
+/// blocked-readers / blocked-writers maps, which are keyed by
 /// [`StreamRef`] — **not** `StreamId`, which a tie-break can renumber at
-/// install (§16.8, ruling 117).
+/// install.
 #[derive(Debug, Default)]
 pub(crate) struct Wakers {
     next: u64,
@@ -98,8 +97,8 @@ impl Wakers {
 
     /// How many futures are parked here.
     ///
-    /// §16.8's bound made assertable for the sets that have no per-handle
-    /// `Drop` to point at — see
+    /// Makes the bound on waker sets assertable for the sets that have no
+    /// per-handle `Drop` to point at — see
     /// [`ConnCell::sugar_waker_entries`](ConnCell::sugar_waker_entries).
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -114,8 +113,8 @@ impl Wakers {
     ///
     /// # Why this hands the wakers back instead of waking them
     ///
-    /// This used to be a `wake_all(&mut self)` that called `Waker::wake`
-    /// on the spot. Its only caller — `Driver::latch` — reaches it through
+    /// Waking on the spot would be unsound here. The caller —
+    /// `Driver::latch` — reaches this through
     /// a live `RefCell::borrow_mut` of the [`ConnCell`], and **a `Waker` is
     /// application-supplied**: `wake()` runs whatever the consumer's
     /// executor does, and an executor that polls a ready task inline
@@ -123,11 +122,9 @@ impl Wakers {
     /// takes that same borrow. `already mutably borrowed` inside the
     /// driver task, from a consumer doing nothing wrong. Returning the
     /// wakers makes the borrow-then-wake order the only order the type
-    /// permits, rather than a rule a caller has to remember.
-    ///
-    /// tokio's own wakers only push to a run queue, so nothing in this
-    /// crate's tests could reach it — which is precisely why it had to be
-    /// closed by construction and not by argument.
+    /// permits, rather than a rule a caller has to remember. (tokio's own
+    /// wakers only push to a run queue, so the crate's tests cannot reach
+    /// the re-entrant case: it is closed by construction.)
     #[must_use = "the wakers must be woken after the cell borrow ends (§16.8)"]
     pub(crate) fn take_all(&mut self) -> Vec<Waker> {
         std::mem::take(&mut self.parked).into_values().collect()
@@ -136,7 +133,7 @@ impl Wakers {
 
 /// A waker-map slot owned by one future, released on drop.
 ///
-/// The `async fn` forms in §16.2 are `poll_fn` over a `poll_*`, which has
+/// The `async fn` forms are `poll_fn` over a `poll_*`, which has
 /// nowhere to put cleanup; this guard is where it goes. Dropping a
 /// `closed()` future therefore leaves the map exactly as it found it, which
 /// is the whole of that verb's cancel-safety.
@@ -161,30 +158,30 @@ impl<F: FnMut(u64)> Drop for WakerSlot<F> {
     }
 }
 
-/// One connection's shell-side cell: §16.3's `Rc<RefCell<_>>` data path.
+/// One connection's shell-side cell: the `Rc<RefCell<_>>` data path.
 ///
 /// It holds the connection **core** as well as the shell bookkeeping,
-/// because §16.3 puts `close()` on the handle side of the seam: the handle
-/// borrows this, calls `core.close(now, …)` — which seals synchronously
-/// (§16.7) — marks the cell dirty and wakes the driver, which drains
+/// because `close()` runs on the handle side of the seam: the handle
+/// borrows this, calls `core.close(now, …)` — which seals synchronously —
+/// marks the cell dirty and wakes the driver, which drains
 /// `poll_output()` to `Timeout` and performs the I/O.
 pub(crate) struct ConnCell<S: SessionKeys> {
     /// The sans-io core. `None` once the driver has released the
-    /// connection, which happens **after** §16.4's `Retired` (ruling 81).
+    /// connection, which happens **after** the core's `Retired` output.
     pub(crate) core: Option<CoreConnection<S>>,
-    /// §5.6's anchor — what `remote_address()` reads.
+    /// The anchor: what `remote_address()` reads.
     ///
-    /// In the cell rather than in the handle because slice 7's roaming
-    /// (§7.3) moves it; `remote_static` and `session_id` do not move for a
-    /// connection's life (§7.8 — one session per connection, no rekey
-    /// swap), so those live in the handle and keep answering after §15.2's
-    /// linger has dropped the session.
+    /// In the cell rather than in the handle because roaming moves it;
+    /// `remote_static` and `session_id` do not move for a connection's life
+    /// (one session per connection, no rekey swap), so those live in the
+    /// handle and keep answering after the linger has dropped the session.
     pub(crate) remote_address: SocketAddr,
-    /// Ruling 46's latch. `Some` once §16.4's `Closed(_)` has been drained.
+    /// The close latch. `Some` once the core's `Closed(_)` output has been
+    /// drained.
     pub(crate) closed: Option<ConnectionLost>,
     /// Everyone awaiting the latch.
     pub(crate) closed_wakers: Wakers,
-    /// §16.2's notification slots — one per kind, filled by slice 7.
+    /// The notification slots, one per kind.
     pub(crate) notifications: NotificationSlots,
     /// Everyone parked in [`notified()`](super::Connection::notified).
     ///
@@ -198,32 +195,32 @@ pub(crate) struct ConnCell<S: SessionKeys> {
     /// Set by any handle-side mutating borrow; cleared by the driver when
     /// it drains.
     pub(crate) dirty: bool,
-    /// How many handles point at this cell — `Connection`, and since
-    /// **ruling 115** `SendStream`, `RecvStream` and `BiStream` too. The
-    /// last one out performs §16.2's `close(NO_ERROR, "")` — unless it is
-    /// also the last handle in the process (ruling 88).
+    /// How many handles point at this cell: `Connection`, `SendStream`,
+    /// `RecvStream` and `BiStream`. The last one out performs
+    /// `close(NO_ERROR, "")` — unless it is also the last handle in the
+    /// process.
     pub(crate) handles: usize,
-    /// §16.8's blocked-readers map: one entry per live
+    /// The blocked-readers map: one entry per live
     /// [`RecvStream`](super::RecvStream), created by that handle and removed
     /// by its `Drop`.
     ///
-    /// **Keyed by [`StreamRef`], never `StreamId`** (ruling 117): a
-    /// `StreamId` is fixed by an opener parity that §6.7's tie-break can
-    /// invert, so a map keyed by it would need rekeying at every install and
+    /// **Keyed by [`StreamRef`], never `StreamId`**: a
+    /// `StreamId` is fixed by an opener parity that the simultaneous-dial
+    /// tie-break can invert, so a map keyed by it would need rekeying at every install and
     /// a park that straddled one would look up a key that no longer exists.
     pub(crate) blocked_readers: BTreeMap<StreamRef, Wakers>,
-    /// §16.8's blocked-writers map, on the same terms.
+    /// The blocked-writers map, on the same terms.
     pub(crate) blocked_writers: BTreeMap<StreamRef, Wakers>,
-    /// §16.2's `SendStream::acked()` waiters — **ruling 47**, one entry per
+    /// `SendStream::acked()` waiters: one entry per
     /// live [`SendStream`](super::SendStream), on
     /// [`blocked_writers`](Self::blocked_writers)' terms exactly: created by
     /// that handle's constructor, removed by its `Drop`, keyed by
-    /// [`StreamRef`] and never by `StreamId` (ruling 117).
+    /// [`StreamRef`] and never by `StreamId`.
     ///
     /// Woken by `ConnEvent::StreamFinished` and `ConnEvent::StreamReset`,
     /// and by the death latch.
     pub(crate) blocked_ackers: BTreeMap<StreamRef, Wakers>,
-    /// Which send halves have reached §9.7's `DataRecvd` — the latch
+    /// Which send halves have reached `DataRecvd` — the latch
     /// `SendStream::acked()` answers from.
     ///
     /// # Why a latch and not the event alone
@@ -234,8 +231,8 @@ pub(crate) struct ConnCell<S: SessionKeys> {
     /// parked, and the application calls `acked()` afterwards. That is not
     /// an unlikely interleaving — it is `write; finish; acked()` whenever
     /// the ACK beats the application to the call, which on a paused clock
-    /// is *most* of the time. Ruling 135 needs it too: the ACK and the
-    /// peer's CLOSE can arrive in one driver pass, and the fact that the
+    /// is *most* of the time. The ACK and the
+    /// peer's CLOSE can also arrive in one driver pass, and the fact that the
     /// transfer completed has to outlive the latch that says the
     /// connection did not.
     ///
@@ -245,32 +242,31 @@ pub(crate) struct ConnCell<S: SessionKeys> {
     /// [`blocked_ackers`](Self::blocked_ackers) holds that stream's slot —
     /// i.e. only while a handle that could ask exists — and the handle's
     /// `Drop` removes both. Without that gate this map would grow once per
-    /// finished stream for the connection's life, which for §9.8's message
+    /// finished stream for the connection's life, which for message
     /// streams is once per message.
     pub(crate) finished_senders: BTreeSet<StreamRef>,
-    /// §9.8's **peer**-emitted reset, latched per stream — **ruling 165**.
+    /// The **peer**-emitted reset, latched per stream.
     ///
-    /// The mirror of ruling 121's receive-side latch, and it exists for the
-    /// same reason. `SendHalf::is_terminal()` is true for a peer-reset half,
+    /// The mirror of the receive-side reset latch. `SendHalf::is_terminal()`
+    /// is true for a peer-reset half,
     /// so the next ACK frees it through `on_ack_range` and emits
     /// `StreamFinished` — after which `write` answers `Finished` and
-    /// `acked()` answers `Ok(())` for a stream **the peer destroyed**. That
-    /// is ruling 121's misreport with the sign flipped, in its most damaging
-    /// form: an application waiting for delivery confirmation is told its
-    /// data arrived when it was discarded. §16.2 requires `acked()` to
-    /// return `Reset(code)` for exactly this case.
+    /// `acked()` answers `Ok(())` for a stream **the peer destroyed**: an
+    /// application waiting for delivery confirmation would be told its
+    /// data arrived when it was discarded. `acked()` returns `Reset(code)`
+    /// for exactly this case.
     ///
     /// Filled by the driver from `ConnEvent::StreamReset`, which carries the
     /// code and fires **before** any ACK can free the half. Removed when the
     /// handle drops, so the map is bounded by live handles.
     pub(crate) peer_resets: BTreeMap<StreamRef, u64>,
-    /// §16.2's `Connection::acked()` waiters — rulings 47 and 54.
+    /// `Connection::acked()` waiters.
     ///
     /// `closed_wakers`' sibling and not a per-`StreamRef` map: the verb is
     /// a **connection-level snapshot**, so every waiter re-polls on any
     /// change to any stream's settledness.
     pub(crate) settled_wakers: Wakers,
-    /// `open_bi`/`open_uni` futures parked on §10.4's cumulative limit,
+    /// `open_bi`/`open_uni` futures parked on the cumulative stream limit,
     /// indexed by `Dir::slot()`.
     ///
     /// An array and not a map: `Dir` has exactly two values, so this is
@@ -279,26 +275,26 @@ pub(crate) struct ConnCell<S: SessionKeys> {
     /// `accept_bi`/`accept_uni` futures parked on an empty unclaimed queue.
     /// Same shape, same reason.
     pub(crate) stream_acceptors: [Wakers; 2],
-    /// §9.8's `recv_message()` futures parked with nothing complete to
+    /// `recv_message()` futures parked with nothing complete to
     /// claim.
     ///
     /// Woken by `ConnEvent::MessageReadable` and by **the death latch**, via
     /// [`take_all_stream_wakers`](Self::take_all_stream_wakers).
     ///
-    /// Not a per-`StreamRef` map: §9.8 surfaces no stream handle, so there
+    /// Not a per-`StreamRef` map: messages surface no stream handle, so there
     /// is no key an application could hold and nothing to bound such a map
     /// by. One set per connection, exactly like
     /// [`settled_wakers`](Self::settled_wakers).
     pub(crate) message_readers: Wakers,
-    /// §11's `recv_datagram()` futures parked on an empty receive queue.
+    /// `recv_datagram()` futures parked on an empty receive queue.
     /// Woken by `ConnEvent::DatagramReadable` and by the death latch.
     pub(crate) datagram_readers: Wakers,
-    /// §9.8's `send_message()` futures parked on §10.4's stream allowance or
-    /// §10.3's connection credit.
+    /// `send_message()` futures parked on the stream allowance or
+    /// the connection credit.
     ///
     /// **One set for both conditions**, and woken by three sources:
     /// `ConnEvent::StreamsAvailable { dir: Dir::Uni }`,
-    /// `ConnEvent::SendCreditAvailable` (ruling 150's new event) and the
+    /// `ConnEvent::SendCreditAvailable` and the
     /// death latch. A waiter re-polls and re-asks the core, so a wake is
     /// never a promise that admission will now succeed — which is what lets
     /// the two conditions share a set.
@@ -309,12 +305,11 @@ impl<S: SessionKeys> ConnCell<S> {
     /// A fresh cell around an installed core.
     ///
     /// `dirty` starts `true`: the core has been mutated by whatever built
-    /// it, and §16.4's drain contract is discharged by the driver's next
-    /// pass.
+    /// it, and its outputs are drained by the driver's next pass.
     ///
     /// A constructor rather than two struct literals in [`driver`], because
-    /// §16.8's waker maps grow a field per slice and a literal per call site
-    /// is a place to forget one.
+    /// the waker maps are many and a literal per call site is a place to
+    /// forget one.
     ///
     /// [`driver`]: super::driver
     pub(crate) fn new(core: CoreConnection<S>, remote_address: SocketAddr) -> Self {
@@ -341,8 +336,8 @@ impl<S: SessionKeys> ConnCell<S> {
         }
     }
 
-    /// Record §9.7's `DataRecvd` for `r`, and hand back the waiters to be
-    /// woken **outside** the borrow (finding F10).
+    /// Record `DataRecvd` for `r`, and hand back the waiters to be
+    /// woken **outside** the borrow.
     ///
     /// The latch is written only when [`blocked_ackers`] holds `r`'s
     /// slot — see [`finished_senders`] for why that gate is what bounds
@@ -367,7 +362,7 @@ impl<S: SessionKeys> ConnCell<S> {
     }
 
     /// Sweep every stream waker parked in this cell, handing them back to be
-    /// woken **after** the borrow ends (§16.8, finding F10).
+    /// woken **after** the borrow ends.
     ///
     /// `closed_wakers` is deliberately **not** in here: its caller
     /// ([`Driver::latch`](super::driver::Driver)) takes it under the same
@@ -381,10 +376,9 @@ impl<S: SessionKeys> ConnCell<S> {
         for wakers in self.blocked_writers.values_mut() {
             woken.extend(wakers.take_all());
         }
-        // Ruling 128's *"parking is never permitted on a dead
-        // connection"* reaches both `acked()` verbs: neither can resolve
-        // from anything but the latch once the connection is gone, so
-        // both must be woken to see it.
+        // Parking is never permitted on a dead connection: neither
+        // `acked()` verb can resolve from anything but the latch once the
+        // connection is gone, so both must be woken to see it.
         for wakers in self.blocked_ackers.values_mut() {
             woken.extend(wakers.take_all());
         }
@@ -395,9 +389,9 @@ impl<S: SessionKeys> ConnCell<S> {
         for wakers in &mut self.stream_acceptors {
             woken.extend(wakers.take_all());
         }
-        // Slice 6's three. Ruling 147's defect verbatim if any is omitted —
-        // *"a verb parked there when the connection dies is woken by
-        // nothing"* — and all three are reachable from a dead connection:
+        // The message and datagram waiters. If any is omitted, a verb
+        // parked there when the connection dies is woken by nothing — and
+        // all three are reachable from a dead connection:
         // `recv_message`/`recv_datagram` park only after the core has
         // handed back nothing, and `send_message` parks on credit that a
         // dead peer will never grant.
@@ -410,7 +404,7 @@ impl<S: SessionKeys> ConnCell<S> {
     /// How many per-`StreamRef` waker-map entries exist, in
     /// `(readers, writers)` order.
     ///
-    /// The pin for §16.8's bound (working rule 9): these two maps are keyed
+    /// The pin for the bound on waker maps: these two maps are keyed
     /// by a value the **application** controls, so "bounded" is not
     /// assertable from the outside and a build that never inserts satisfies
     /// any upper bound for free. A test parks, asserts non-zero, drops the
@@ -420,15 +414,13 @@ impl<S: SessionKeys> ConnCell<S> {
         (self.blocked_readers.len(), self.blocked_writers.len())
     }
 
-    /// How many futures are parked in §9.8's and §11's three slots, in
+    /// How many futures are parked in the message and datagram slots, in
     /// `(message readers, datagram readers, message senders)` order.
     ///
-    /// **Additive, and deliberately not folded into
-    /// [`stream_waker_entries`]**: that accessor's arity is already named by
-    /// tests this slice does not own, and widening it would red them for a
-    /// reason unrelated to what they assert.
+    /// Deliberately not folded into [`stream_waker_entries`]: that
+    /// accessor's arity is named by existing tests.
     ///
-    /// The pin it exists for is the one `LocalSet` hides (`PLAN-6.md` §9):
+    /// The pin it exists for is the one `LocalSet` hides:
     /// `run_until` re-polls its body on any local-task wake, so a build that
     /// never wired `MessageReadable` to [`message_readers`] can still pass a
     /// `.await`-based wakeup test, woken incidentally by the driver.
@@ -449,7 +441,7 @@ impl<S: SessionKeys> ConnCell<S> {
 /// Remove one handle's waker from a per-`StreamRef` map, and remove the
 /// entry itself once it is empty.
 ///
-/// §16.8's map is keyed by a value the application controls, so what bounds
+/// The map is keyed by a value the application controls, so what bounds
 /// it has to be stated. Three things do, and the argument needs all three:
 ///
 /// 1. **per-waker** — `Wakers::unpark` on the handle's own key, so a
@@ -459,14 +451,14 @@ impl<S: SessionKeys> ConnCell<S> {
 ///    disciplinary: neither [`SendStream`](super::SendStream) nor
 ///    [`RecvStream`](super::RecvStream) is `Clone`, so there is exactly one
 ///    owner of each entry and its lifetime is exactly that handle's. The
-///    maps are therefore bounded by the number of **live stream handles** —
-///    §10.4's cumulative limit — not by the number of streams the
-///    connection has ever opened;
+///    maps are therefore bounded by the number of **live stream handles**
+///    (capped by the cumulative stream limit), not by the number of
+///    streams the connection has ever opened;
 /// 3. **per-wake** — `Wakers::take_all` clears the inner set, so a
 ///    woken-and-never-re-parked stream leaves an empty `Wakers` rather than
 ///    a stale one.
 ///
-/// *What state does (2) assume (working rule 12)?* That the handles are not
+/// (2) assumes that the handles are not
 /// `Clone` and that `BiStream::split` yields one of each, never two. If
 /// either is ever relaxed, (2) fails and these maps need reference counting.
 pub(crate) fn release_waker_slot(map: &mut BTreeMap<StreamRef, Wakers>, r: StreamRef, key: u64) {
@@ -483,13 +475,13 @@ pub(crate) fn release_waker_slot(map: &mut BTreeMap<StreamRef, Wakers>, r: Strea
 ///
 /// [`Connection::acked`]: super::Connection::acked
 ///
-/// # Why this needs a wake source `CONTRACT-5b.md` does not name
+/// # Why this is a wake source of its own
 ///
-/// The contract wakes `settled_wakers` on `ConnEvent::StreamFinished`,
+/// `settled_wakers` is woken on `ConnEvent::StreamFinished`,
 /// `ConnEvent::StreamReset` and the death latch. Those three do not cover
-/// the case §16.2 states in terms — *"`acked()` terminates on a live
-/// connection even while a bulk stream is still being written"*. A stream
-/// with no FIN never reaches §9.7's `DataRecvd`, so it emits **no**
+/// the case where `acked()` must terminate on a live
+/// connection even while a bulk stream is still being written. A stream
+/// with no FIN never reaches `DataRecvd`, so it emits **no**
 /// `StreamFinished` however much of it is acknowledged, and the snapshot
 /// the verb took can become settled with no event of any kind behind it.
 ///
@@ -501,7 +493,7 @@ pub(crate) fn release_waker_slot(map: &mut BTreeMap<StreamRef, Wakers>, r: Strea
 /// 2. the send half freed at `DataRecvd`/`ResetRecvd`, or its whole entry
 ///    removed — also inbound, and covered by the `StreamFinished` arm too;
 /// 3. a **local** reset, which `SendHalf::settled_to` counts as settled
-///    (§16.2: *"acknowledged **or abandoned by a reset**"*) —
+///    (acknowledged **or abandoned by a reset**) —
 ///    [`SendStream::reset`](super::SendStream::reset) and that handle's
 ///    `Drop`, the other caller.
 ///
@@ -509,21 +501,19 @@ pub(crate) fn release_waker_slot(map: &mut BTreeMap<StreamRef, Wakers>, r: Strea
 /// again if nothing changed. Missing one is not — it is a verb that never
 /// resolves, which is the failure `acked()` exists to prevent.
 pub(crate) fn wake_settled<S: SessionKeys>(cell: &RefCell<ConnCell<S>>) {
-    // Taken inside the borrow, woken outside it (§16.8, finding F10).
+    // Taken inside the borrow, woken outside it.
     let woken = cell.borrow_mut().settled_wakers.take_all();
     for waker in woken {
         waker.wake();
     }
 }
 
-/// Seal `close(code, reason)` on a connection cell and mark it dirty
-/// (§15.2, §16.7).
+/// Seal `close(code, reason)` on a connection cell and mark it dirty.
 ///
 /// Shared by [`Connection`](super::Connection)'s `close()` and its
-/// last-handle `Drop` **and** by the stream handles' `Drop`, which since
-/// ruling 115 can be the last handle to a connection. One implementation,
-/// because two would be two places to get §16.7's seal-then-signal order
-/// wrong.
+/// last-handle `Drop` **and** by the stream handles' `Drop`, which can be
+/// the last handle to a connection. One implementation, because two would
+/// be two places to get the seal-then-signal order wrong.
 pub(crate) fn close_now<S: SessionKeys>(
     shell: &Rc<dyn ShellLink>,
     cell: &RefCell<ConnCell<S>>,
@@ -539,7 +529,7 @@ pub(crate) fn close_now<S: SessionKeys>(
                 cell.dirty = true;
                 true
             }
-            // The driver has already released the core — §15.2's linger
+            // The driver has already released the core — the linger
             // expired, or the connection was never installed. There is
             // nothing left to seal with.
             None => false,
@@ -553,7 +543,7 @@ pub(crate) fn close_now<S: SessionKeys>(
 /// What a [`Connection`](super::connection::Connection) handle needs from
 /// the shell, with the identity type erased.
 ///
-/// §16.2 writes a bare `Connection`, and §16.4's core is parameterised by
+/// The core connection is parameterised by
 /// the **suite** (`core::Connection<C: SessionKeys>`) — not by the identity,
 /// which is a statement about where *our own* private key lives and has
 /// nothing to do with the session. So the shell's handle is
@@ -561,10 +551,9 @@ pub(crate) fn close_now<S: SessionKeys>(
 /// the identity-parameterised [`Shell`] travel through this trait instead
 /// of through a type parameter.
 pub(crate) trait ShellLink {
-    /// Release one handle; `true` if it was the last in the process
-    /// (§16.3, ruling 88).
+    /// Release one handle; `true` if it was the last in the process.
     fn release(&self) -> bool;
-    /// §16.3: every mutating borrow ends by marking the connection dirty
+    /// Every mutating borrow ends by marking the connection dirty
     /// and waking the driver.
     fn mark_dirty(&self, id: ConnectionId);
     /// Count one more handle.
@@ -585,12 +574,12 @@ impl<I: Identity> ShellLink for Shell<I> {
     }
 }
 
-/// The application-facing notification set (§16.2, ruling 46).
+/// The application-facing notification set.
 ///
 /// Deliberately **not** a mirror of `core::ConnEvent`, which is
 /// `pub(crate)` and reaches no application: `StreamReadable`,
 /// `MessageReadable` and the rest are already served by the blocking verbs,
-/// *"and duplicating them would give two ways to learn the same thing."*
+/// and duplicating them would give two ways to learn the same thing.
 ///
 /// # What bounds this list
 ///
@@ -598,22 +587,22 @@ impl<I: Identity> ShellLink for Shell<I> {
 /// belongs here iff it is **a fact about the connection that no verb can
 /// deliver**. `AddressMoved` is the peer having moved — no verb of the
 /// application's is waiting on it, and `remote_address()` answers *where*
-/// without ever saying *when*. `Contested` and `ContestCleared` are §7.5's
-/// probe going out and being answered — a policy decision the transport
-/// took on the application's behalf, with the connection's effective
-/// passive-keepalive verdict hanging off it. Everything else §16.4 emits
-/// either wakes a parked verb or is the death, which is `closed()`'s.
+/// without ever saying *when*. `Contested` and `ContestCleared` are the
+/// contested-connection probe going out and being answered — a policy
+/// decision the transport took on the application's behalf, with the
+/// connection's effective passive-keepalive verdict hanging off it.
+/// Everything else the core emits either wakes a parked verb or is the
+/// death, which is `closed()`'s.
 ///
-/// `#[non_exhaustive]`, so a later wire line may add a kind without a
+/// `#[non_exhaustive]`, so a later version may add a kind without a
 /// breaking change.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notification {
-    /// §7.3's roam committed: the peer's address moved.
+    /// A roam committed: the peer's address moved.
     ///
     /// Fires only where **the peer** moved. Our own rebind changes nothing
-    /// about where we send, so it is invisible here — S19's acceptance is
-    /// entirely peer-side.
+    /// about where we send, so it is invisible here.
     ///
     /// When two roams are unclaimed the pair is **merged**: `from` is the
     /// oldest unclaimed anchor and `to` the newest, so it always describes
@@ -624,9 +613,9 @@ pub enum Notification {
         /// The anchor it moved to.
         to: SocketAddr,
     },
-    /// §7.5's contested-connection probe went out.
+    /// The contested-connection probe went out.
     ///
-    /// **Never at the mark** (ruling 46's FAB-6): §7.3's budget can hold
+    /// **Never at the mark**: the probe budget can hold
     /// the probe, and the mark emits nothing while it does. An ACK covering
     /// the probe floor must arrive within the connection's effective
     /// passive-keepalive interval of *this* instant or the connection ends
@@ -635,42 +624,39 @@ pub enum Notification {
     Contested,
     /// That mark cleared — an ACK covered the probe floor.
     ///
-    /// Emitted **only where `Contested` was** (ruling 176). A mark that
+    /// Emitted **only where `Contested` was**. A mark that
     /// clears while still pending cancels its probe and emits neither, so
     /// this never arrives unmatched.
     ContestCleared,
 }
 
-/// §16.2's per-kind notification retention: **one slot per kind, never a
-/// queue**.
+/// Per-kind notification retention: **one slot per kind, never a
+/// queue**. There is no bound to configure because there is nothing to
+/// bound.
 ///
-/// > *"There is no bound to configure because there is nothing to bound"*
-/// > (§17.5).
-///
-/// O(1) in space and time. An implementer who reaches for a `VecDeque` has
-/// rebuilt the unbounded intermediate queue §10.6 forbids — and ruling 58's
-/// *"an adapter never claims ahead of its consumer"* is the same rule from
-/// the other end: [`take_oldest`](Self::take_oldest) hands over **one**
-/// item, and only from inside a `poll`.
+/// O(1) in space and time. Reaching for a `VecDeque` would rebuild an
+/// unbounded intermediate queue — and an adapter must never claim ahead of
+/// its consumer, which is the same rule from the other end:
+/// [`take_oldest`](Self::take_oldest) hands over **one** item, and only
+/// from inside a `poll`.
 ///
 /// # Generations, and why the newest write takes one
 ///
 /// Pending notifications of different kinds are handed over in **generation
-/// order** (§16.4's ordering rule), so each slot carries the generation of
-/// the write that filled it.
+/// order**, so each slot carries the generation of the write that filled
+/// it.
 ///
-/// **[ruling 185]** A second write to an occupied slot takes the slot **and
+/// A second write to an occupied slot takes the slot **and
 /// the new generation**. With no drain in between,
 /// `Contested`(g1) → `ContestCleared`(g2) → `Contested`(g3) then hands over
 /// as *cleared, then contested* = "contested now". Keeping the old
 /// generation would hand over *contested, then cleared* = **"cleared now",
 /// the exact inverse of the truth** — reporting a contested connection as
-/// healthy, which is the one error S11 exists to prevent.
+/// healthy, which is the one error notifications exist to prevent.
 ///
-/// A slot may be rewritten any number of times. Ruling 41's collapse bounds
-/// *marks* to one at a time; that is a statement about marks and not about
-/// slots, and ruling 175 makes `Contested` → `ContestCleared` → `Contested`
-/// ordinary traffic.
+/// A slot may be rewritten any number of times: at most one mark is
+/// pending at a time, but that bounds *marks*, not slots, and
+/// `Contested` → `ContestCleared` → `Contested` is ordinary traffic.
 #[derive(Debug, Default)]
 pub(crate) struct NotificationSlots {
     /// Merged: **oldest unclaimed `from`, newest `to`**.
@@ -688,12 +674,12 @@ impl NotificationSlots {
         generation
     }
 
-    /// Record §7.3's roam, merging with an unclaimed one.
+    /// Record a roam, merging with an unclaimed one.
     pub(crate) fn address_moved(&mut self, from: SocketAddr, to: SocketAddr) {
         let generation = self.bump();
         match &mut self.address_moved {
-            // *"so the pair always describes the net move since the
-            // application last looked"* — the oldest `from` is kept and only
+            // So the pair always describes the net move since the
+            // application last looked: the oldest `from` is kept and only
             // the destination advances.
             Some((_, unclaimed_to)) => *unclaimed_to = to,
             None => self.address_moved = Some((from, to)),
@@ -701,19 +687,20 @@ impl NotificationSlots {
         self.address_moved_gen = generation;
     }
 
-    /// Record §7.5's probe transmission.
+    /// Record the probe transmission.
     pub(crate) fn contested(&mut self) {
         self.contested = Some(self.bump());
     }
 
-    /// Record §7.5's mark clearing.
+    /// Record the mark clearing.
     pub(crate) fn contest_cleared(&mut self) {
         self.contest_cleared = Some(self.bump());
     }
 
     /// Claim the oldest unclaimed notification, or `None`.
     ///
-    /// **One item per call**, which is the whole of ruling 58 at this seam.
+    /// **One item per call**: the adapter never claims ahead of its
+    /// consumer.
     pub(crate) fn take_oldest(&mut self) -> Option<Notification> {
         let candidates = [
             self.address_moved.map(|_| self.address_moved_gen),
@@ -742,25 +729,24 @@ impl NotificationSlots {
     }
 }
 
-/// A `Connecting`'s resolution slot (§16.2).
+/// A `Connecting`'s resolution slot.
 pub(crate) enum PendingOutcome<I: Identity> {
-    /// §5.5's train is running.
+    /// The handshake attempt is still running.
     Waiting,
     /// Established: the `Connection` handle the driver built, waiting to be
     /// handed over.
     Ready(super::connection::Connection<I::Suite>),
-    /// §5.5's give-up, or a local failure (ruling 72).
+    /// The attempt gave up, or failed locally.
     Failed(ConnectError),
 }
 
 /// The slot a `Connecting` and the driver share.
 ///
 /// It is an `Rc<RefCell<_>>` of its own rather than an entry in
-/// [`ShellState`] because §16.8's resolution has to be readable by a future
+/// [`ShellState`] because the resolution has to be readable by a future
 /// that may be polled at any time, and the driver writes it from the other
-/// side of the seam. It no longer carries the [`ConnectionId`]: ruling 90
-/// mints that synchronously in `connect()`, so the `Connecting` owns it
-/// outright.
+/// side of the seam. It does not carry the [`ConnectionId`]: `connect()`
+/// mints that synchronously, so the `Connecting` owns it outright.
 pub(crate) struct PendingSlot<I: Identity> {
     pub(crate) outcome: PendingOutcome<I>,
     pub(crate) waker: Option<Waker>,
@@ -798,7 +784,7 @@ impl<I: Identity> PendingSlot<I> {
 ///   connection side.
 /// * **dropping the previous outcome.** A `PendingOutcome::Ready` owns a
 ///   [`Connection`](super::connection::Connection), whose `Drop` takes
-///   `ConnCell`'s borrow *and* may stop the driver (ruling 88). Today
+///   `ConnCell`'s borrow *and* may stop the driver. Today
 ///   every driver-side path takes `record.slot` out before resolving, so
 ///   the previous outcome is always `Waiting` and the drop is free — a
 ///   property of the current call sites, not of this function, which is
@@ -814,28 +800,28 @@ pub(crate) fn resolve_slot<I: Identity>(
     }
 }
 
-/// The shell state every handle reads synchronously (§16.8) and the driver
+/// The shell state every handle reads synchronously and the driver
 /// writes.
 pub(crate) struct ShellState<I: Identity> {
-    /// §16.4's endpoint core.
+    /// The endpoint core.
     ///
     /// It lives in the shared cell — not privately in the driver — so that
-    /// §6.2's `Intro::source()` and `Intro::sender_index()` are **live
-    /// reads** of the parked entry. Ruling 71 makes that load-bearing: §5.5
-    /// mints a new random index on every retransmit, and §6.3's dedup
-    /// replaces a same-source entry **without re-surfacing it**, so a value
-    /// cached when the introduction was handed over is stale the moment the
-    /// peer retransmits. Nothing else reads it from a handle: every
-    /// **mutating** endpoint verb is a driver round-trip, because §6.2
-    /// requires the DH to land on the driver task (§16.3, ruling 53).
+    /// `Intro::source()` and `Intro::sender_index()` are **live
+    /// reads** of the parked entry. That is load-bearing: the initiator
+    /// mints a new random index on every retransmit, and the admission
+    /// dedup replaces a same-source entry **without re-surfacing it**, so a
+    /// value cached when the introduction was handed over is stale the
+    /// moment the peer retransmits. Nothing else reads it from a handle:
+    /// every **mutating** endpoint verb is a driver round-trip, because
+    /// the DH must land on the driver task.
     pub(crate) endpoint: crate::core::Endpoint<I>,
     /// How many handles — `Endpoint`, `Connecting`, `Connection` — exist.
     ///
-    /// Staged objects are deliberately **not** counted: §16.3 is explicit
-    /// that "a staged object's verb is a round-trip to a driver it does not
-    /// keep alive", which is why `IntroError`/`AuthError`/`AcceptError` all
-    /// carry `EndpointDropped` and `ConnectError` does not (ruling 62). Nor
-    /// is a `closed()` future: it "owns nothing and merely observes".
+    /// Staged objects are deliberately **not** counted: a staged object's
+    /// verb is a round-trip to a driver it does not keep alive, which is why
+    /// `IntroError`/`AuthError`/`AcceptError` all carry `EndpointDropped`
+    /// and `ConnectError` does not. Nor is a `closed()` future: it owns
+    /// nothing and merely observes.
     pub(crate) handles: usize,
     /// Set once the driver has returned. Every verb answers from it rather
     /// than hanging.
@@ -847,34 +833,32 @@ pub(crate) struct ShellState<I: Identity> {
 const HANDLE_DRAIN_BOUND: usize = 100_000;
 
 impl<I: Identity> ShellState<I> {
-    /// §16.4's drain contract, discharged on the **handle** side.
+    /// The drain contract, discharged on the **handle** side.
     ///
-    /// "Every mutating call is followed by draining `poll_output()` to the
-    /// terminal `Timeout`" (§16.4), and ruling 90 puts two mutating endpoint
-    /// calls on a handle:
+    /// Every mutating core call is followed by draining `poll_output()` to
+    /// the terminal `Timeout`, and two mutating endpoint calls run on a
+    /// handle:
     ///
     /// * [`Endpoint::connect`](super::Endpoint::connect) →
     ///   `core::Endpoint::mint_pending`, and
     /// * `Connecting::drop` → `core::Endpoint::handle_connection_event(..,
-    ///   Retired)`, ruling 50's cancel.
+    ///   Retired)`, the cancel.
     ///
     /// **Both are 0 DH and both emit nothing**, so this loop terminates on
     /// its first pop and the deadline it returns is the one the driver would
     /// read. The `debug_assert` is the pin for "emit nothing", and it is not
     /// decoration: were one of them ever to emit, popping here would
-    /// *destroy* the output — the silent-CLOSE-loss shape of finding 4 in
-    /// `.slices/03-skeleton/FIXES-3b.md`. The assert turns that into a named
-    /// failure in every debug build, which is every `cargo test`.
+    /// *destroy* the output, silently losing a CLOSE. The assert turns that
+    /// into a named failure in every debug build, which is every
+    /// `cargo test`.
     ///
     /// The driver is woken by the command each of those verbs sends
     /// afterwards, so it re-serves and re-reads the deadline regardless;
     /// nothing here is load-bearing for liveness.
     ///
-    /// **Ruling 262 names this the surviving looping-and-popping arm**:
-    /// `driver.rs`'s two same-shaped destroy-arms were removed because a
-    /// popping verb was used only to read a value; this one is left
-    /// untouched because it actually **processes** what it pops (the
-    /// `debug_assert` above), not merely discards it.
+    /// This loop pops outputs only because it checks each one (the
+    /// `debug_assert` above); a loop that popped merely to discard or to
+    /// read a value would destroy outputs and does not belong here.
     pub(crate) fn drain_endpoint(&mut self) {
         for _ in 0..HANDLE_DRAIN_BOUND {
             match self.endpoint.poll_output() {
@@ -950,7 +934,7 @@ impl<I: Identity> Shell<I> {
         let _ = self.commands.send(command);
     }
 
-    /// Count one more handle (§16.3's driver lifetime).
+    /// Count one more handle (the driver's lifetime follows the count).
     pub(crate) fn acquire(&self) {
         self.state.borrow_mut().handles += 1;
     }
@@ -958,7 +942,7 @@ impl<I: Identity> Shell<I> {
     /// Release one handle, and tell the driver when it was the last.
     ///
     /// Returns whether the process has now let go of everything — the test
-    /// ruling 88 turns on.
+    /// for stopping the driver.
     pub(crate) fn release(&self) -> bool {
         let last = {
             let mut state = self.state.borrow_mut();
@@ -985,14 +969,14 @@ impl<I: Identity> Shell<I> {
 
 /// A verb, on its way to the driver task.
 ///
-/// Every variant is either a §6.2 round-trip (a `oneshot` reply, because
-/// §16.3 requires the DH to land on the driver) or a one-way signal.
+/// Every variant is either a round-trip (a `oneshot` reply, because
+/// the DH must land on the driver) or a one-way signal.
 pub(crate) enum Command<I: Identity> {
-    /// §16.2's `connect()`. **One-way** — rulings 87 and 90: the verb is not
+    /// `connect()`. **One-way**: the verb is not
     /// `async`, so there is no reply to await; `mint_pending` already
-    /// answered §16.1's NONE/PENDING/LIVE test out of the endpoint core's
+    /// answered the none/pending/live test out of the endpoint core's
     /// own static map, and already minted `id` and `core`. What is left for
-    /// the driver is §6.1's two initiator DH — `start_attempt` — plus the
+    /// the driver is the two initiator DH — `start_attempt` — plus the
     /// shell-side bookkeeping that goes with them.
     ///
     /// The core is **boxed**. A `core::Connection` is ~680 bytes and every
@@ -1007,57 +991,55 @@ pub(crate) enum Command<I: Identity> {
         remote_static: PublicKeyOf<I>,
         slot: Rc<RefCell<PendingSlot<I>>>,
     },
-    /// Ruling 50: a `Connecting` was dropped.
+    /// A `Connecting` was dropped.
     ///
-    /// Carries the [`ConnectionId`] because ruling 90's `mint_pending`
-    /// minted it **synchronously**, inside the `connect()` that returned the
+    /// Carries the [`ConnectionId`] because `mint_pending` minted it
+    /// **synchronously**, inside the `connect()` that returned the
     /// `Connecting` — so by the time anything can drop one, the id exists.
-    /// Before ruling 90 it could not: the id was minted on the driver, and
-    /// on a paused clock the driver may not have run since, so this variant
-    /// had to carry the slot instead.
     ///
     /// The core-side retirement is **not** this command's job — it already
     /// happened, in `Connecting::drop` itself. This releases the driver's
     /// own record.
     Cancel(ConnectionId),
-    /// §16.2's `accept()`. The reply carries a fully built [`Intro`], so a
-    /// cancelled `accept()` drops one — which is §6.2's silent reject, the
+    /// `accept()`. The reply carries a fully built [`Intro`], so a
+    /// cancelled `accept()` drops one — which is a silent reject, the
     /// documented meaning of dropping a staged object, rather than a leak.
     ///
     /// [`Intro`]: super::staged::Intro
     Accept(oneshot::Sender<super::staged::Intro<I>>),
-    /// §6.2's stage 1.
+    /// Staged verb, stage 1: read the claimed identity.
     ReadIdentity(IntroId, oneshot::Sender<Result<PublicKeyOf<I>, IntroError>>),
-    /// §6.2's stage 2.
+    /// Staged verb, stage 2: authenticate.
     ///
     /// Carries the **pre-shared key** — `()` on an `IK` suite, and the
-    /// application's per-peer choice on a `channel_psk!` one (ruling 280).
+    /// application's per-peer choice on a `channel_psk!` one.
     /// It travels with the verb rather than living on the endpoint
     /// precisely so the responder can select it *using the claimed static
-    /// it has already paid one `es` for*; §6.2's typestate is what
-    /// guarantees that static is in the application's hand by now.
+    /// it has already paid one `es` for*; the staged typestate guarantees
+    /// that static is in the application's hand by now.
     Authenticate(
         IntroId,
         crate::identity::PskOf<I>,
         oneshot::Sender<Result<(PublicKeyOf<I>, Timestamp), AuthError>>,
     ),
-    /// §6.2's stage 3. Carries the proven static from the `Proven` handle:
-    /// §16.4's `accept()` hands back `(ConnectionId, Connection)` and the
-    /// endpoint core exposes no per-connection static accessor, so the
-    /// value travels with the verb that proved it.
+    /// Staged verb, stage 3: accept. Carries the proven static from the
+    /// `Proven` handle: the core's accept hands back
+    /// `(ConnectionId, Connection)` and the endpoint core exposes no
+    /// per-connection static accessor, so the value travels with the verb
+    /// that proved it.
     AcceptChain(
         IntroId,
         PublicKeyOf<I>,
         oneshot::Sender<Result<super::connection::Connection<I::Suite>, AcceptError>>,
     ),
-    /// Dropping a staged object at any stage (§6.2, ruling 48).
+    /// Dropping a staged object at any stage.
     Reject(IntroId),
-    /// §16.3: a handle mutated a connection cell. The driver drains it to
+    /// A handle mutated a connection cell. The driver drains it to
     /// `Timeout` and performs the I/O.
     Dirty(ConnectionId),
-    /// The last handle went away (§16.3, §15.4's endpoint-dropped row).
+    /// The last handle went away.
     HandlesGone,
-    /// The KEM family's verbs (slice S10; crate-private, provisional names).
+    /// The KEM family's verbs.
     Kem(super::kem_accept::KemCommand<I>),
 }
 
@@ -1088,11 +1070,11 @@ mod notification_slots_tests {
         assert_eq!(slots.take_oldest(), None, "one slot, not a queue");
     }
 
-    /// **[ruling 185]** With no drain in between,
+    /// With no drain in between,
     /// `Contested` → `ContestCleared` → `Contested` hands over as *cleared,
     /// then contested* — "contested now". Keeping the first generation on
-    /// the rewritten slot inverts that into "cleared now", which is the one
-    /// error S11 exists to prevent.
+    /// the rewritten slot inverts that into "cleared now", which would
+    /// report a contested connection as healthy.
     #[test]
     fn a_rewritten_slot_takes_the_new_generation() {
         let mut slots = NotificationSlots::default();
@@ -1126,7 +1108,7 @@ mod notification_slots_tests {
     }
 
     /// Retention is O(1): a storm of marks occupies exactly the same space
-    /// as one, which is what makes §17.5's *"nothing to bound"* true.
+    /// as one, which is what makes "nothing to bound" true.
     #[test]
     fn a_storm_of_marks_occupies_one_slot() {
         let mut slots = NotificationSlots::default();

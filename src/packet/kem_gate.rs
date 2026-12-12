@@ -1,25 +1,22 @@
-//! Ruling 288 item 3 and ruling 289's length gate — §3.1's pre-AEAD gate
-//! for a KEM endpoint.
+//! The pre-AEAD gate for a KEM endpoint (`docs/spec/01-packets.md` PKT-1,
+//! lengths in PKT-7).
 //!
-//! A KEM endpoint admits exactly `{INIT_FRAG, RESP_FRAG, DATA}` (ruling 288
-//! item 3); every other type byte — the DH family's `0x01` and `0x02`, the
-//! reserved `0x04` and `0x05`, every code from `0x08` up — is a silent drop
-//! before mac1 and before any work. A fragment is accepted only at the
-//! **exact** length its suite's parameter set and its own `frag_index`
-//! prescribe, and a `frag_index` at or above the count is a drop (ruling
-//! 289 items 2 and 4).
+//! A KEM endpoint admits exactly `{INIT_FRAG, RESP_FRAG, DATA}`; every
+//! other type byte (the DH family's `0x01` and `0x02`, the reserved `0x04`
+//! and `0x05`, every code from `0x08` up) is a silent drop before mac1 and
+//! before any work. A fragment is accepted only at the **exact** length its
+//! suite's parameter set and its own `frag_index` prescribe, and a
+//! `frag_index` at or above the count is a drop.
 //!
 //! **"Silent" is complete**, as for the DH gate in [`super`]: no error, no
-//! `tracing` event, no counter (ruling 67).
+//! `tracing` event, no counter.
 //!
-//! # The DH gate is untouched
+//! # Separate from the DH gate
 //!
-//! [`classify`](super::classify) is not edited and does not call this
-//! module; a DH endpoint's admitted set stays `{0x01, 0x02, 0x03}` (ruling
-//! 288 item 3: *"the DH endpoint's type gate does not change"*). The Data
-//! arm below is therefore written again rather than factored out of
-//! `classify`, so that the DH gate's text does not move; the two arms are
-//! required to agree byte for byte.
+//! [`classify`](super::classify) does not call this module; a DH
+//! endpoint's admitted set is `{0x01, 0x02, 0x03}`. The Data arm below is
+//! written again rather than shared with `classify`, and the two arms must
+//! agree byte for byte.
 //!
 //! **Crate-private**, and nothing on the DH path calls it.
 
@@ -29,18 +26,14 @@ use super::kem_suite::{init_frag_len, resp_frag_len};
 use super::{DataHeader, unpack};
 use crate::constants::{self, kem};
 
-/// A datagram that survived a KEM endpoint's §3.1 gate. Ruling 288 item 3,
-/// ruling 289.
+/// A datagram that survived a KEM endpoint's gate ([`classify_kem`]).
 ///
 /// Borrowed throughout, as [`Inbound`](super::Inbound) is: every slice
 /// points into the caller's datagram. `preimage` and `ad` are the received
 /// bytes verbatim, never a re-encode of a decoded header.
-///
-/// **Unattested name** — the rulings describe the gate, not a result type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KemInbound<'a> {
     /// An `INIT_FRAG` at exactly the length its `frag_index` prescribes.
-    /// Ruling 289.
     InitFrag {
         /// The decoded 7-byte header.
         header: InitFragHeader,
@@ -50,12 +43,11 @@ pub(crate) enum KemInbound<'a> {
         /// [`MAC1_LEN`](crate::constants::MAC1_LEN) bytes — header **and**
         /// chunk, tag excluded.
         preimage: &'a [u8],
-        /// The trailing mac1 tag. Not verified here: verification before
-        /// buffering is a later slice's, on the responder's own key.
+        /// The trailing mac1 tag. Not verified here: the responder verifies
+        /// it on its own key before buffering the fragment.
         mac1: &'a [u8],
     },
     /// A `RESP_FRAG` at exactly the length its `frag_index` prescribes.
-    /// Ruling 289.
     RespFrag {
         /// The decoded 11-byte header.
         header: RespFragHeader,
@@ -67,8 +59,8 @@ pub(crate) enum KemInbound<'a> {
         /// The trailing mac1 tag, keyed on the initiator's static.
         mac1: &'a [u8],
     },
-    /// A Data packet: `PKT_DATA` is common to both families (ruling 288
-    /// item 2), and its rule here is exactly the DH gate's.
+    /// A Data packet: `PKT_DATA` is common to both families, and its rule
+    /// here is exactly the DH gate's.
     Data {
         /// The decoded 14-byte header.
         header: DataHeader,
@@ -81,11 +73,10 @@ pub(crate) enum KemInbound<'a> {
     },
 }
 
-/// §3.1's pre-AEAD gate for a KEM endpoint of suite `K`: classify a
-/// received datagram, or drop it. Ruling 288 item 3, ruling 289's length
-/// gate.
+/// The pre-AEAD gate for a KEM endpoint of suite `K`: classify a received
+/// datagram, or drop it.
 ///
-/// `None` **is** the drop: no error, no trace, no counter (ruling 67).
+/// `None` **is** the drop: no error, no trace, no counter.
 ///
 /// # Order
 ///
@@ -100,7 +91,7 @@ pub(crate) enum KemInbound<'a> {
 /// unchecked index, no `unreachable!` — a panic in the DoS gate is a worse
 /// failure than a dropped packet.
 pub(crate) fn classify_kem<K: Channel>(dgram: &[u8]) -> Option<KemInbound<'_>> {
-    // 1. Oversize. Type-independent, so it comes first (§3.5).
+    // 1. Oversize. Type-independent, so it comes first.
     if dgram.len() > constants::MAX_DATAGRAM {
         return None;
     }
@@ -161,7 +152,7 @@ pub(crate) fn classify_kem<K: Channel>(dgram: &[u8]) -> Option<KemInbound<'_>> {
         }
 
         constants::PKT_DATA => {
-            // Exactly `classify`'s rule: §3.4's tag-only keepalive is the
+            // Exactly `classify`'s rule: the tag-only keepalive is the
             // minimum, and telling it apart is post-AEAD work.
             if dgram.len() < constants::DATA_HEADER_LEN + constants::AEAD_TAG_LEN {
                 return None;

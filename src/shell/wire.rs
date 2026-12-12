@@ -1,70 +1,55 @@
-//! The datagram substrate seam — `SPEC.md` §16.3.
+//! The datagram substrate an endpoint runs over: the [`Wire`] trait.
 
 use std::net::SocketAddr;
 
-/// The datagram substrate an endpoint runs over. §16.3, ratified
-/// 2026/08/14 (ruling 49).
+/// The datagram substrate an endpoint runs over.
 ///
-/// # Normative properties
+/// slither implements it for `tokio::net::UdpSocket` (on every target
+/// except wasm). Implement it yourself for your own socket options, a
+/// dual-stack or per-interface arrangement, a tunnel, or a simulator. Either
+/// way, hand it to [`EndpointBuilder::wire`](super::EndpointBuilder::wire).
 ///
-/// 1. **The application supplies it**, through `Endpoint::builder()`
-///    (§16.2) — so an application needing its own socket options, a
-///    dual-stack or per-interface arrangement, a tunnel, or a simulator
-///    installs one without forking the crate.
-/// 2. **It is not required to be `Send`**, and no `Send` bound may be
-///    added to it or to the futures its methods return. The driver is a
-///    single `!Send` actor, and the reasoning that keeps a DH provider
-///    free of `Send` (a hardware static) keeps a `Wire` free of it.
-/// 3. **Both methods take `&self`**, because the one driver task owns
-///    the seam and drives both directions from it. A `Wire` needs no
-///    interior handle duplication, and connections never send on socket
-///    clones.
-/// 4. **`testutil::FlakyWire` is a `Wire`** — the in-memory
-///    implementation the paused-clock flow tests ride (§16.10), which is
-///    why every timer in the spec is testable without a kernel, a port,
-///    or a sleep.
+/// # What an implementation provides
+///
+/// - [`send_to`](Wire::send_to) sends one whole datagram to `addr`, and
+///   [`recv_from`](Wire::recv_from) receives one whole datagram with its
+///   source address. Datagram semantics: no stream framing, no ordering or
+///   delivery guarantee. Loss, duplication and reordering are the
+///   protocol's business, not the wire's.
+/// - **Both methods take `&self`**: the one driver task owns the wire and
+///   drives both directions from it, so no handle duplication or socket
+///   clone is needed.
+/// - **It need not be `Send`**, nor need the futures its methods return.
+///   The driver is a single `!Send` task; do not add a `Send` bound here or
+///   on anything that drives a `Wire`.
+/// - It should not trace or retry its own failures; return the error.
+///
+/// `testutil::FlakyWire` (feature `test-util`) is an in-memory `Wire` that
+/// loses, delays, duplicates and reorders on request, and can inject send
+/// failures; with tokio's paused clock it drives every protocol timer
+/// without a kernel, a port or a sleep.
 ///
 /// # A failing `send_to` is traced, not acted on
 ///
-/// When [`send_to`](Wire::send_to) returns `Err`, the driver **must**
-/// trace it under `slither::io` (§18.2) against the connection whose
-/// datagram it was, carrying the destination address and the underlying
-/// error. It does **not** kill the connection, resolve any verb with an
-/// error, or produce a `Notification`: liveness is receive-driven (§7.4),
-/// and `ENETUNREACH` is the signal that *precedes* a successful roam
-/// (§7.3), not one that follows a dead connection.
+/// When `send_to` returns `Err`, the driver traces it under `slither::io`
+/// with the destination address and the error. It does **not** close the
+/// connection, fail any call, or produce a notification: liveness is
+/// decided by what is received, and an error such as `ENETUNREACH` often
+/// comes just before the host roams to a working path, not after the
+/// connection has died.
 ///
-/// The obligation is the **driver's**, not the implementation's: a `Wire`
-/// that traced its own failures would double-count, and would move a
-/// protocol obligation onto application code.
+/// # Not dyn-compatible
 ///
-/// # This trait is deliberately not dyn-compatible
-///
-/// The methods are `async fn` in trait, which desugars to a return-position
-/// `impl Future`. That is what makes the returned future `Send` *iff* the
-/// implementation's future is — `!Send` is admitted by construction rather
-/// than required — and it is what §16.3's normative code block writes. The
-/// price is that there is no `Box<dyn Wire>`: **the wire is a type
-/// parameter, not an erased object.**
-///
-/// It is [`EndpointBuilder<I, W>`](super::EndpointBuilder) that carries the
-/// `W`, and [`build`](super::EndpointBuilder::build) **erases it** — the
-/// built [`Endpoint<I>`](super::Endpoint) names only its identity, because
-/// the wire is moved into the spawned driver and never surfaces on a handle
-/// again. This paragraph said `Endpoint<W: Wire>`, a type that has never
-/// existed; the constraint it describes is real and lands one type earlier
-/// than it claimed. This is recorded here
-/// because there is no way to assert dyn-incompatibility in a test, and a
-/// later slice should meet the constraint as documentation rather than as a
-/// compiler error.
-///
-/// If type erasure is ever needed, the way in is a *private* `DynWire`
-/// shim inside the shell that boxes the futures **without** a `Send`
-/// bound. That keeps the allocation off the hot path for everyone who does
-/// not need erasure, and keeps this trait as the spec writes it.
+/// The methods are `async fn` in trait, so the returned future is `Send`
+/// exactly when the implementation's is: `!Send` is admitted rather than
+/// required. The price is that there is no `Box<dyn Wire>`; the wire is a
+/// type parameter. [`EndpointBuilder<I, W>`](super::EndpointBuilder)
+/// carries the `W`, and [`build`](super::EndpointBuilder::build) moves the
+/// wire into the spawned driver, so the built
+/// [`Endpoint<I>`](super::Endpoint) names only its identity.
 // The `async_fn_in_trait` lint warns that callers cannot add a `+ Send`
-// bound to the returned futures. That is precisely what normative property
-// 2 above requires, so the warning is the design working, not a defect.
+// bound to the returned futures. A `!Send` wire must be admitted, so the
+// warning is the design working, not a defect.
 #[allow(async_fn_in_trait)]
 pub trait Wire {
     /// Send `buf` to `addr`, returning the bytes written.
@@ -73,10 +58,9 @@ pub trait Wire {
     async fn recv_from(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)>;
 }
 
-// Ruling 277: target-gated, not feature-gated — on wasm there is no UDP
-// socket to wrap and tokio's `net` feature does not compile at all, so the
-// impl (and the `net` dependency, see Cargo.toml) exists everywhere except
-// wasm. The native surface is byte-identical.
+// Target-gated, not feature-gated: on wasm there is no UDP socket to wrap
+// and tokio's `net` feature does not compile, so the impl (and the `net`
+// dependency, see Cargo.toml) exists everywhere except wasm.
 #[cfg(not(target_family = "wasm"))]
 impl Wire for tokio::net::UdpSocket {
     async fn send_to(&self, buf: &[u8], addr: SocketAddr) -> std::io::Result<usize> {
@@ -94,9 +78,8 @@ mod tests {
     /// The blanket impl over a real socket is not a fiction: two kernel
     /// sockets exchange a datagram each way through the **trait** methods.
     ///
-    /// The only test in slice 0 that touches the kernel, and therefore the
-    /// only one without a paused clock — a real socket needs a real
-    /// reactor.
+    /// It touches the kernel, so it runs without a paused clock: a real
+    /// socket needs a real reactor.
     #[tokio::test]
     async fn udp_socket_round_trip() {
         use tokio::net::UdpSocket;
@@ -124,9 +107,8 @@ mod tests {
         assert_eq!(from, addr_b);
     }
 
-    /// A compile-fence for `CLAUDE.md`'s architecture invariant: a `Wire`
-    /// need not be `Send`, and neither must any generic helper that drives
-    /// one.
+    /// A compile-fence: a `Wire` need not be `Send`, and neither must any
+    /// generic helper that drives one.
     ///
     /// `NotSend` holds an `Rc`, so it is `!Send`. If a `Send` bound is ever
     /// added to [`Wire`], to its methods' futures, or to `drive` below,

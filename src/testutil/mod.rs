@@ -1,72 +1,115 @@
-//! The kernel-free test fixtures — `SPEC.md` §16.10, ruling 60.
+//! An in-memory network for testing code built on slither, without a
+//! kernel, a socket or real time (feature `test-util`).
 //!
-//! This module is **normative surface, not a test convention**. Ruling 60
-//! attests [`Network`], [`FlakyWire`] and [`FlakyPolicy`] *"on the same
-//! terms as §18.2's trace targets: renaming or dropping one is a protocol
-//! revision, because a consumer's test suite is built on them."*
+//! [`Network`] is the routing fabric: it owns the address → endpoint map
+//! and moves datagrams between [`FlakyWire`]s. A `FlakyWire` is a
+//! [`Wire`], so an endpoint driven over one uses exactly the seam it uses
+//! in production. Every delay is a `tokio::time::sleep_until`, so on
+//! tokio's paused clock (`#[tokio::test(start_paused = true)]`) the whole
+//! protocol, every timer included, runs in virtual time.
 //!
-//! # What it is
+//! # Two endpoints
 //!
-//! [`Network`] is the in-memory routing fabric: it owns the
-//! address → endpoint map and moves datagrams between [`FlakyWire`]s. A
-//! `FlakyWire` is a [`Wire`], so an endpoint
-//! driven over one is driven over exactly the seam it will use in
-//! production — with no socket, no port, and no kernel. Every delay is a
-//! `tokio::time::sleep_until`, so on tokio's paused clock the whole
-//! protocol runs in virtual time.
+//! [`Pair`] builds two endpoints at [`addr_a`] and [`addr_b`] on one
+//! network, all draws derived from one seed, and [`Pair::establish`] runs
+//! the dial and the staged accept to completion. For your own identity or
+//! suite, register a wire per address and hand it to the builder:
+//! `Endpoint::builder().identity(id).wire(net.wire(addr)).build()`.
+//! Either way the endpoints are `!Send` actors, so the test body runs
+//! inside [`local`], which supplies the `tokio::task::LocalSet`.
 //!
-//! # Determinism is a MUST
+//! ```no_run
+//! use std::time::Duration;
+//! use slither::testutil::{FlakyPolicy, Pair, addr_c, local};
 //!
-//! Ruling 60: the fabric *"MUST be deterministic under a caller-supplied
-//! seed. A flow test that cannot be replayed byte-for-byte from its seed is
-//! not a regression test, and the loss-dependent behaviour in §13 and §7.5
-//! is exactly where a once-in-a-thousand-runs failure would otherwise be
-//! unactionable."*
+//! #[tokio::test(start_paused = true)]
+//! async fn datagram_after_a_roam() {
+//!     local(async {
+//!         let pair = Pair::seeded(7);
+//!         // a's sends: 20 ms one way, plus up to 5 ms of jitter (which
+//!         // reorders), and 1% of them duplicated.
+//!         pair.a.wire.set_policy(
+//!             FlakyPolicy::perfect()
+//!                 .with_delay(Duration::from_millis(20), Duration::from_millis(5))
+//!                 .with_duplication(0.01),
+//!         );
+//!         let (a, b) = pair.establish().await;
 //!
-//! Concretely, and these are contract rather than implementation detail:
+//!         // a moves; b follows on a's next authenticated packet.
+//!         pair.a.rebind(addr_c());
+//!         a.send_datagram(b"from the new address").expect("queued");
+//!         let got = b.recv_datagram().await.expect("delivered");
+//!         assert_eq!(got, b"from the new address");
+//!     })
+//!     .await;
+//! }
+//! ```
+//!
+//! # Faults
+//!
+//! A [`FlakyPolicy`] says how one wire mistreats what it sends:
+//!
+//! - **loss**: [`FlakyPolicy::lossy`] (probabilistic), or
+//!   [`FlakyPolicy::drop_first`] / [`FlakyPolicy::drop_at`] (by send
+//!   index, no randomness);
+//! - **duplication**: [`FlakyPolicy::with_duplication`];
+//! - **delay and reordering**: [`FlakyPolicy::with_delay`]; reordering is
+//!   jitter, two datagrams whose delay draws cross arrive swapped;
+//! - **send failure**: [`FlakyPolicy::failing_sends_until`] or the shared
+//!   toggle [`FlakyPolicy::fail_sends`] make `send_to` return
+//!   [`ENETUNREACH`]. The driver reports a failing send on the
+//!   `slither::io` trace target and tears nothing down; [`Capture`] records
+//!   such events for assertions.
+//!
+//! [`Network`] adds topology ([`partition`](Network::partition),
+//! [`block_path`](Network::block_path)), observation ([`tap`](Network::tap),
+//! [`sends`](Network::sends)) and forgery ([`inject`](Network::inject)).
+//! [`FlakyWire::rebind`] (or [`Peer::rebind`]) moves an endpoint to a new
+//! address, as an interface change or NAT rebind would.
+//!
+//! # Determinism
+//!
+//! The fabric is deterministic under a caller-supplied seed: a flow test
+//! that cannot be replayed from its seed is not a regression test, and the
+//! loss-dependent paths are exactly where a rare failure would otherwise
+//! be unactionable. Concretely:
 //!
 //! - [`Network::seeded`] is the constructor; [`Network::new`] is
-//!   `seeded(0)`. **There is no OS-entropy path**, and adding one would
-//!   violate the ruling.
+//!   `seeded(0)`. **There is no OS-entropy path.**
 //! - **One RNG per [`FlakyWire`]**, seeded from the network seed and the
-//!   wire's registration ordinal — so adding a third endpoint to a test
+//!   wire's registration ordinal, so adding a third endpoint to a test
 //!   does not reshuffle the first two's draws.
 //! - **A fixed draw order per `send_to`**, documented on
 //!   [`FlakyWire::send_to`].
 //! - No wall clock, no `SystemTime`, no thread identity, and no hash
-//!   iteration order anywhere in a decision path. Registration order is an
-//!   explicit counter and every map is ordered. **Scoped to the fabric's
-//!   own loss/delay/duplicate decisions** — it does not cover
-//!   `Config`'s `WallClock` (see below), which is a different clock this
-//!   module does not own.
+//!   iteration order in a decision path. Registration order is an explicit
+//!   counter and every map is ordered. This covers the fabric's own
+//!   loss/delay/duplicate decisions only, not `Config`'s wall clock (see
+//!   below).
 //!
 //! For anything asserting a *specific* outcome, prefer the index-based
-//! tools — [`FlakyPolicy::drop_at`] and [`FlakyPolicy::drop_first`] — over
+//! tools ([`FlakyPolicy::drop_at`], [`FlakyPolicy::drop_first`]) over
 //! probabilistic loss. Probabilistic loss is reproducible under a seed but
 //! brittle: it moves when an unrelated send is added.
 //!
 //! # Two conventions worth knowing before writing a flow test
 //!
 //! **Never golden-pin a `SessionId`.** It derives from the handshake
-//! hash, which covers §5.3's initiation timestamp — real wall-clock time
-//! by default. `Endpoint::draw_timestamp` (`src/core/endpoint/mod.rs:368`)
-//! reads `self.config.clock().now()`, and `Config`'s default `WallClock`
-//! is `SystemClock` (`src/config.rs:81`) — real `SystemTime` — unless a
-//! test overrides it with `Config::with_clock` (`src/config.rs:190`).
-//! Neither `Network::seeded`, tokio's paused virtual clock, nor a fixed
-//! RNG seed touches this clock, so a test that captures
+//! hash, which covers the initiator's timestamp: real wall-clock time
+//! unless the test sets one with
+//! [`Config::with_clock`](crate::config::Config::with_clock). Neither
+//! `Network::seeded`, tokio's paused clock, nor a fixed RNG seed touches
+//! that clock, so a test that asserts
 //! [`Connection::session_id`](crate::shell::Connection::session_id)'s
-//! bytes and asserts them as a fixed constant will be flaky from the next
-//! run onward. Assert that two peers' session ids are **equal to each
-//! other**, or that a rekey changes one — never that it equals a fixed
-//! byte sequence.
+//! bytes against a constant fails from the next run onward. Assert that
+//! two peers' session ids are **equal to each other**, or that a rekey
+//! changes one.
 //!
 //! **A tapped datagram is not a delivered one.** [`Tap`] records
-//! **before** the loss draw — loss and duplication are applied *after*
-//! the tap (`Tap`'s own doc, below, states this precisely). A send that
-//! appears in a `Tap` may still be dropped, delayed, or duplicated before
-//! it reaches the peer; "tapped" answers "did this leave the wire",
-//! never "did this arrive".
+//! **before** the loss draw: loss and duplication are applied *after* the
+//! tap. A send that appears in a `Tap` may still be dropped, delayed, or
+//! duplicated before it reaches the peer; "tapped" answers "did this leave
+//! the wire", never "did this arrive".
 //!
 //! # Everything here is `!Send`, on purpose
 //!
@@ -119,10 +162,8 @@ const SEED_STRIDE: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// One observed datagram.
 ///
-/// Deliberately just bytes: `testutil` never parses a packet. Slice 1's
-/// golden-wire assertions and Appendix B's *"no further msg1 leaves the
-/// endpoint after the drop"* obligation both read this, and both supply
-/// their own meaning for the bytes.
+/// Deliberately just bytes: `testutil` never parses a packet; a test
+/// supplies its own meaning for them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spied {
     /// The sending wire's address.
@@ -217,8 +258,13 @@ impl SendFailure {
 /// update (`FlakyPolicy { .. }` or `{ .., ..FlakyPolicy::perfect() }`)
 /// does not compile outside this module. Build one with the constructors
 /// below, then set the public fields you need by assignment on the
-/// result (see `arm_drops` in `tests/story_reliability.rs` for the
-/// pattern). `[corrected 2026/08/18 — ruling 264]`
+/// result:
+///
+/// ```
+/// # use slither::testutil::FlakyPolicy;
+/// let mut policy = FlakyPolicy::lossy(0.05);
+/// policy.drop_first = 2;
+/// ```
 #[derive(Clone, Debug)]
 pub struct FlakyPolicy {
     /// P(drop) per datagram, `0.0`–`1.0`.
@@ -243,8 +289,8 @@ pub struct FlakyPolicy {
     ///
     /// Private and `Rc`, so **clones share it**: a policy handed to
     /// [`Network::wire_with`] can still be switched from the test that
-    /// built it, which is what Appendix B's "fails for a bounded interval,
-    /// then heals" needs when the interval's end is not known in advance.
+    /// built it, to make sends fail for an interval whose end is not known
+    /// in advance.
     failing: Rc<Cell<bool>>,
 }
 
@@ -278,10 +324,8 @@ impl FlakyPolicy {
     /// policy.fail_sends(false);  // and the seam heals
     /// ```
     ///
-    /// Ruling 49 makes a failing send a **trace** obligation and nothing
-    /// more — no teardown, no verb resolved with an error — and §16.10
-    /// makes the injector itself required rather than optional, because
-    /// the obligation is unreachable without one.
+    /// A failing send is reported on the `slither::io` trace target and
+    /// nothing more: no teardown, no verb resolved with an error.
     ///
     /// Independent of
     /// [`failing_sends_until`](FlakyPolicy::failing_sends_until): either
@@ -297,8 +341,8 @@ impl FlakyPolicy {
 
     /// Drop the first `n` datagrams, then deliver perfectly.
     ///
-    /// Index-based, so the outcome does not depend on a draw — this is the
-    /// tool for Appendix B's *"the first two msg1s die"*.
+    /// Index-based, so the outcome does not depend on a draw: the tool for
+    /// "the first two handshake attempts are lost".
     pub fn drop_first(n: usize) -> Self {
         FlakyPolicy {
             drop_first: n,
@@ -348,11 +392,8 @@ impl FlakyPolicy {
 
     /// `send_to` returns `ENETUNREACH` until `until`, then heals.
     ///
-    /// The ruling-49 / S25 fixture (Appendix B): *"Give the endpoint a
-    /// `Wire` whose `send_to` returns `ENETUNREACH` for a bounded
-    /// interval, then heals."* A failing send is a **trace** obligation on
-    /// the driver, not a connection-killing event, and this is how that is
-    /// tested.
+    /// A failing send is reported by the driver on the `slither::io` trace
+    /// target; it does not kill a connection. This is how that is tested.
     #[must_use]
     pub fn failing_sends_until(self, until: Instant) -> Self {
         FlakyPolicy {
@@ -487,7 +528,7 @@ impl Network {
     /// `seeded(0)`.
     ///
     /// There is deliberately no OS-entropy constructor: a testutil whose
-    /// failures are irreproducible is worse than no testutil (ruling 60).
+    /// failures are irreproducible is worse than no testutil.
     pub fn new() -> Network {
         Network::seeded(0)
     }
@@ -586,9 +627,8 @@ impl Network {
     /// Total `send_to` calls, counted before any policy decision — so
     /// drops, blackholes and injected send failures are all included.
     ///
-    /// This is what distinguishes *"we tried to send"* from *"it
-    /// arrived"*, which is what ruling 50's *"no further msg1 leaves the
-    /// endpoint"* assertion needs.
+    /// This distinguishes *"we tried to send"* from *"it arrived"*, for
+    /// assertions such as "no further message 1 leaves the endpoint".
     pub fn sends(&self) -> usize {
         self.0.borrow().sends
     }
@@ -635,22 +675,19 @@ fn deliver(inner: &mut Inner, src: SocketAddr, dst: SocketAddr, bytes: Vec<u8>, 
 // The wire
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The in-memory [`Wire`] (§16.3, §16.10) — the implementation the
-/// paused-clock flow tests ride.
+/// The in-memory [`Wire`]: the implementation the paused-clock flow tests
+/// ride.
 ///
-/// Both `Wire` methods take `&self` (§16.3 property 3), so every mutable
+/// Both `Wire` methods take `&self`, so every mutable
 /// field sits behind a `Cell`/`RefCell`. `FlakyWire` is deliberately
 /// **`!Send`**: it is the fixture for an actor that must not require
 /// `Send`, so a `Send` `FlakyWire` would let a `Send` bound creep into the
 /// driver unnoticed.
 pub struct FlakyWire {
-    /// **[ruling 180]** A `Cell`, not a plain field, because
-    /// [`rebind`](FlakyWire::rebind) moves this wire between addresses and
-    /// every `Wire` method takes `&self`. Before ruling 180 this was
-    /// immutable and **stories S18 and S19 were unreachable by
-    /// construction** — nothing could make an endpoint originate from a new
-    /// address, so a roam could only ever be simulated by
-    /// [`Network::inject`]'s spoofed source, which §7.2's replay window
+    /// A `Cell`, not a plain field, because [`rebind`](FlakyWire::rebind)
+    /// moves this wire between addresses and every `Wire` method takes
+    /// `&self`. Without it a roam could only be simulated by
+    /// [`Network::inject`]'s spoofed source, which the replay window
     /// rejects.
     addr: Cell<SocketAddr>,
     net: Rc<RefCell<Inner>>,
@@ -669,22 +706,19 @@ impl FlakyWire {
         self.addr.get()
     }
 
-    /// **[RATIFIED 2026/08/16 — ruling 180]** Move this wire to
-    /// `new_addr`: an interface change, or a NAT rebind.
+    /// Move this wire to `new_addr`: an interface change, or a NAT rebind.
     ///
-    /// This is the fixture half of §7.3's roaming. The peer re-homes on the
-    /// next authenticated, window-fresh packet we send — roaming is driven
-    /// by **authenticated receipt**, so the mover must send, and S18 makes
-    /// that a positive obligation rather than a transport probe.
+    /// This is the fixture half of roaming (`docs/spec/07-session.md`
+    /// SE-6). The peer re-homes on the next authenticated, window-fresh
+    /// packet we send: roaming is driven by **authenticated receipt**, so
+    /// the mover must send.
     ///
     /// **In-flight datagrams addressed to the old address are dropped.**
     /// The new address gets a fresh, empty inbox. That models what an
-    /// interface change and a NAT rebind actually do, and it is what makes
-    /// S18's obligation bite: were the inbox carried across, a peer could
-    /// move, stay silent, and still receive — so "a peer that moves and
-    /// stays silent is indistinguishable from one that vanished" would pass
-    /// for the wrong reason, which is a bound the degenerate implementation
-    /// satisfies for free.
+    /// interface change and a NAT rebind actually do: were the inbox
+    /// carried across, a peer could move, stay silent, and still receive,
+    /// and a test that a silent mover is indistinguishable from one that
+    /// vanished would pass for the wrong reason.
     ///
     /// Datagrams sent to the old address *after* the rebind need no special
     /// handling: an unregistered destination is already dropped, exactly as
@@ -783,9 +817,8 @@ impl Wire for FlakyWire {
     ///    queued and **nothing is tapped**.
     /// 3. If this wire is partitioned, or the path to `addr` is blocked,
     ///    return `Ok(buf.len())` and drop silently. **A blackhole is not a
-    ///    send error**: conflating the two would make the ruling-49
-    ///    fixture untestable, because a test could not tell an injected
-    ///    `ENETUNREACH` from a topology change.
+    ///    send error**: conflating the two would leave a test unable to
+    ///    tell an injected `ENETUNREACH` from a topology change.
     /// 4. Record in the tap.
     /// 5. Decide how many copies to deliver: 0 (lost), 1, or 2
     ///    (duplicated).
@@ -807,7 +840,7 @@ impl Wire for FlakyWire {
         self.sent.set(index + 1);
         self.net.borrow_mut().sends += 1;
 
-        // **[ruling 180]** Read once: one send leaves from one source, even
+        // Read once: one send leaves from one source, even
         // if a `rebind` lands between two sends.
         let src = self.addr.get();
 
@@ -882,10 +915,10 @@ impl Wire for FlakyWire {
     /// that count is returned, matching `tokio::net::UdpSocket::recv_from`
     /// (POSIX `recvfrom` without `MSG_TRUNC`). The driver's buffer is
     /// `MAX_DATAGRAM`, so an oversize datagram arrives truncated and dies
-    /// at §3.5's length gate.
+    /// at the length gate.
     async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         loop {
-            // **[ruling 180]** Re-read every iteration, never hoisted: a
+            // Re-read every iteration, never hoisted: a
             // `rebind` can land while we are parked below, and after one the
             // inbox we must examine is the **new** address's. Anything still
             // queued for the old address is gone with it, which is what a
@@ -907,7 +940,7 @@ impl Wire for FlakyWire {
                 continue;
             };
 
-            // THE line that makes §16.10 work: on the paused clock this
+            // THE line that makes virtual time work: on the paused clock this
             // auto-advances virtual time once every task is idle.
             tokio::time::sleep_until(deliver_at).await;
 
@@ -974,11 +1007,11 @@ impl DhCounter {
 /// the wrapped provider supports.
 ///
 /// **Exactly one increment per `DhProvider::dh` call, and nothing else
-/// counts** — key generation is not a DH. That has to be exact, because
-/// §6.1's whole design argument is *"one DH to inspect, two to
-/// authenticate"*, and the ladder assertions later slices make (`0` at
+/// counts**: key generation is not a DH. That has to be exact, because the
+/// responder's cost design is *"one DH to inspect, two to authenticate"*
+/// (`docs/spec/06-admission.md` AD-1), and the cost assertions (`0` at
 /// park, `1` after `read_identity()`, `2` after `authenticate()`, `4` per
-/// cancel-and-redial cycle) are how it is enforced.
+/// cancel-and-redial cycle) are how it is checked.
 pub struct CountingProvider<P> {
     inner: P,
     dhs: Rc<Cell<u32>>,
@@ -1027,10 +1060,10 @@ impl<C: DhCurve, P: DhProvider<C>> DhProvider<C> for CountingProvider<P> {
 /// [`CountingProvider`] sharing **one** [`DhCounter`].
 ///
 /// The count is therefore **endpoint-wide and cumulative across
-/// handshakes**, which is exactly what §6.1's ladder prices: 0 DH at park,
-/// 1 after `read_identity()`, 2 after `authenticate()`, 4 after `accept()`.
+/// handshakes**: 0 DH at park, 1 after `read_identity()`, 2 after
+/// `authenticate()`, 4 after `accept()`.
 ///
-/// # It is `!Send`, and that is the point (S21)
+/// # It is `!Send`, and that is the point
 ///
 /// [`DhCounter`] holds an `Rc<Cell<_>>`, so this identity and every
 /// provider it mints are `!Send`. An endpoint driven over it is a
@@ -1124,8 +1157,7 @@ pub type TestPublicKey = crate::identity::PublicKeyOf<TestIdentity>;
 ///
 /// [`crate::shell::EndpointBuilder::wire`] takes the wire **by value**, so
 /// without this a test could never reach the wire again to change its
-/// [`FlakyPolicy`] mid-run — which is what ruling 49's send-failure
-/// obligation needs. Cloning shares one wire: the send index, the RNG
+/// [`FlakyPolicy`] mid-run, for example to inject send failures. Cloning shares one wire: the send index, the RNG
 /// stream and the policy are all the same, so `drop_at` indices keep
 /// counting every send exactly once.
 #[derive(Clone)]
@@ -1137,7 +1169,7 @@ impl SharedWire {
         self.0.local_addr()
     }
 
-    /// **[ruling 180]** Move this wire to `to`. See [`FlakyWire::rebind`].
+    /// Move this wire to `to`. See [`FlakyWire::rebind`].
     ///
     /// Every clone of this `SharedWire` observes the move — the address
     /// lives in one `Cell` behind the shared `Rc`, not in the handle — so
@@ -1172,16 +1204,15 @@ impl Wire for SharedWire {
 /// One endpoint of a [`Pair`], with everything a flow test asserts on.
 ///
 /// No `Drop` impl, and the fields are `pub`, so a test can move the
-/// `endpoint` out and drop it on its own — which is exactly what S26's
-/// drop-order assertions need.
+/// `endpoint` out and drop it on its own, for drop-order assertions.
 pub struct Peer {
     /// The handle under test. Dropping it stops that endpoint's driver
     /// **only if** no `Connecting` or `Connection` of its own is still
-    /// alive (§16.3).
+    /// alive.
     pub endpoint: TestEndpoint,
     /// A shared handle on its wire, for mid-run [`FlakyPolicy`] changes.
     pub wire: SharedWire,
-    /// Its cumulative DH count (§6.1 prices the ladder cumulatively).
+    /// Its cumulative DH count.
     pub dhs: DhCounter,
     /// Its static public key — what the *other* peer dials.
     pub public_static: TestPublicKey,
@@ -1190,13 +1221,9 @@ pub struct Peer {
 impl Peer {
     /// Where this endpoint lives on the [`Network`] **right now**.
     ///
-    /// **[ruling 180]** This was a `pub addr` field until slice 7. A field
-    /// could not follow [`rebind`](Peer::rebind), so after a move it would
-    /// hold the address this peer *used to* have — and every mobility test
-    /// is precisely a test about which address is current. Reading a stale
-    /// one would not fail loudly; it would assert the pre-move address and
-    /// pass. The field is gone rather than kept-and-deprecated so that no
-    /// call site can read the wrong thing.
+    /// A method rather than a field so that it follows
+    /// [`rebind`](Peer::rebind): a stale address would not fail loudly, it
+    /// would assert the pre-move address and pass.
     pub fn addr(&self) -> SocketAddr {
         self.wire.local_addr()
     }
@@ -1204,9 +1231,8 @@ impl Peer {
     /// Move this endpoint to `to` — an interface change, or a NAT rebind.
     ///
     /// The peer at the other end re-homes on our next authenticated,
-    /// window-fresh packet (§7.3). Roaming is **receive-driven**, so
-    /// nothing happens until we send: that is S18's positive obligation on
-    /// the mover, and [`FlakyWire::rebind`] documents why in-flight
+    /// window-fresh packet. Roaming is **receive-driven**, so nothing
+    /// happens until we send; [`FlakyWire::rebind`] documents why in-flight
     /// datagrams to the old address are abandoned rather than carried.
     ///
     /// # Panics
@@ -1217,13 +1243,12 @@ impl Peer {
     }
 }
 
-/// Two endpoints on one in-memory [`Network`] — §16.10's kernel-free
-/// fixture, with drivers.
+/// Two endpoints on one in-memory [`Network`], with their drivers.
 ///
 /// # Use it inside a `LocalSet`, on a paused clock
 ///
-/// The shell is a `!Send` actor spawned with `tokio::task::spawn_local`
-/// (§16.3), so construction **panics outside a `LocalSet`**. [`local`] is
+/// The shell is a `!Send` actor spawned with `tokio::task::spawn_local`,
+/// so construction **panics outside a `LocalSet`**. [`local`] is
 /// the wrapper that supplies one:
 ///
 /// ```no_run
@@ -1246,8 +1271,8 @@ impl Peer {
 /// # Determinism
 ///
 /// Everything is derived from the one seed: the network's loss and delay
-/// draws, both endpoints' §16.6 RNGs, and both static keys. Ruling 60 makes
-/// that a **MUST**, so there is no OS-entropy path here.
+/// draws, both endpoints' RNGs, and both static keys. There is no
+/// OS-entropy path here.
 pub struct Pair {
     /// The fabric. `tap()`, `sends()`, `partition()` and friends live here.
     pub net: Network,
@@ -1282,25 +1307,22 @@ impl Pair {
         Pair { net, a, b }
     }
 
-    /// Dial `a` → `b` and drive §6.2's staged accept to completion,
-    /// returning both connections.
+    /// Dial `a` → `b` and drive the staged accept to completion, returning
+    /// both connections.
     ///
-    /// The full 4-DH ladder, climbed the way an application climbs it:
+    /// The full 4-DH accept, the way an application runs it:
     /// `accept()` → `read_identity()` → `authenticate()` → `accept()`, run
     /// concurrently with the dial so the paused clock advances. Nothing is
     /// hidden — [`Peer::dhs`] still shows what each stage cost.
     ///
-    /// **[Ruling 252]** The responder side is a **loop**, not one ladder:
-    /// §6.5's obligation is *"treat `accept()` as a loop for the lifetime
-    /// of the endpoint"*, and this fixture is where working rule 13 bit —
-    /// a single-accept `establish` cannot express a lost msg2 (msg2 is
-    /// never retransmitted, §5.5; the peer re-offers a fresh `Intro`, and
-    /// only the next `accept()` closes the gap as the §16.1 replacement).
-    /// The loop climbs a full ladder per admitted `Intro` until the dial
-    /// resolves; each admitted connection replaces its predecessor
-    /// (whose handle is dropped only after `Replaced` has fired at the
-    /// admitting `accept()`, §6.4). On a loss-free wire exactly one
-    /// ladder runs and the cost pins are unchanged.
+    /// The responder side is a **loop**, as `accept()` should be in any
+    /// application: msg2 is never retransmitted, so after a lost msg2 the
+    /// dialler re-offers a fresh `Intro`, and only the next `accept()`
+    /// closes the gap. The loop runs a full accept per admitted `Intro`
+    /// until the dial resolves; each admitted connection replaces its
+    /// predecessor (whose handle is dropped only after `Replaced` has fired
+    /// at the admitting `accept()`). On a loss-free wire exactly one accept
+    /// runs.
     ///
     /// # Panics
     ///
@@ -1395,10 +1417,10 @@ pub fn addr_c() -> SocketAddr {
 
 /// Run `body` inside a `tokio::task::LocalSet`.
 ///
-/// The shell is a `!Send` actor (§16.3), so every flow test needs one. Pair
-/// it with `#[tokio::test(start_paused = true)]` and every timer in the
-/// spec — the 5 s / 10 s / 15 s / 25 s / 25 ms / 90 s family — resolves in
-/// virtual time (§16.10).
+/// The shell is a `!Send` actor, so every flow test needs one. Pair it
+/// with `#[tokio::test(start_paused = true)]` and every protocol timer
+/// (the 5 s / 10 s / 15 s / 25 s / 25 ms / 90 s family) resolves in
+/// virtual time.
 pub async fn local<F: std::future::Future>(body: F) -> F::Output {
     tokio::task::LocalSet::new().run_until(body).await
 }
@@ -1406,8 +1428,8 @@ pub async fn local<F: std::future::Future>(body: F) -> F::Output {
 /// Yield until the drivers have nothing left to do **at the current
 /// instant**.
 ///
-/// The shell resolves `close()` as soon as the CLOSE is *sealed* (§16.2) —
-/// not once it has left the wire — so a test that closes and then asserts
+/// The shell resolves `close()` as soon as the CLOSE is *sealed*, not once
+/// it has left the wire, so a test that closes and then asserts
 /// on the peer, or on [`Network::sends`], has to give both drivers a turn
 /// first. Awaiting anything does that; this is the spelling for when there
 /// is nothing else to await.
@@ -1437,8 +1459,7 @@ fn derive_seed(seed: u64, salt: u8) -> [u8; 32] {
 // `Debug`, for the seven that lacked it
 // ═══════════════════════════════════════════════════════════════════════
 //
-// **[RATIFIED 2026/08/18 — ruling 259(v)]** Rust API guideline C-DEBUG.
-// `test-util` exports this module, so these are public types like any
+// Rust API guideline C-DEBUG. `test-util` exports this module, so these are public types like any
 // other. All seven are hand-written, and the reasons split three ways:
 //
 // 1. **Interior mutability.** [`Network`], [`FlakyWire`] and [`SharedWire`]
@@ -1472,8 +1493,8 @@ impl fmt::Debug for Network {
     }
 }
 
-/// The address this wire answers at **right now** (ruling 180's `Cell`, so a
-/// rebind is followed) and its 0-based send index — the two things a
+/// The address this wire answers at **right now** (a rebind is followed)
+/// and its 0-based send index — the two things a
 /// `drop_at`/`drop_first` policy is reasoned about with.
 impl fmt::Debug for FlakyWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1544,10 +1565,9 @@ mod tests {
     ///
     /// A bare `recv_from().await` **hangs** when routing, a send path, or
     /// cancel-safety is broken, so the regression arrives as a CI timeout
-    /// minutes later rather than as a red test you can bisect. Slice 0's
-    /// mutation review found three separate breakages — misrouted
-    /// delivery, a stubbed `send_to`, and a cancel-safety violation —
-    /// that were caught *only* as a hang.
+    /// minutes later rather than as a red test you can bisect. Misrouted
+    /// delivery, a stubbed `send_to` and a cancel-safety violation all
+    /// show up *only* as a hang.
     ///
     /// The timeout is generous and in virtual time under
     /// `start_paused = true`, so it costs nothing on the happy path.
@@ -1562,7 +1582,7 @@ mod tests {
         format!("10.0.0.{n}:400{n}").parse().expect("literal addr")
     }
 
-    /// **The slice-0 definition-of-done test.**
+    /// The fabric's end-to-end smoke test.
     ///
     /// Four things it proves: a byte crosses A → B through the [`Wire`]
     /// trait over a [`FlakyWire`]; an injected loss policy really drops,
@@ -1674,8 +1694,7 @@ mod tests {
         out
     }
 
-    /// **The reproducibility contract** (ruling 60), as a test rather than
-    /// a comment.
+    /// **The reproducibility contract**, as a test rather than a comment.
     #[tokio::test(start_paused = true)]
     async fn seeded_runs_are_identical() {
         let first = trace(7).await;
@@ -1694,10 +1713,9 @@ mod tests {
         assert_ne!(first, second, "two seeds produced identical traces");
     }
 
-    /// §8.2's pop-after-sleep rule, mechanically enforced. Getting this
-    /// backwards is the single most likely silent-data-loss bug in the
-    /// slice, and it would present two slices later as an unreproducible
-    /// flake.
+    /// The pop-after-sleep rule, mechanically enforced. Getting this
+    /// backwards is the most likely silent-data-loss bug in the fabric, and
+    /// it would present as an unreproducible flake.
     #[tokio::test(start_paused = true)]
     async fn recv_from_is_cancel_safe() {
         let net = Network::seeded(3);
@@ -1801,9 +1819,9 @@ mod tests {
     /// The two are therefore not interchangeable, and mixing them in one
     /// policy is the only configuration that can expose a regression.
     ///
-    /// Slice 0's mutation review found this untested: making index drops
-    /// consume a draw anyway went **entirely undetected**, because no test
-    /// combined an index-based drop with a nonzero `loss`. A regression
+    /// Without it, making index drops consume a draw would go **entirely
+    /// undetected**, since no other test combines an index-based drop with
+    /// a nonzero `loss`. A regression
     /// would silently desync every later send's draw in exactly the
     /// fixture a handshake-retry test wants — "the first two initiations
     /// die, then normal jitter" — and would read as flakiness, not a bug.
@@ -1882,7 +1900,7 @@ mod tests {
         );
     }
 
-    /// §8.2 step 3's distinction: a blackhole is not a send error.
+    /// `send_to` step 3's distinction: a blackhole is not a send error.
     #[tokio::test(start_paused = true)]
     async fn partition_blackholes_without_a_send_error() {
         let net = Network::seeded(2);
@@ -1920,8 +1938,7 @@ mod tests {
         assert_eq!(&buf[..n], b"z", "healing restores the path");
     }
 
-    /// The ruling-49 fixture, proved usable several slices before anything
-    /// depends on it.
+    /// The send-failure fixture, proved usable on its own.
     #[tokio::test(start_paused = true)]
     async fn send_failure_is_an_err_and_then_heals() {
         let net = Network::seeded(4);
@@ -1974,8 +1991,7 @@ mod tests {
         assert!(buf.iter().all(|byte| *byte == 0xab));
     }
 
-    /// The forgery fixture slices 1–2 need for mac1 garbage and off-path
-    /// spoofing.
+    /// The forgery fixture, for mac1 garbage and off-path spoofing.
     #[tokio::test(start_paused = true)]
     async fn inject_forges_a_source() {
         let net = Network::seeded(8);
@@ -2069,15 +2085,14 @@ mod tests {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    // Ruling 180 — `rebind`, the fixture half of §7.3's roaming
+    // `rebind`, the fixture half of roaming
     // ═══════════════════════════════════════════════════════════════════
 
     /// A rebound wire **sends from** its new address and **receives at** it.
     ///
-    /// This is what S18 and S19 need and what nothing before ruling 180
-    /// could express: `Network::inject` can forge a source, but only a real
-    /// wire can originate the authenticated, window-fresh packet §7.3
-    /// requires to move an endpoint.
+    /// `Network::inject` can forge a source, but only a real wire can
+    /// originate the authenticated, window-fresh packet that moves an
+    /// endpoint.
     #[tokio::test(start_paused = true)]
     async fn a_rebound_wire_sends_from_and_receives_at_its_new_address() {
         let net = Network::seeded(0x510AD);
@@ -2129,16 +2144,15 @@ mod tests {
         );
     }
 
-    /// **The ruling-180 decision, asserted from the side that separates the
-    /// two options.**
+    /// **In-flight datagrams do not follow a rebind**, asserted from the
+    /// side that separates the two options.
     ///
     /// A datagram already queued for the old address when the rebind lands
-    /// is **dropped**, not carried across. Under the rejected alternative
-    /// (carry the inbox) this test hangs at the `timeout` — so it fails
-    /// against the implementation the ruling declined, which is what makes
-    /// it a pin rather than a name (working rule 9).
+    /// is **dropped**, not carried across. Were the inbox carried, this
+    /// test would hang at the `timeout`, so it fails against that
+    /// alternative.
     ///
-    /// It matters because S18 says a peer that moves and stays silent is
+    /// It matters because a peer that moves and stays silent must be
     /// indistinguishable from one that vanished. If in-flight datagrams
     /// followed the mover, a silent mover would keep receiving and that
     /// claim would pass for the wrong reason.

@@ -1,39 +1,36 @@
-//! The KEM family's staged rungs after `Claimed` (slice S10; rulings 290,
-//! 292, 298). **Every name a working name** (ruling 292 open point 1: the
-//! names are settled at the API review, under decided item 3's honesty
-//! rule: no name reached before confirmation may assert that the initiator
-//! is proven, and what can be read is labelled a claim).
+//! The KEM suites' stages after `Claimed`:
+//! [`check_claim`](Claimed::check_claim), [`CheckedClaim`] and
+//! [`answer`](CheckedClaim::answer).
 //!
-//! The ladder on these suites (provisional: open point 2 recommends, and
-//! has not decided, that pqIK gets the same rungs as pqIKpsk1; the
-//! PSK-less suite passes `()`):
+//! The staged accept on these suites, with or without a pre-shared key
+//! (the PSK-less suite passes `()`):
 //!
 //! `accept()` → `Intro` → `read_identity()` → `Claimed` →
 //! [`check_claim`](Claimed::check_claim) → [`CheckedClaim`] →
 //! [`answer`](CheckedClaim::answer) → [`Answering`] (the handle) →
 //! `Connection` at confirmation.
 //!
-//! Each rung is a driver round-trip (§6.2, §16.3). The check rung spends no
-//! KEM operation (hiss's `complete()` and §17.1's guard on the **claimed**
-//! timestamp, writing nothing: rulings 290, 298); the final verb pays the
-//! two encapsulations of message 2 on the driver task. Before confirmation
-//! the application may only refuse, and only on the claimed key (ruling
-//! 292 item 4): it refuses by dropping the staged object or the handle.
+//! Each stage is a driver round-trip. The check spends no KEM operation (it
+//! completes message 1's processing and runs the timestamp guard on the
+//! **claimed** timestamp, recording nothing); the final verb pays the two
+//! encapsulations of message 2 on the driver task. No name before
+//! confirmation says the initiator is proven, because nothing has proven
+//! it: the application may only refuse, on the claimed key, by dropping the
+//! staged object or the handle.
 //!
-//! The check rung exists only on `Claimed`, and a `Claimed` exists only
-//! after a successful read, so the core's "drive the skipped read" branch
-//! is unreachable from here.
+//! The check exists only on `Claimed`, and a `Claimed` exists only after a
+//! successful read, so the core's "drive the skipped read" branch is
+//! unreachable from here.
 //!
-//! A session ruling 294's RD7 kept comes through the same rungs under an
-//! id the core reserved; the driver answers each rung for it at once
+//! A session kept from a crossed dial comes through the same stages under
+//! an id the core reserved; the driver answers each stage for it at once
 //! (`driver/kem.rs`), so nothing in this file tells the two apart.
 //!
 //! # The accept loop on these suites
 //!
 //! Compiled as a doctest on [`Answering`] (which renders; this module does
 //! not). Spawn each handle: awaiting it inline stalls the accept loop for up
-//! to the unconfirmed lifetime per forged or lost initiation (ruling 292
-//! open point 8: the stall bound is that lifetime, 4 s provisional).
+//! to the unconfirmed lifetime (4 s) per forged or lost initiation.
 //!
 //! ```text
 //! while let Some(intro) = endpoint.accept().await {
@@ -62,10 +59,11 @@ impl<I: Identity> Claimed<I>
 where
     CurveOf<I>: hiss::curve::KemCurve,
 {
-    /// The KEM check rung on a suite with no pre-shared key (working name):
+    /// Check the claim on a KEM suite with no pre-shared key:
     /// [`check_claim_with`](Self::check_claim_with) with `()`.
     ///
-    /// Answers a claim, not a proof: nothing here proves the initiator.
+    /// Returns a [`CheckedClaim`]. It checks a claim, it does not prove
+    /// one: nothing here proves the initiator.
     pub async fn check_claim(self) -> Result<CheckedClaim<I>, AuthError>
     where
         I::Suite: crate::packet::Handshake<Psk = ()>,
@@ -73,15 +71,22 @@ where
         self.check_claim_with(()).await
     }
 
-    /// The KEM check rung, naming the pre-shared key (working name).
+    /// Check the claim on a KEM suite, naming the pre-shared key: the only
+    /// check on a [`kem_channel_psk!`](crate::kem_channel_psk) suite.
     ///
-    /// The PSK is selected with the claimed static in hand, as on the
-    /// classical ladder (ruling 280). A tampered tail or a wrong PSK is
-    /// `AuthError::HandshakeFailed`; a claimed timestamp §17.1's guard
-    /// refuses is `AuthError::Replay`. On any error the chain is discarded
-    /// and no handle comes back.
+    /// Costs no KEM operation. The PSK is selected with the claimed static
+    /// in hand, as on the classical suites, so a stranger you have no key
+    /// for is refused by dropping the `Claimed` instead.
     ///
-    /// Answers a claim, not a proof: nothing here proves the initiator.
+    /// # Errors
+    ///
+    /// A tampered message or a wrong PSK is [`AuthError::HandshakeFailed`];
+    /// a claimed timestamp the replay guard refuses is
+    /// [`AuthError::Replay`]. On any error the chain is discarded and no
+    /// handle comes back.
+    ///
+    /// It checks a claim, it does not prove one: nothing here proves the
+    /// initiator.
     ///
     /// On a session **already confirmed** (kept from a crossed dial of ours;
     /// see [`Answering`]) this returns the confirmed static and timestamp at
@@ -91,7 +96,7 @@ where
         let shell = self.shell.clone();
         let id = self.id;
         // The driver arm is the classical one: the core's `authenticate`
-        // dispatches on the family at its entry (slice S5).
+        // dispatches on the family at its entry.
         let result = round_trip(&shell, move |reply| Command::Authenticate(id, psk, reply)).await;
         self.consumed = true;
         match result {
@@ -111,15 +116,12 @@ where
     }
 }
 
-/// A KEM chain whose claim was checked (working name). Still a claim:
-/// nothing is proven until confirmation. Drop is a silent reject.
+/// A KEM chain whose claim was checked. Still a claim: nothing is proven
+/// until confirmation.
 ///
-/// The KEM suites' rung in the place `Proven` holds on the classical ones
-/// (ruling 292 item 3: no rung before confirmation is named as proven).
-/// Before confirmation the application may only refuse, and only on the
-/// claimed key (ruling 292 item 4): read
-/// [`claimed_static`](Self::claimed_static), then drop this to refuse or
-/// call [`answer`](Self::answer).
+/// The KEM suites' stage in the place `Proven` holds on the classical
+/// ones. Read [`claimed_static`](Self::claimed_static), then drop this to
+/// refuse in silence or call [`answer`](Self::answer).
 #[must_use = "dropping a staged accept object silently rejects the inbound \
               connection; call answer(), or drop it deliberately"]
 pub struct CheckedClaim<I: Identity> {
@@ -141,41 +143,49 @@ impl<I: Identity> CheckedClaim<I> {
         self.claimed_timestamp
     }
 
-    /// The KEM final verb (working name): message 2, once, as `RESP_FRAG`s
-    /// to message 1's source, and the accept handle back at once. No
-    /// `Connection` exists yet (ruling 292 item 2).
+    /// Answer the initiator: send message 2 once, as `RESP_FRAG`s to
+    /// message 1's source, and return the accept handle at once.
+    ///
+    /// No `Connection` exists yet: the returned [`Answering`] resolves to
+    /// one when the initiator confirms the session.
     ///
     /// **Spawn the handle** (`tokio::task::spawn_local`) and go back to
     /// [`Endpoint::accept`](crate::shell::Endpoint::accept): awaited inline,
     /// a forged or lost initiation stalls the accept loop for up to the
-    /// unconfirmed lifetime (4 s, provisional; ruling 292).
+    /// unconfirmed lifetime (4 s).
     ///
-    /// `AcceptError::Stale` is the core's answer unchanged (provisional:
-    /// ruling 292 open point 3 leaves the meaning of `Stale` on this verb
-    /// open). Every source of it here, each ending the chain with nothing
-    /// sent:
-    /// * no initiation for the chain is parked any longer (§6.4 case 1);
-    /// * ruling 294's RD4: we win §6.7's comparison and our dial to the
-    ///   claimed static is pending (§6.4 case 4);
-    /// * the re-home walk's exhaustion (§6.4 case 2; ruling 295 item 4);
-    /// * **our own side** failing while answering, which §6.4's list,
-    ///   stated as complete, does not name: our provider's fault
-    ///   decapsulating for a walk candidate (provisional), our provider's
-    ///   fault writing message 2, and a message 2 that will not frame.
+    /// # Which initiation is answered
     ///
-    /// §6.4 case 3 (an admitted candidate failing the basis rule) does not
-    /// arise on these suites: nothing is marked on a claim (rulings 290,
-    /// 294). `AcceptError::EndpointDropped` if the driver stopped under the
+    /// If newer message 1s from the same source, claiming the same static,
+    /// are parked unread, the newest one that passes the check is answered
+    /// instead (the re-home walk); the handle then waits on that one's
+    /// session. This keeps a peer that retried while you were deciding from
+    /// being answered on an initiation it has already abandoned.
+    ///
+    /// # Errors
+    ///
+    /// [`AcceptError::Stale`] ends the chain with nothing sent when:
+    /// * no initiation for the chain is parked any longer;
+    /// * a dial of ours to the claimed static is pending and wins the
+    ///   simultaneous-open comparison;
+    /// * the re-home walk is exhausted without admitting a candidate;
+    /// * **our own side** fails while answering: our identity provider's
+    ///   fault decapsulating for a walk candidate or writing message 2, or
+    ///   a message 2 that will not frame.
+    ///
+    /// [`AcceptError::EndpointDropped`] if the driver stopped under the
     /// verb.
     ///
-    /// Cost on the driver task: the two encapsulations of message 2, and
-    /// the re-home walk's up to 4 extra static-key decapsulations per call
-    /// (about 10.8 ms on an ML-KEM-1024 enclave key, 8.9 ms on ML-KEM-768,
-    /// at the per-decapsulation medians ruling 295 records from one
-    /// device). After a walk the handle waits on the candidate's session,
-    /// whose id the core returns.
+    /// # Cost
     ///
-    /// Dropping this future before the driver runs the verb rejects the
+    /// On the driver task: the two encapsulations of message 2, and up to
+    /// 4 extra static-key decapsulations per call for the re-home walk
+    /// (about 10.8 ms on an ML-KEM-1024 hardware-held key, 8.9 ms on
+    /// ML-KEM-768, at per-decapsulation medians measured on one device).
+    ///
+    /// # Cancel-safety
+    ///
+    /// Dropping this future before the driver runs the verb refuses the
     /// chain: message 2 is neither written nor sent, and nothing is spent.
     /// Dropped after the driver ran it, the future drops the handle it was
     /// about to return, with the effect of dropping that handle (see

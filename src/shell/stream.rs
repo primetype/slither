@@ -1,19 +1,19 @@
-//! §16.2's three stream handles — `SendStream`, `RecvStream`, `BiStream`.
+//! The three stream handles: [`SendStream`], [`RecvStream`], [`BiStream`].
 //!
 //! Where these sit in the shell, and what they cost, are in [the shell
 //! module docs](super); the [`AsyncRead`]/[`AsyncWrite`] impls over them are
 //! [`crate::compat::io`].
 //!
-//! What is here is the shared-cell data path. Each verb is written
-//! **once**, as `poll_*(&mut self, cx, …) -> Poll<_>`; the `async fn` §16.2
-//! declares is `poll_fn` over it, and `AsyncWrite` is the same function with
-//! its error mapped. That is why the waker key is a **field** rather than a
-//! per-future `WakerSlot`: `AsyncWrite::poll_write(self: Pin<&mut Self>, cx,
-//! buf)` has no argument to carry one.
+//! Each verb is written **once**, as `poll_*(&mut self, cx, …) -> Poll<_>`
+//! over the connection's shared cell; the public `async fn` is `poll_fn`
+//! over it, and `AsyncWrite` is the same function with its error mapped.
+//! That is why the waker key is a **field** rather than a per-future
+//! `WakerSlot`: `AsyncWrite::poll_write(self: Pin<&mut Self>, cx, buf)` has
+//! no argument to carry one.
 //!
-//! [`SendStream::acked`] (ruling 122b) resolves on
-//! `ConnEvent::StreamFinished`, which is §9.7's `DataRecvd` — it needs §12's
-//! ACK processing, and nothing below that layer can reach it.
+//! [`SendStream::acked`] resolves on `ConnEvent::StreamFinished`, the send
+//! half's `DataRecvd` state: it needs ACK processing, and nothing below that
+//! layer can reach it.
 //!
 //! [`AsyncRead`]: https://docs.rs/tokio/latest/tokio/io/trait.AsyncRead.html
 //! [`AsyncWrite`]: https://docs.rs/tokio/latest/tokio/io/trait.AsyncWrite.html
@@ -30,32 +30,30 @@ use crate::packet::SessionKeys;
 
 use super::shared::{ConnCell, ShellLink, close_now, now, release_waker_slot, wake_settled};
 
-/// The terminal outcome a [`RecvStream`] latches — **ruling 121**.
+/// The terminal outcome a [`RecvStream`] latches.
 ///
 /// The core is honest per call and **not** sticky: `Streams::read` retires
 /// the receive half *and then* returns `Err(Reset(code))`, so the next
-/// `read` on that `StreamRef` finds no half and answers `Ok(None)` — which
-/// §16.2 documents as "FIN reached, all data delivered". That is false of a
-/// stream whose data §9.6 abandoned, and an application that logs the reset
-/// and retries its loop would read a clean end-of-stream: **data loss
-/// presented as success**. The handle latches instead.
+/// `read` on that `StreamRef` finds no half and answers `Ok(None)`, which
+/// means "FIN reached, all data delivered". That is false of a reset
+/// stream, and an application that logs the reset and retries its loop
+/// would read a clean end-of-stream: **data loss presented as success**.
+/// The handle latches instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ended {
     /// The FIN's final size was reached and every byte was delivered.
     Eof,
-    /// The peer sent RESET_STREAM with this code (§9.6).
+    /// The peer sent RESET_STREAM with this code.
     Reset(u64),
 }
 
-/// Read the cached wire id, filling the cache from the core on first sight
-/// (**ruling 116**).
+/// Read the cached wire id, filling the cache from the core on first sight.
 ///
 /// The cache is not an optimisation. `core::Connection::stream_id` is **not
 /// monotone**: `Streams::after_half_freed` removes the entry, so an uncached
-/// `id()` answers `None` again once a stream fully closes — reachable in
-/// slice 4 for a peer-opened uni stream read to EOF. That would be the
-/// opposite of [`Connection::remote_static`]'s keeps-answering property, for
-/// the same reason.
+/// `id()` would answer `None` again once a stream fully closes (a
+/// peer-opened uni stream read to EOF, for one). The id keeps answering,
+/// like [`Connection::remote_static`].
 ///
 /// [`Connection::remote_static`]: super::Connection::remote_static
 fn cached_id<S: SessionKeys>(
@@ -75,37 +73,50 @@ fn cached_id<S: SessionKeys>(
 // SendStream
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The send half of a stream (§16.2).
+/// The send half of a stream: write bytes, then [`finish`](Self::finish) or
+/// [`reset`](Self::reset).
 ///
-/// **Not `Clone`, and the uniqueness is load-bearing.** Exactly one
-/// `SendStream` exists per stream, which is what makes this handle the sole
-/// owner of its §16.8 waker-map entry and the sole author of its half's
-/// retirement.
+/// Obtained from [`Connection::open_uni`](super::Connection::open_uni), or
+/// as half of a [`BiStream`]. A typical sender:
+///
+/// ```no_run
+/// # async fn example<S: slither::packet::Handshake>(conn: &slither::shell::Connection<S>) -> Result<(), Box<dyn std::error::Error>> {
+/// let mut send = conn.open_uni().await?;
+/// let mut buf: &[u8] = b"the whole payload";
+/// while !buf.is_empty() {
+///     let n = send.write(buf).await?; // may accept fewer bytes than offered
+///     buf = &buf[n..];
+/// }
+/// send.finish().await?; // the peer's read ends with Ok(None)
+/// send.acked().await?;  // optional: wait until the peer has every byte
+/// # Ok(())
+/// # }
+/// ```
+///
+/// **Not `Clone`.** Exactly one `SendStream` exists per stream, which makes
+/// it the sole owner of its waker-map entries and the only thing that can
+/// retire its half.
 ///
 /// # Dropping it resets the stream
 ///
-/// §16.2: *dropping a `SendStream` **without `finish()`** resets it with
-/// error code 0*. A handle on which [`finish`](Self::finish) or
-/// [`reset`](Self::reset) has already been called drops silently — see the
-/// `Drop` impl, where the distinction is the difference between a clean EOF
-/// at the peer and `ReadError::Reset(0)` over destroyed data.
+/// Dropping a `SendStream` **without `finish()`** resets the stream with
+/// error code 0: the peer's read fails with `ReadError::Reset(0)` instead
+/// of ending cleanly. A handle on which [`finish`](Self::finish) or
+/// [`reset`](Self::reset) has already been called drops silently.
 ///
-/// # It is a handle for the driver's lifetime — **ruling 115**
+/// # It keeps the connection alive
 ///
-/// Holding a `SendStream` keeps the driver alive exactly as holding a
-/// [`Connection`](super::Connection) does, and dropping the last handle of
-/// *any* kind to a connection performs §16.2's `close(NO_ERROR, "")`.
-/// Ruling 62's test decides it: a value that changes protocol state when
-/// dropped is a handle, and this one puts RESET_STREAM on the wire. The
-/// consequence that makes it necessary is that **a `Drop` which must emit a
-/// frame needs a driver to emit it**: under the alternative, dropping the
-/// last `Connection` would fire `close(NO_ERROR, "")` underneath a live
-/// `SendStream` and that stream's RESET_STREAM would be silently lost — in
-/// the ordinary shape of a task that owns a stream and has let the
-/// connection handle go.
+/// Holding a `SendStream` keeps the driver and the connection alive exactly
+/// as holding a [`Connection`](super::Connection) does; the connection's
+/// graceful `close(NO_ERROR, "")` happens when the last handle of *any*
+/// kind to it is dropped. The reason: a `Drop` that must emit a frame (this
+/// one's RESET_STREAM) needs a live driver to emit it. Otherwise dropping
+/// the last `Connection` would close underneath a live `SendStream`, and
+/// its reset would be lost, in the ordinary shape of a task that owns a
+/// stream and has let the connection handle go.
 ///
-/// Ruling 88 still governs the genuinely-last drop in the process: nothing
-/// is transmitted.
+/// The last handle of any kind **in the process** still stops the driver
+/// and transmits nothing, as described on [`Connection`](super::Connection).
 pub struct SendStream<S: SessionKeys> {
     shell: Rc<dyn ShellLink>,
     cell: Rc<RefCell<ConnCell<S>>>,
@@ -113,7 +124,7 @@ pub struct SendStream<S: SessionKeys> {
     r: StreamRef,
     /// This handle's slot in `ConnCell::blocked_writers[r]`.
     key: u64,
-    /// This handle's slot in `ConnCell::blocked_ackers[r]` — ruling 47's
+    /// This handle's slot in `ConnCell::blocked_ackers[r]`, for
     /// [`acked`](Self::acked).
     ///
     /// A second key rather than a shared one: the two maps are woken by
@@ -121,22 +132,21 @@ pub struct SendStream<S: SessionKeys> {
     /// key in two maps would make a cancelled `write()` evict a live
     /// `acked()`'s waker.
     ack_key: u64,
-    /// This half's terminal state — **ruling 124 step 1**, which answers
-    /// ahead of the connection's death latch.
+    /// This half's terminal state, which answers ahead of the connection's
+    /// death latch.
     ///
     /// It distinguishes `Finished` from `Reset` because the two have
     /// *different* terminal answers for `finish()`: a second `finish()` is
     /// idempotent `Ok(())`, while a `finish()` after `reset()` is
-    /// `Err(Finished)`. A `bool` conflates them and forces `poll_finish`
-    /// to fall through to the core, which then answers `ConnectionLost`
-    /// once the connection has died — the very inconsistency ruling 124
-    /// closes.
+    /// `Err(Finished)`. A `bool` would conflate them and force `poll_finish`
+    /// to fall through to the core, which answers `ConnectionLost` once the
+    /// connection has died: a handle would then report the connection's
+    /// fate instead of its own stream's.
     local_end: LocalEnd,
     id: Cell<Option<StreamId>>,
 }
 
-/// A send half's own terminal state, which outranks the connection's
-/// (ruling 124).
+/// A send half's own terminal state, which outranks the connection's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum LocalEnd {
     /// Neither `finish()` nor `reset()` has been called on this handle.
@@ -146,10 +156,9 @@ pub(crate) enum LocalEnd {
     /// `reset()` was called, before or after a `finish()`, with the code it
     /// carried.
     ///
-    /// The code is held because [`SendStream::acked`] reports it
-    /// (§16.2:4425 — *"it returns `Reset(code)` if the stream was reset
-    /// before its data was acknowledged"*), and the core cannot supply it
-    /// afterwards: `SendHalf::take_reset` hands the code to the frame
+    /// The code is held because [`SendStream::acked`] reports it (it returns
+    /// `Reset(code)` if the stream was reset before its data was
+    /// acknowledged), and the core cannot supply it afterwards: `SendHalf::take_reset` hands the code to the frame
     /// layer once, and the half is freed outright at `ResetRecvd`.
     Reset(u64),
 }
@@ -158,9 +167,9 @@ impl<S: SessionKeys> SendStream<S> {
     /// Build a handle over an already-borrowed cell.
     ///
     /// It takes `&mut ConnCell<S>` rather than re-borrowing `cell` because
-    /// §4.4's rule — *never call `core.open()` or `core.accept()` without
-    /// constructing the handle in the same expression* — requires the core
-    /// call and this constructor to run under **one** borrow. A constructor
+    /// `core.open()` and `core.accept()` must never run without constructing
+    /// the handle in the same step, which requires the core call and this
+    /// constructor to run under **one** borrow. A constructor
     /// that took the `RefCell` would panic on the second `borrow_mut`, and
     /// splitting the two would open the window in which an index is spent on
     /// a stream no handle names.
@@ -187,69 +196,71 @@ impl<S: SessionKeys> SendStream<S> {
             key,
             ack_key,
             local_end: LocalEnd::Live,
-            // **Filled eagerly, not lazily — ruling 143.** Ruling 116 said
-            // "cached the first time the core answers `Some`", which is too
-            // late: §12's ACK can fully close a locally-opened stream, and
-            // `Streams::after_half_freed` then removes the entry, so a
-            // handle whose *first* `id()` call happens after that answers
-            // `None` for ever. Every handle is constructed while its stream
-            // exists, so there is exactly one instant at which the answer is
-            // guaranteed available, and this is it.
+            // **Filled eagerly, not lazily.** Caching on the first `Some`
+            // is too late: an ACK can fully close a locally-opened stream,
+            // and `Streams::after_half_freed` then removes the entry, so a
+            // handle whose *first* `id()` call happens after that would
+            // answer `None` for ever. Every handle is constructed while its
+            // stream exists, so this is the one instant at which the answer
+            // is guaranteed available.
             id: Cell::new(cell.core.as_ref().and_then(|c| c.stream_id(r))),
         }
     }
 
-    /// This stream's wire id (§9.1), or `None` before one exists.
+    /// This stream's wire id, or `None` before one exists.
     ///
-    /// **Cached, and it keeps answering** — after the stream closes and
-    /// after the connection dies, like
+    /// **Cached, and it keeps answering**: after the stream closes and after
+    /// the connection ends, like
     /// [`Connection::remote_static`](super::Connection::remote_static).
     ///
-    /// In wire v1 an application-held handle's id is **always `Some`**: the
-    /// shell publishes no pre-establishment `Connection` (ruling 116), so
-    /// there is no route to a handle whose parity is unfixed. The `Option`
-    /// is retained deliberately — removing it is a breaking change to a
-    /// ratified surface to save a `match`, and re-adding it when a later
-    /// line publishes a pre-establishment route would be breaking again.
+    /// In practice an application-held handle's id is **always `Some`**:
+    /// there is no `Connection` before the handshake completes, so no handle
+    /// exists whose id is not yet fixed. The `Option` is kept so that a
+    /// future way to open streams earlier would not be a breaking change.
     pub fn id(&self) -> Option<StreamId> {
         cached_id(&self.cell, self.r, &self.id)
     }
 
-    /// Write as much of `buf` as flow control allows (§10.1).
+    /// Write as much of `buf` as flow control allows, waiting only while it
+    /// allows nothing.
     ///
     /// **This is not `write_all`.** A short write is normal and the caller
     /// must loop:
     ///
-    /// * `Ok(n)` with `n >= 1` — `n` bytes were accepted into send state and
-    ///   **already sealed** (§16.7, ruling 114: a mutating call flushes
-    ///   everything the ledger admits). `n <= buf.len()`. Those `n` bytes are
-    ///   committed; a caller that treats a short return as a failure and
+    /// * `Ok(n)` with `n >= 1`: `n` bytes (`n <= buf.len()`) were accepted
+    ///   into send state and **already sealed** for sending. Those `n` bytes
+    ///   are committed; a caller that treats a short return as a failure and
     ///   retries the whole buffer **duplicates data**.
-    /// * `Ok(0)` — **exactly one meaning: `buf` was empty.** Never
-    ///   "blocked", never end-of-stream. The check happens before the core is
-    ///   touched (ruling 110), because the core's own `Ok(0)` is overloaded
-    ///   and a shell that forwarded an empty write would park for ever on a
-    ///   buffer of its own making.
-    /// * pending — `buf` was non-empty and no credit is available. The
-    ///   waker is parked in §16.8's blocked-writers map and woken by
-    ///   MAX_STREAM_DATA or MAX_DATA.
-    /// * `Err(WriteError::Finished)` — [`finish`](Self::finish) or
-    ///   [`reset`](Self::reset) has been called on this handle, or the core
-    ///   no longer holds the stream.
-    /// * `Err(WriteError::ConnectionLost)` — the connection ended.
+    /// * `Ok(0)`: **exactly one meaning, `buf` was empty.** Never "blocked",
+    ///   never end-of-stream.
+    /// * `Err(WriteError::Reset(code))`: the peer reset this stream (for
+    ///   example `MESSAGE_OVERFLOW`, 6, from a peer reading messages); the
+    ///   bytes were discarded.
+    /// * `Err(WriteError::Finished)`: [`finish`](Self::finish) or
+    ///   [`reset`](Self::reset) has been called on this handle, or the
+    ///   stream no longer exists.
+    /// * `Err(WriteError::ConnectionLost)`: the connection ended.
+    ///
+    /// # Back-pressure
+    ///
+    /// Bytes are accepted only up to the peer's stream and connection
+    /// credit (see `docs/spec/10-flow-control.md` FC-1). With `buf`
+    /// non-empty and no credit available, the future waits until the peer
+    /// grants more (MAX_STREAM_DATA or MAX_DATA), so a slow reader slows
+    /// the writer instead of growing a buffer.
     ///
     /// # Cancel-safety
     ///
-    /// **Cancel-safe: a dropped future has claimed nothing.** The poll body
-    /// is synchronous, so a future can only be dropped between polls — that
-    /// is, while pending, which is reached only after the core buffered
-    /// **zero** bytes. No partially consumed buffer is ever stored across a
-    /// poll, which is the hazard ruling 53 named for this verb.
+    /// **Cancel-safe: a dropped future has written nothing.** Each poll is
+    /// synchronous, and a poll that accepts any bytes returns them as
+    /// `Ok(n)` at once; a future can only be dropped while waiting, when
+    /// **zero** bytes were accepted. No partly consumed buffer is ever kept
+    /// across a poll.
     pub async fn write(&mut self, buf: &[u8]) -> Result<usize, WriteError> {
         poll_fn(|cx| self.poll_write(cx, buf)).await
     }
 
-    /// The one implementation of [`write`](Self::write) (§16.3, ruling 53).
+    /// The one implementation of [`write`](Self::write).
     pub(crate) fn poll_write(
         &mut self,
         cx: &mut Context<'_>,
@@ -258,29 +269,30 @@ impl<S: SessionKeys> SendStream<S> {
         let (outcome, dirty) = {
             let mut cell = self.cell.borrow_mut();
 
-            // **[RATIFIED 2026/08/16 — ruling 165]** The **peer's** reset
-            // outranks even our own terminal state: §9.8's overflow reset
-            // means the bytes were discarded, and `Finished` would report
-            // that as an orderly close. The core cannot answer this for us —
-            // the next ACK frees a peer-reset half, after which it reports
-            // `Finished` like any absent half.
+            // The **peer's** reset outranks even our own terminal state: a
+            // message-overflow reset means the bytes were discarded, and
+            // `Finished` would report that as an orderly close. The core
+            // cannot answer this for us: the next ACK frees a peer-reset
+            // half, after which it reports `Finished` like any absent half.
             if let Some(code) = cell.peer_resets.get(&self.r).copied() {
                 return Poll::Ready(Err(WriteError::Reset(code)));
             }
-            // **[RATIFIED 2026/08/15 — ruling 124]** Terminal state first,
-            // on this half as on the receive half: a handle reports the fate
-            // of *its own stream*, and the connection's fate is `closed()`'s
-            // to report. A half that has already finished or reset has no
-            // further interaction with the connection left to fail.
+            // Terminal state next, on this half as on the receive half: a
+            // handle reports the fate of *its own stream*, and the
+            // connection's fate is `closed()`'s to report. A half that has
+            // already finished or reset has nothing left to fail.
             if self.local_end != LocalEnd::Live {
                 return Poll::Ready(Err(WriteError::Finished));
             }
-            // Then the connection's death (ruling 124 step 2).
+            // Then the connection's death.
             if let Some(lost) = cell.closed.clone() {
                 return Poll::Ready(Err(WriteError::ConnectionLost(lost)));
             }
-            // Then ruling 110's empty-buffer short-circuit — below the death
-            // latch for the reason given in `poll_read`.
+            // Then the empty-buffer short-circuit, before the core is
+            // touched: the core's own `Ok(0)` means "blocked", and forwarding
+            // an empty write would park for ever. It sits below the death
+            // latch: a writer has nothing to drain, and `Ok(0)` on a dead
+            // connection would report success.
             if buf.is_empty() {
                 return Poll::Ready(Ok(0));
             }
@@ -316,41 +328,43 @@ impl<S: SessionKeys> SendStream<S> {
         outcome
     }
 
-    /// No more data: the FIN pins the final size (§9.3).
+    /// End the stream cleanly: no more data, and the peer's read ends with
+    /// `Ok(None)` once it has every byte.
     ///
-    /// **It resolves on the first poll and never parks.** `finish()` does
-    /// *not* wait for the peer to acknowledge anything — ruling 47's
-    /// `acked()`, which slice 5 builds, is the verb that would.
+    /// **It resolves on the first poll and never waits** (so it is
+    /// cancel-safe). `finish()` does *not* wait for the peer to acknowledge
+    /// anything: [`acked`](Self::acked) is the verb that does.
     ///
     /// Idempotent: a second `finish()` is `Ok(())`. After
-    /// [`reset`](Self::reset) it is `Err(WriteError::Finished)`, and after
-    /// it every [`write`](Self::write) is `Err(WriteError::Finished)`.
+    /// [`reset`](Self::reset) it is `Err(WriteError::Finished)`, and after a
+    /// `finish()` every [`write`](Self::write) is `Err(WriteError::Finished)`.
+    /// It returns `Err(WriteError::Reset(code))` if the peer reset the
+    /// stream, and `Err(WriteError::ConnectionLost)` if the connection ended
+    /// first.
     ///
     /// Finishing also disarms the reset this handle's `Drop` would otherwise
-    /// perform, which is the whole of §16.2's "without `finish()`".
+    /// perform.
     pub async fn finish(&mut self) -> Result<(), WriteError> {
         poll_fn(|cx| self.poll_finish(cx)).await
     }
 
     /// The one implementation of [`finish`](Self::finish).
     ///
-    /// Always `Ready` on the first poll, and that is the specification
-    /// rather than a shortcut: §16.7 makes sealing synchronous inside the
-    /// mutating call that triggers it. `cx` is unused for exactly that
-    /// reason — the verb is written in the poll form because §16.3 requires
-    /// every data-path verb to have one, and because slice 8's
+    /// Always `Ready` on the first poll: sealing is synchronous inside the
+    /// mutating call that triggers it, so `cx` is unused. The poll form
+    /// exists because every data-path verb has one, and
     /// `AsyncWrite::poll_shutdown` is this function with its error mapped.
     pub(crate) fn poll_finish(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), WriteError>> {
         let (outcome, dirty) = {
             let mut cell = self.cell.borrow_mut();
-            // **Ruling 124 step 1** — this half's terminal state first. The
-            // two terminal answers differ, which is why `local_end` is an
-            // enum: `finish()` is idempotent, so a second one is `Ok(())`,
-            // while a `finish()` after `reset()` is `Err(Finished)`. Both
-            // outrank the connection's death: the FIN was accepted into send
-            // state when it was accepted, and the connection dying later
-            // does not un-accept it.
-            // Ruling 165, ahead of our own terminal state — see `poll_write`.
+            // This half's terminal state first. The two terminal answers
+            // differ, which is why `local_end` is an enum: `finish()` is
+            // idempotent, so a second one is `Ok(())`, while a `finish()`
+            // after `reset()` is `Err(Finished)`. Both outrank the
+            // connection's death: the FIN was accepted into send state, and
+            // the connection dying later does not un-accept it.
+            // The peer's reset comes ahead of our own terminal state; see
+            // `poll_write`.
             if let Some(code) = cell.peer_resets.get(&self.r).copied() {
                 return Poll::Ready(Err(WriteError::Reset(code)));
             }
@@ -359,7 +373,7 @@ impl<S: SessionKeys> SendStream<S> {
                 LocalEnd::Reset(_) => return Poll::Ready(Err(WriteError::Finished)),
                 LocalEnd::Live => {}
             }
-            // Then the connection's death (ruling 124 step 2).
+            // Then the connection's death.
             if let Some(lost) = cell.closed.clone() {
                 return Poll::Ready(Err(WriteError::ConnectionLost(lost)));
             }
@@ -384,41 +398,42 @@ impl<S: SessionKeys> SendStream<S> {
     }
 
     /// Resolve once every byte written to **this** stream *and its FIN* are
-    /// acknowledged by the peer's transport (**ruling 47**).
+    /// acknowledged by the peer's transport.
     ///
-    /// It is legal and expected **after** [`finish`](Self::finish), and
-    /// never returns [`WriteError::Finished`] for that reason (§16.2).
+    /// Acknowledged means the peer's transport has every byte, not that its
+    /// application has read them. It is meant to be called **after**
+    /// [`finish`](Self::finish), and never returns [`WriteError::Finished`]
+    /// for that reason.
     ///
-    /// # Before `finish()` it parks and never resolves
+    /// # Before `finish()` it waits for ever
     ///
-    /// **[RATIFIED 2026/08/15 — ruling 139(e)]** §16.2 requires every byte
-    /// *and its FIN*, and a FIN that was never queued cannot be
-    /// acknowledged. So this —
+    /// It waits for every byte *and the FIN*, and a FIN that was never
+    /// queued cannot be acknowledged. So this:
     ///
     /// ```text
     /// stream.write(&data).await?;   // no finish()
     /// stream.acked().await?;        // hangs for ever
     /// ```
     ///
-    /// — is a permanent park on a healthy connection, and it looks exactly
-    /// like a transport hang. It is written down because it is the one
-    /// shape a caller reaches for by accident. Call
+    /// waits for ever on a healthy connection, and it looks exactly like a
+    /// transport hang. Call
     /// [`finish`](Self::finish) first; or, if the stream is meant to stay
     /// open, use [`Connection::acked`], whose snapshot is FIN-free.
     ///
     /// # Every outcome
     ///
-    /// * `Ok(())` — §9.7's `DataRecvd`: all bytes and the FIN acknowledged.
-    ///   **This outranks the connection's death latch** (ruling 135): a
-    ///   stream whose bytes were acknowledged completed, and the connection
-    ///   dying afterwards does not un-complete it.
-    /// * `Err(WriteError::Reset(code))` — [`reset`](Self::reset) was called
-    ///   on this handle. Outranks everything, including a `DataRecvd` that
-    ///   preceded it: the handle reports what the application last told it
-    ///   to do with the stream.
-    /// * `Err(WriteError::ConnectionLost(..))` — the connection ended with
-    ///   this half unacknowledged. It **never parks** on a dead connection:
-    ///   nothing further can be acknowledged (ruling 128).
+    /// * `Ok(())`: all bytes and the FIN acknowledged. **This holds even if
+    ///   the connection has ended since**: a stream whose bytes were
+    ///   acknowledged was delivered, and the connection ending afterwards
+    ///   does not undo that.
+    /// * `Err(WriteError::Reset(code))`: [`reset`](Self::reset) was called
+    ///   on this handle (with that code), or the peer reset the stream before
+    ///   its data was acknowledged. A local reset outranks everything,
+    ///   including an acknowledgement that preceded it: the handle reports
+    ///   what the application last told it to do with the stream.
+    /// * `Err(WriteError::ConnectionLost(..))`: the connection ended with
+    ///   this half unacknowledged. It returns at once on a dead connection:
+    ///   nothing further can be acknowledged.
     ///
     /// # Cancel-safety
     ///
@@ -431,32 +446,27 @@ impl<S: SessionKeys> SendStream<S> {
         poll_fn(|cx| self.poll_acked(cx)).await
     }
 
-    /// The one implementation of [`acked`](Self::acked) (§16.3, ruling 53).
+    /// The one implementation of [`acked`](Self::acked).
     ///
     /// A pure read: it mutates no core state, so unlike every other verb in
     /// this file it neither marks the cell dirty nor wakes the driver.
     pub(crate) fn poll_acked(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WriteError>> {
         let mut cell = self.cell.borrow_mut();
-        // **Ruling 124 step 1** — this half's own terminal state first.
-        // Only `Reset` is terminal for *this* verb: `Finished` means the
-        // FIN is in send state, which is the beginning of what `acked()`
-        // waits for, and answering `WriteError::Finished` for it is what
-        // §16.2:4372 forbids in terms.
+        // This half's own terminal state first. Only `Reset` is terminal for
+        // *this* verb: `Finished` means the FIN is in send state, which is
+        // the beginning of what `acked()` waits for, so it must not answer
+        // `WriteError::Finished`.
         if let LocalEnd::Reset(code) = self.local_end {
             return Poll::Ready(Err(WriteError::Reset(code)));
         }
-        // **[RATIFIED 2026/08/16 — ruling 135]** Then the acknowledgement,
-        // **above** the death latch. The peer's ACK and the peer's CLOSE
-        // can arrive in one driver pass and the application is woken after
-        // the latch is set, so a latch-first order reports
-        // `ConnectionLost` over a transfer that was fully delivered and
-        // fully acknowledged — in a race the sender cannot win. This is
-        // ruling 128's defect on the sender's side.
-        // **Ruling 165.** §16.2: `acked()` returns `Reset(code)` if the
-        // stream was reset before its data was acknowledged — "a local
-        // reset, or the peer's §9.8 overflow reset". This must precede the
-        // `finished_senders` latch, because the ACK that frees a peer-reset
-        // half emits `StreamFinished`.
+        // Then the acknowledgement, **above** the death latch. The peer's
+        // ACK and the peer's CLOSE can arrive in one driver pass and the
+        // application is woken after the latch is set, so a latch-first
+        // order would report `ConnectionLost` over a transfer that was fully
+        // delivered and acknowledged, in a race the sender cannot win.
+        // The peer's reset (a message-overflow reset) is `Reset(code)` too,
+        // and must precede the `finished_senders` latch, because the ACK
+        // that frees a peer-reset half emits `StreamFinished`.
         if let Some(code) = cell.peer_resets.get(&self.r).copied() {
             return Poll::Ready(Err(WriteError::Reset(code)));
         }
@@ -476,17 +486,20 @@ impl<S: SessionKeys> SendStream<S> {
         Poll::Pending
     }
 
-    /// Abandon the stream abruptly with `error_code` (§9.6).
+    /// Abandon the stream abruptly with `error_code`, which the peer's
+    /// read reports as `ReadError::Reset(error_code)`.
     ///
-    /// Synchronous, infallible and **idempotent — the first code wins**.
+    /// Bytes not yet sent are discarded and nothing is retransmitted; the
+    /// peer is told with RESET_STREAM (see `docs/spec/09-streams.md` ST-4).
+    /// Synchronous, infallible and **idempotent: the first code wins**.
     /// After it, [`write`](Self::write) and [`finish`](Self::finish) both
     /// answer `Err(WriteError::Finished)`.
     ///
-    /// Legal **after `finish()`**: the core does not check the FIN, so a
-    /// reset-after-finish pins `final_size` at the highest byte actually
-    /// transmitted (ruling 111) and discards everything still buffered. That
-    /// is a deliberate capability, not an oversight — but it is also exactly
-    /// why this handle's `Drop` must not reset a stream that was finished.
+    /// Allowed **after `finish()`**: a reset-after-finish pins the final
+    /// size at the highest byte actually transmitted and discards everything
+    /// still buffered. That is a deliberate capability, and it is also
+    /// exactly why this handle's `Drop` must not reset a stream that was
+    /// finished.
     ///
     /// On a connection that has already ended it is a silent no-op.
     ///
@@ -510,9 +523,9 @@ impl<S: SessionKeys> SendStream<S> {
         self.local_end = LocalEnd::Reset(error_code);
         if dirty {
             self.shell.mark_dirty(self.conn);
-            // §16.2 settles an abandoned byte as well as an acknowledged
+            // An abandoned byte counts as settled, like an acknowledged
             // one, so this can complete a `Connection::acked()` snapshot
-            // with no `ConnEvent` behind it — the third row of
+            // with no `ConnEvent` behind it: the third row of
             // [`wake_settled`]'s enumeration.
             wake_settled(&self.cell);
         }
@@ -528,8 +541,8 @@ impl<S: SessionKeys> std::fmt::Debug for SendStream<S> {
     }
 }
 
-/// §16.2: *dropping a `SendStream` **without `finish()`** resets it with
-/// error code 0*.
+/// Dropping a `SendStream` **without `finish()`** resets it with error
+/// code 0.
 ///
 /// # The `closed_locally` gate is not an optimisation
 ///
@@ -549,10 +562,10 @@ impl<S: SessionKeys> Drop for SendStream<S> {
         let dirty = {
             let mut cell = self.cell.borrow_mut();
             release_waker_slot(&mut cell.blocked_writers, self.r, self.key);
-            // Ruling 165's latch is bounded by live handles.
+            // The peer-reset latch is bounded by live handles.
             cell.peer_resets.remove(&self.r);
-            // Ruling 47's two slots go with it. This handle is the sole
-            // owner of both — `SendStream` is not `Clone` — so removing
+            // The `acked()` slot and latch go with it. This handle is the
+            // sole owner of both (`SendStream` is not `Clone`), so removing
             // the latch here is what bounds `finished_senders` by the
             // number of live handles rather than by the number of streams
             // the connection has ever finished.
@@ -565,15 +578,15 @@ impl<S: SessionKeys> Drop for SendStream<S> {
                     true
                 }
                 // Either this handle is already closed locally, or the
-                // driver has released the core (§15.4's endpoint-dropped
-                // row). Both are ordinary teardown, not a defect.
+                // driver has released the core (for example, the endpoint
+                // was dropped). Both are ordinary teardown, not a defect.
                 _ => false,
             }
         };
         if dirty {
             self.shell.mark_dirty(self.conn);
             // The reset above abandons every unacknowledged byte, which
-            // §16.2 counts as settled — [`wake_settled`]'s third row again.
+            // counts as settled: [`wake_settled`]'s third row again.
             wake_settled(&self.cell);
         }
         release_handle(&self.shell, &self.cell, self.conn);
@@ -584,22 +597,45 @@ impl<S: SessionKeys> Drop for SendStream<S> {
 // RecvStream
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The receive half of a stream (§16.2).
+/// The receive half of a stream: read bytes in order until a clean end or
+/// a reset.
+///
+/// Obtained from [`Connection::accept_uni`](super::Connection::accept_uni),
+/// or as half of a [`BiStream`]. [`read`](Self::read) tells the three
+/// endings apart:
+///
+/// ```no_run
+/// # async fn example<S: slither::packet::Handshake>(conn: &slither::shell::Connection<S>) -> Result<(), Box<dyn std::error::Error>> {
+/// let mut recv = conn.accept_uni().await?;
+/// let mut buf = [0u8; 4096];
+/// loop {
+///     match recv.read(&mut buf).await {
+///         Ok(Some(n)) => { /* use &buf[..n] */ let _ = &buf[..n]; }
+///         Ok(None) => break,                     // clean end: every byte arrived
+///         Err(slither::error::ReadError::Reset(code)) => {
+///             return Err(format!("stream reset by the peer: {code}").into());
+///         }
+///         Err(e) => return Err(e.into()),        // the connection ended
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// **Not `Clone`**, for the same reason as [`SendStream`]: uniqueness is
-/// what bounds §16.8's waker map and what makes this handle the sole author
-/// of its half's retirement.
+/// what bounds the waker map and makes this handle the only thing that can
+/// retire its half.
 ///
 /// # Dropping it abandons the receive half
 ///
-/// Arrivals are discarded and stream-level credit is never again advanced,
-/// and the half is **retired at once** — freed, tombstoned and trued up to
-/// the connection-level ledger in the same step (ruling 93). An abandoned
-/// stream never wedges the connection window and never starves the peer's
-/// cumulative stream allowance.
+/// Arrivals are discarded, stream-level credit is never again advanced,
+/// and the half is **freed at once**, with its bytes counted back to the
+/// connection-level credit in the same step. An abandoned stream never
+/// wedges the connection window and never starves the peer's stream
+/// allowance. The peer is not told; its writes keep succeeding until it
+/// finishes or resets.
 ///
-/// It is a handle for the driver's lifetime — see [`SendStream`]'s note on
-/// ruling 115.
+/// Like a [`SendStream`], it keeps the driver and the connection alive.
 pub struct RecvStream<S: SessionKeys> {
     shell: Rc<dyn ShellLink>,
     cell: Rc<RefCell<ConnCell<S>>>,
@@ -607,7 +643,7 @@ pub struct RecvStream<S: SessionKeys> {
     r: StreamRef,
     /// This handle's slot in `ConnCell::blocked_readers[r]`.
     key: u64,
-    /// Ruling 121's latch: the terminal outcome, re-reported for ever.
+    /// The terminal outcome, re-reported for ever (see [`Ended`]).
     ended: Option<Ended>,
     id: Cell<Option<StreamId>>,
 }
@@ -633,91 +669,81 @@ impl<S: SessionKeys> RecvStream<S> {
             r,
             key,
             ended: None,
-            // **Filled eagerly, not lazily — ruling 143.** Ruling 116 said
-            // "cached the first time the core answers `Some`", which is too
-            // late: §12's ACK can fully close a locally-opened stream, and
-            // `Streams::after_half_freed` then removes the entry, so a
-            // handle whose *first* `id()` call happens after that answers
-            // `None` for ever. Every handle is constructed while its stream
-            // exists, so there is exactly one instant at which the answer is
-            // guaranteed available, and this is it.
+            // **Filled eagerly, not lazily.** Caching on the first `Some`
+            // is too late: an ACK can fully close a locally-opened stream,
+            // and `Streams::after_half_freed` then removes the entry, so a
+            // handle whose *first* `id()` call happens after that would
+            // answer `None` for ever. Every handle is constructed while its
+            // stream exists, so this is the one instant at which the answer
+            // is guaranteed available.
             id: Cell::new(cell.core.as_ref().and_then(|c| c.stream_id(r))),
         }
     }
 
-    /// This stream's wire id (§9.1). Cached and keeps answering — see
+    /// This stream's wire id. Cached, and keeps answering: see
     /// [`SendStream::id`].
     pub fn id(&self) -> Option<StreamId> {
         cached_id(&self.cell, self.r, &self.id)
     }
 
-    /// Read from the contiguous prefix into `buf`.
+    /// Read the next bytes of the stream, in order, into `buf`, waiting
+    /// until at least one is available or the stream ends.
     ///
-    /// * `Ok(Some(n))` with `n >= 1` — `n` bytes were drained into
-    ///   `buf[..n]`. `n <= buf.len()`; a short read is normal.
-    /// * `Ok(Some(0))` — **exactly one meaning: `buf` was empty.** It never
-    ///   means "no data"; that is pending. The check happens before the core
-    ///   is touched (ruling 119), mirroring [`SendStream::write`]'s.
-    /// * pending — `buf` was non-empty and nothing is available yet. The
-    ///   waker is parked in §16.8's blocked-readers map.
-    /// * `Ok(None)` — **end of stream**: the FIN's final size was reached
-    ///   *and* every byte was delivered. **Sticky**: every later read is
-    ///   `Ok(None)`.
-    /// * `Err(ReadError::Reset(code))` — the peer sent RESET_STREAM (§9.6).
-    ///   **Sticky**, latched here (ruling 121). Data the peer abandoned was
-    ///   *not* delivered, which is precisely what distinguishes this from
-    ///   `Ok(None)`.
-    /// * `Err(ReadError::ConnectionLost)` — the connection ended.
+    /// * `Ok(Some(n))` with `n >= 1`: `n` bytes were read into `buf[..n]`.
+    ///   `n <= buf.len()`; a short read is normal.
+    /// * `Ok(Some(0))`: **exactly one meaning, `buf` was empty.** It never
+    ///   means "no data yet"; that is a wait.
+    /// * `Ok(None)`: **clean end of stream**: the sender finished and every
+    ///   byte was delivered. **Sticky**: every later read is `Ok(None)`.
+    /// * `Err(ReadError::Reset(code))`: the peer reset the stream with
+    ///   `code` (dropping a `SendStream` without finishing it sends code 0).
+    ///   Data it abandoned was *not* delivered, which is what distinguishes
+    ///   this from `Ok(None)`. **Sticky** as well.
+    /// * `Err(ReadError::ConnectionLost)`: the connection ended and nothing
+    ///   readable is left.
     ///
-    /// `Ok(Some(0))` versus `Ok(None)` is the distinction that hangs a
-    /// reader for ever if it is inverted. At this surface the ambiguity is
-    /// gone: `Ok(Some(0))` cannot mean "wait", because waiting is spelt
-    /// pending.
+    /// # Flow control
     ///
-    /// # After the connection dies you can still drain — **ruling 128**
+    /// Reading frees receive credit, which is granted back to the sender
+    /// (MAX_STREAM_DATA, MAX_DATA); a stream that is not read stops its
+    /// sender once the stream's window is full (see
+    /// `docs/spec/10-flow-control.md` FC-3).
     ///
-    /// Bytes that arrived **before** the death are still delivered, and the
-    /// FIN behind them still surfaces as `Ok(None)`. Only when nothing is
-    /// left does this report `ConnectionLost`; it never parks on a dead
-    /// connection, because nothing further can arrive. The case it exists
-    /// for is the ordinary one — a sender that writes, finishes and drops
-    /// its handles closes implicitly, and the receiver's driver processes
-    /// the data and the CLOSE in the same pass — where the alternative
-    /// loses a stream that arrived in full, in a race the receiver cannot
-    /// win.
+    /// # After the connection ends you can still drain
     ///
-    /// **The window is not unbounded**, and it is exactly as long as the
-    /// core keeps the stream state:
+    /// Bytes that arrived **before** the connection ended are still
+    /// delivered, and the FIN behind them still surfaces as `Ok(None)`. Only
+    /// when nothing is left does this return `ConnectionLost`; it never waits
+    /// on a dead connection, because nothing further can arrive. This covers
+    /// the ordinary case of a sender that writes, finishes and closes: the
+    /// receiver's driver processes the data and the CLOSE in the same pass,
+    /// and the stream would otherwise be lost although it arrived in full.
     ///
-    /// * a peer CLOSE — `CLOSE_LINGER` (5 s), the drain §15.2 holds open
-    ///   for this;
-    /// * liveness timeout, nonce exhaustion, `Replaced`, endpoint dropped —
-    ///   **no drain at all**. Those deaths drop the session at once and the
-    ///   driver releases the core, so the first read after one of them
-    ///   reports `ConnectionLost` however many bytes had arrived. Ruling
-    ///   133 states that consequence rather than leaving it to be found,
-    ///   and it is honest rather than unfortunate: a path that produced no
-    ///   CLOSE produced no finished sender either;
-    /// * a **local** `close()` — the drain currently lasts the linger here
-    ///   too. Ruling 133 says a closing endpoint may free stream state at
-    ///   once, because calling `close()` while a receive half holds unread
-    ///   bytes *is* a decision to discard them; the core does not yet do
-    ///   it, and until it does, a local closer can still drain what had
-    ///   already arrived. Do not build on this: it is the one row of the
-    ///   window that is expected to change.
+    /// **The window lasts as long as the connection keeps its stream
+    /// state:**
+    ///
+    /// * after a CLOSE from the peer: the close linger,
+    ///   [`CLOSE_LINGER`](crate::constants::CLOSE_LINGER) (5 s);
+    /// * after a dead timeout, counter exhaustion, `Replaced`, or the
+    ///   endpoint being dropped: **no drain at all**. The state is released
+    ///   at once, so the first read reports `ConnectionLost` however many
+    ///   bytes had arrived (a path that produced no CLOSE produced no
+    ///   finished sender either);
+    /// * after a **local** `close()`: currently the linger too. Do not build
+    ///   on this: calling `close()` while unread bytes remain is a decision
+    ///   to discard them, and the connection may free the state at once.
     ///
     /// # Cancel-safety
     ///
-    /// **Cancel-safe: a dropped future has claimed nothing.** Pending is
-    /// reached only after the core reported zero bytes consumed, which
-    /// advances no credit and retires no half. Bytes are read straight into
-    /// the caller's `buf` — there is no shell-side scratch buffer (§10.6,
-    /// ruling 56), so there is nowhere for a dropped future to strand data.
+    /// **Cancel-safe: a dropped future has read nothing.** It waits only
+    /// after zero bytes were consumed, and bytes are copied straight into
+    /// the caller's `buf`: there is no intermediate buffer in which a
+    /// dropped future could strand data.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<Option<usize>, ReadError> {
         poll_fn(|cx| self.poll_read(cx, buf)).await
     }
 
-    /// The one implementation of [`read`](Self::read) (§16.3, ruling 53).
+    /// The one implementation of [`read`](Self::read).
     pub(crate) fn poll_read(
         &mut self,
         cx: &mut Context<'_>,
@@ -726,51 +752,42 @@ impl<S: SessionKeys> RecvStream<S> {
         let (outcome, dirty) = {
             let mut cell = self.cell.borrow_mut();
 
-            // **[RATIFIED 2026/08/15 — ruling 124]** This handle's own
-            // terminal state answers first — ahead of the connection's death
-            // latch, not behind it. A stream that reached EOF *completed*;
-            // reporting `ConnectionLost` for it afterwards tells a reader
-            // that a finished transfer failed, which is ruling 121's
-            // misreport with its sign flipped. Slice 8 makes it concrete:
-            // `AsyncRead` requires a sticky EOF or `read_to_end` breaks.
-            // The core is not sticky and would answer `Ok(None)` to a
-            // re-read after a reset, which is why the latch lives here.
+            // This handle's own terminal state answers first, ahead of the
+            // connection's death latch. A stream that reached EOF
+            // *completed*; reporting `ConnectionLost` for it afterwards
+            // tells a reader that a finished transfer failed. `AsyncRead`
+            // also needs a sticky EOF or `read_to_end` breaks. The core is
+            // not sticky and would answer `Ok(None)` to a re-read after a
+            // reset, which is why the latch lives here.
             match self.ended {
                 Some(Ended::Eof) => return Poll::Ready(Ok(None)),
                 Some(Ended::Reset(code)) => return Poll::Ready(Err(ReadError::Reset(code))),
                 None => {}
             }
-            // Then ruling 119's empty-buffer short-circuit, before the core
-            // is touched.
-            //
-            // **It is now above the death latch, not below it — ruling
-            // 128.** It was below, on the argument that "a dead connection
-            // does not park, so `Ok(Some(0))` would report success on a
-            // corpse". That argument assumed the latch answered next; it no
-            // longer does, and the check has to stay above the core call
-            // either way, because ruling 119's whole point is that an empty
-            // buffer never reaches the core. What it now says on a dead
-            // connection is the same thing it says on a live one: *you
-            // asked for no bytes and got none*, which claims nothing about
-            // the connection.
+            // Then the empty-buffer short-circuit, before the core is
+            // touched: an empty buffer must never reach the core, whose
+            // `Ok(Some(0))` means "nothing available". It sits above the
+            // death latch (unlike `poll_write`'s) because the latch answers
+            // only after the core here; on a dead connection it says what it
+            // says on a live one, *you asked for no bytes and got none*,
+            // which claims nothing about the connection.
             if buf.is_empty() {
                 return Poll::Ready(Ok(Some(0)));
             }
 
-            // **[RATIFIED 2026/08/15 — ruling 128]** Then the **core**, and
-            // the death latch only after it. This inverts ruling 124 step 2
-            // for this verb and `accept_*`, and for no other: received,
-            // unclaimed stream state survives the connection's death, so a
-            // reader drains the bytes that already arrived and then reaches
-            // the FIN's `Ok(None)`. Answering from the latch first loses
-            // data that arrived in full, in a race the receiver cannot win
-            // — the sender's driver delivers the data and the CLOSE in one
-            // pass and wakes the application afterwards.
+            // Then the **core**, and the death latch only after it. The
+            // receive verbs (this, `accept_*`, the message and datagram
+            // claims) invert the send verbs' order: received stream state
+            // survives the connection's death, so a reader drains the bytes
+            // that already arrived and then reaches the FIN's `Ok(None)`.
+            // Answering from the latch first would lose data that arrived
+            // in full, in a race the receiver cannot win: the data and the
+            // CLOSE are processed in one pass and the application is woken
+            // afterwards.
             //
             // The drain window is the core's: `CLOSE_LINGER` after a peer
-            // CLOSE, and **zero** on the deaths with no linger (ruling
-            // 133), where the core is released and the `None` arm below
-            // answers.
+            // CLOSE, and **zero** on the deaths with no linger, where the
+            // core is released and the `None` arm below answers.
             let Some(core) = cell.core.as_mut() else {
                 return Poll::Ready(match cell.closed.clone() {
                     Some(lost) => Err(ReadError::ConnectionLost(lost)),
@@ -779,11 +796,10 @@ impl<S: SessionKeys> RecvStream<S> {
             };
 
             match core.read(now(), self.r, buf) {
-                // "No data available" — the one answer that would park.
+                // "No data available": the one answer that would park.
                 //
-                // **The latch is re-checked here, and it has to be**
-                // (ruling 128: *"parking is never permitted on a dead
-                // connection"*). The core's own `lost` is not the same
+                // **The latch is re-checked here, and it has to be**: never
+                // park on a dead connection. The core's own `lost` is not the same
                 // fact as this cell's `closed`: a peer CLOSE latches
                 // `cell.closed` at once (`publish`'s `ConnEvent::Closed`
                 // arm) but the core is released only later, by
@@ -797,7 +813,6 @@ impl<S: SessionKeys> RecvStream<S> {
                 // Trusting the core's guard alone parks a reader that
                 // nothing will ever wake, which is the failure this whole
                 // rule exists to prevent.
-                // `[corrected 2026/08/18 — ruling 264]`
                 Ok(Some(0)) => match cell.closed.clone() {
                     Some(lost) => (Poll::Ready(Err(ReadError::ConnectionLost(lost))), false),
                     None => {
@@ -842,7 +857,7 @@ impl<S: SessionKeys> std::fmt::Debug for RecvStream<S> {
     }
 }
 
-/// §16.2 and ruling 93: dropping a `RecvStream` abandons the receive half.
+/// Dropping a `RecvStream` abandons the receive half.
 ///
 /// **Unconditional, and that is checked rather than assumed.**
 /// `Streams::retire_recv` starts with `entries.get_mut(&r)?` and
@@ -850,11 +865,11 @@ impl<S: SessionKeys> std::fmt::Debug for RecvStream<S> {
 /// already returned `Ok(None)` or `Err(Reset)`, both of which retire — takes
 /// the early return. There is no double true-up, which matters: running
 /// `recv_window().consume(delta)` twice would grant the peer more window
-/// than it is owed, and that is §10.6's memory bound failing open.
+/// than it is owed, and the per-connection memory bound would fail open.
 ///
-/// Ruling 93's **two** tombstone mechanisms — the per-half discard and
-/// §9.2's watermark — are entirely the core's. This calls one verb and
-/// mirrors none of it.
+/// The **two** tombstone mechanisms (the per-half discard and the
+/// closed-stream watermark) are entirely the core's. This calls one verb
+/// and mirrors none of it.
 impl<S: SessionKeys> Drop for RecvStream<S> {
     fn drop(&mut self) {
         let dirty = {
@@ -880,21 +895,39 @@ impl<S: SessionKeys> Drop for RecvStream<S> {
 // BiStream
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Both halves of one bidirectional stream (§9.1).
+/// Both halves of one bidirectional stream.
 ///
-/// It carries no verbs of its own: §16.2's whole comment on it is
-/// *`.split()` → the pair*, and `AsyncRead`/`AsyncWrite` are slice 8
-/// (ruling 96). [`split`](Self::split) it and use the halves.
+/// Obtained from [`Connection::open_bi`](super::Connection::open_bi) or
+/// [`Connection::accept_bi`](super::Connection::accept_bi). It carries no
+/// read or write verbs of its own: [`split`](Self::split) it and use the
+/// halves (or, with the `io` feature, use it as `AsyncRead`/`AsyncWrite`
+/// through [`crate::compat::io`]). Each direction ends independently:
+/// finishing the send half does not stop the receive half.
+///
+/// ```no_run
+/// # async fn example<S: slither::packet::Handshake>(conn: &slither::shell::Connection<S>) -> Result<(), Box<dyn std::error::Error>> {
+/// let (mut send, mut recv) = conn.open_bi().await?.split();
+/// send.write(b"request").await?; // a real caller loops on short writes
+/// send.finish().await?;
+/// let mut buf = [0u8; 1024];
+/// while let Some(n) = recv.read(&mut buf).await? {
+///     let _response = &buf[..n];
+/// }
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// # Drop
 ///
-/// `BiStream` has **no `Drop` impl of its own** — its two fields' do the
-/// work, in declaration order: the send half first (RESET_STREAM, unless it
-/// was finished), then the receive half (`abandon_recv`). Both frames leave
-/// in one pump, because the second `Dirty` finds the first still undrained.
-/// Nothing in the spec fixes that order; it is recorded here because a build
-/// that implemented `Drop` on `BiStream` itself and forgot one half would
-/// pass any test that checked only the other.
+/// Dropping a `BiStream` drops both halves, with each half's rule: the send
+/// half resets the stream unless it was finished, and the receive half is
+/// abandoned.
+///
+/// There is **no `Drop` impl of its own**: the two fields' do the work, in
+/// declaration order, send half first. Both frames leave in one pump,
+/// because the second `Dirty` finds the first still undrained. A `Drop` on
+/// `BiStream` itself that forgot one half would pass any test that checked
+/// only the other.
 pub struct BiStream<S: SessionKeys> {
     send: SendStream<S>,
     recv: RecvStream<S>,
@@ -905,8 +938,8 @@ impl<S: SessionKeys> BiStream<S> {
         Self { send, recv }
     }
 
-    /// This stream's wire id (§9.1). Both halves name the same stream, so
-    /// this is [`SendStream::id`].
+    /// This stream's wire id. Both halves name the same stream, so this is
+    /// [`SendStream::id`].
     pub fn id(&self) -> Option<StreamId> {
         self.send.id()
     }
@@ -921,11 +954,11 @@ impl<S: SessionKeys> BiStream<S> {
 
     /// The send half, for `compat::io`'s `AsyncWrite` delegation.
     ///
-    /// **Borrowing, deliberately, rather than `split`ing**: §16.11's
-    /// `AsyncWrite for BiStream` writes through the send half while the
-    /// receive half stays attached, because *"a half-closed `BiStream` is
-    /// the shape `copy_bidirectional` and every request/response protocol
-    /// relies on"*. Taking the halves apart would drop one of them.
+    /// **Borrowing, deliberately, rather than `split`ing**: `AsyncWrite for
+    /// BiStream` writes through the send half while the receive half stays
+    /// attached, because a half-closed `BiStream` is the shape
+    /// `copy_bidirectional` and every request/response protocol relies on.
+    /// Taking the halves apart would drop one of them.
     pub(crate) fn send_mut(&mut self) -> &mut SendStream<S> {
         &mut self.send
     }
@@ -937,34 +970,26 @@ impl<S: SessionKeys> BiStream<S> {
         &mut self.recv
     }
 
-    /// Put two halves back together — **ruling 120**.
+    /// Put two halves back together, the inverse of [`split`](Self::split).
+    ///
+    /// # Errors
     ///
     /// Both must name the **same stream on the same connection**. On a
     /// mismatch the pair is handed back unchanged, in the order it was
-    /// given.
+    /// given, rather than panicking: a `BiStream` whose halves were
+    /// different streams would report a wrong [`id`](Self::id) and, on
+    /// drop, reset a stream the caller never named.
     ///
-    /// It is a `Result` and not a `debug_assert` because ruling 44's
-    /// precedent governs — *rejection is a `Result`, never a panic*. Under
-    /// the assertion a release build would hold a `BiStream` whose halves
-    /// are different streams, whose [`id`](Self::id) is a lie, and whose
-    /// `Drop` resets a stream the caller never named. No new error type, so
-    /// §18.1's taxonomy stays closed (ruling 61).
+    /// The check compares the connection's shared state by pointer as well
+    /// as its `ConnectionId`: ids are unique only **within one endpoint**,
+    /// and two endpoints in one process mint the same ones. Both halves of a
+    /// stream are always built from one `Rc`, so this cannot reject a
+    /// legitimate pair.
     ///
-    /// # The cell identity is checked as well as the `ConnectionId`
-    ///
-    /// Ruling 120 words the test as *the same `StreamRef` on the same
-    /// `ConnectionId`*. A `ConnectionId` is monotone and never reused
-    /// **within one endpoint** — but two endpoints in one process mint the
-    /// same ids, so that pair alone would accept two halves of two
-    /// different connections' streams. The extra `Rc::ptr_eq` conjunct
-    /// cannot reject a legitimate pair, because both halves of a stream are
-    /// always built from one `Rc`.
-    ///
-    /// The `Err` variant is deliberately large — it *is* the two handles,
-    /// handed back rather than dropped. Boxing them, which is what
-    /// `clippy::result_large_err` asks for, would change a ratified
-    /// signature (ruling 120) to save a move of two handle structs on a path
-    /// taken only by a caller who has already made a mistake.
+    /// The `Err` variant is deliberately large: it *is* the two handles,
+    /// handed back rather than dropped. Boxing them, as
+    /// `clippy::result_large_err` asks, would change the public signature to
+    /// save a move on a path taken only after a caller's mistake.
     #[expect(
         clippy::result_large_err,
         reason = "ruling 120 fixes this signature; the `Err` is the returned pair itself"
@@ -1009,19 +1034,17 @@ fn no_core() -> ConnectionLost {
 }
 
 /// Release one stream handle: the per-connection count, the process-wide
-/// count, and §16.2's last-handle `close(NO_ERROR, "")`.
+/// count, and the last-handle `close(NO_ERROR, "")`.
 ///
-/// **This is the same rule `Connection::drop` applies** (§16.2: *dropping
-/// the last handle to a `Connection` performs `close(NO_ERROR, "")`*), and
-/// ruling 115 is what brings stream handles inside it. The ordinary shape it
-/// exists for: a task owns a stream, has let the `Connection` go, and
-/// finishes — that drop is the last handle to the connection, and without
-/// this the peer would learn nothing until its representable
-/// effective-dead-timeout deadline.
+/// **This is the same rule `Connection::drop` applies**, with stream handles
+/// counted among the connection's handles. The ordinary shape it exists
+/// for: a task owns a stream, has let the `Connection` go, and finishes.
+/// That drop is the last handle to the connection, and without this the
+/// peer would learn nothing until its dead timeout.
 ///
-/// Ruling 88's exception applies unchanged: when this is also the last
-/// handle **in the process**, the driver is already stopping and §15.4's
-/// endpoint-dropped row governs — nothing is transmitted.
+/// The exception applies unchanged: when this is also the last handle
+/// **in the process**, the driver is already stopping and nothing is
+/// transmitted.
 fn release_handle<S: SessionKeys>(
     shell: &Rc<dyn ShellLink>,
     cell: &Rc<RefCell<ConnCell<S>>>,
@@ -1034,7 +1057,8 @@ fn release_handle<S: SessionKeys>(
         borrow.handles == 0
     };
     // Before the decision below, because that decision is exactly "was this
-    // also the last handle in the process?" (ruling 88).
+    // also the last handle in the process?", and on that answer no CLOSE is
+    // sealed.
     let last_in_process = shell.release();
     if last_for_connection && !last_in_process {
         close_now(shell, cell, conn, constants::NO_ERROR, b"");

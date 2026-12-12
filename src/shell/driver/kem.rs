@@ -1,65 +1,68 @@
-//! The driver's KEM half (slice S10): the three crate-private pulls the
-//! endpoint core keeps outside §16.4's `poll_output` drain, drained every
-//! turn in the order the cores require, the accept handles they resolve,
-//! and the kept sessions ruling 294's RD7 hands to `accept()`.
+//! The driver's KEM half: the three crate-private pulls the endpoint core
+//! keeps outside its `poll_output` drain, drained every turn in the order
+//! the cores require, the accept handles they resolve, and the kept
+//! sessions handed to `accept()`.
 //!
-//! # A kept session, delivered through `accept()` (ruling 294 open point 2)
+//! # A kept session, delivered through `accept()`
 //!
-//! A session answered on §6.6's internal route that confirms when no dial
-//! of ours to its static is pending and no accept handle waits on it is
-//! installed as an inbound connection (RD7) and offered to the application
-//! as an ordinary [`Intro`](super::super::Intro), queued behind the
-//! introductions already waiting. Its id is reserved from the core's intro
-//! counter, so no parked chain ever shares it; the driver answers every
-//! rung for it here, at once, with no KEM operation and no datagram:
-//! `read_identity()` the confirmed static, the check rung that static and
-//! the confirmed timestamp (the PSK is not used: the session was keyed with
-//! our dial's), and the final verb an [`Answering`] already resolved to the
-//! `Connection`. Dropping the `Intro` or any later object before the
-//! final verb runs closes the connection (a CLOSE to the peer, as a last
+//! A session answered on the internal route that confirms when no dial of
+//! ours to its static is pending and no accept handle waits on it is
+//! installed as an inbound connection and offered to the application as an
+//! ordinary [`Intro`](super::super::Intro), queued behind the introductions
+//! already waiting. Its id is reserved from the core's intro counter, so no
+//! parked chain ever shares it. The driver answers every rung for it here,
+//! at once, with no KEM operation and no datagram: `read_identity()` the
+//! confirmed static, the check rung that static and the confirmed
+//! timestamp (the PSK is not used: the session was keyed with our dial's),
+//! and the final verb an [`Answering`] already resolved to the
+//! `Connection`. Dropping the `Intro` or any later object before the final
+//! verb runs closes the connection (a CLOSE to the peer, as a last
 //! `Connection` handle's drop sends). A kept session nobody takes within
 //! `INTRO_TTL` of its confirmation is closed the same way; one whose
 //! connection ends first is forgotten, and its later rungs then reach the
 //! core, which answers as for an expired chain.
 //!
-//! **Entered by a dispatch on the family at the entry of `serve`,
-//! `handle_datagram` and `handle_timeout`**; the classical bodies in
+//! The driver dispatches on the family at the entry of `serve`,
+//! `handle_datagram` and `handle_timeout`; the classical bodies in
 //! `driver.rs` are unchanged, and a DH endpoint never reaches this file.
 //! The three functions below are copies of their classical twins with the
 //! pulls inserted, so a later edit to a twin must be mirrored here.
 //!
-//! # The pulls and their order (binding: the docs of
-//! `core::connection::kem_attempt` and `core::endpoint::kem_dial`)
+//! # The pulls and their order
 //!
-//! * `Endpoint::take_kem_dial_signal` — `KemDialSignal::Abandon` for a
-//!   dial's connection. Delivered **before any further mutating call on
-//!   that connection**, `handle_timeout` included: a timer served first
-//!   would seal a probe on the abandoned session, which the responder
-//!   could still confirm (ruling 297 RD3). So it is drained right after
-//!   the endpoint calls of `handle_datagram` and `handle_timeout` (between
-//!   the endpoint's and the connections' `handle_timeout`, and between the
+//! The order is binding; see the docs of `core::connection::kem_attempt`
+//! and `core::endpoint::kem_dial`.
+//!
+//! * `Endpoint::take_kem_dial_signal` returns `KemDialSignal::Abandon` for
+//!   a dial's connection. It is delivered **before any further mutating
+//!   call on that connection**, `handle_timeout` included: a timer served
+//!   first would seal a probe on the abandoned session, which the
+//!   responder could still confirm. So it is drained right after the
+//!   endpoint calls of `handle_datagram` and `handle_timeout` (between the
+//!   endpoint's and the connections' `handle_timeout`, and between the
 //!   endpoint's and the connection's `handle_datagram`), and at the start
 //!   of every pass of `serve`, before any connection is served.
-//! * `Connection::take_kem_acknowledged` — forwarded to
+//! * `Connection::take_kem_acknowledged` is forwarded to
 //!   `Endpoint::kem_acknowledged` **before the next mutating call on the
 //!   endpoint**, i.e. right after the connection call that latched it.
 //!   The endpoint refuses one unless its attempt is the dial's current
 //!   one, which this order guarantees, so a refusal is a driver ordering
 //!   bug and is asserted.
-//! * `Endpoint::take_kem_outcome` — confirmations and never-confirmed
-//!   endings, FIFO. Drained to empty at the same points, and again after
-//!   the endpoint step and after each connection step of every `serve`
-//!   pass. An endpoint call made in a command arm, or on a handle's side
-//!   (a dropped accept handle's discard, a dropped `Connecting`'s
-//!   `Retired`), is drained at the start of the next `serve` pass, which
-//!   the driver runs before its next call on a connection; several
-//!   handle-side calls may queue more than one call's worth before then.
+//! * `Endpoint::take_kem_outcome` yields confirmations and never-confirmed
+//!   endings, FIFO. It is drained to empty at the same points, and again
+//!   after the endpoint step and after each connection step of every
+//!   `serve` pass. An endpoint call made in a command arm, or on a
+//!   handle's side (a dropped accept handle's discard, a dropped
+//!   `Connecting`'s `Retired`), is drained at the start of the next `serve`
+//!   pass, which the driver runs before its next call on a connection;
+//!   several handle-side calls may queue more than one call's worth before
+//!   then.
 //!
 //! No await sits between an endpoint call the driver makes and its drain,
 //! so no application code runs in between: a handle can never observe a
 //! session the driver has been told about but has not dispatched.
 //!
-//! # Two parities, documented rather than changed
+//! # Two parities with the classical driver
 //!
 //! * `is_established` on a KEM dial not yet acknowledged reads `true` from
 //!   the attempt's install (the core's `is_established` is
@@ -70,10 +73,9 @@
 //!   attempt's death latches no `Closed` (`core::connection::kem_attempt`).
 //! * A record that opens after the attempt's death clock fell due, but
 //!   before that timer ran, still acknowledges the attempt: the driver's
-//!   biased `select!` serves every queued datagram before a due deadline
-//!   (ruling 271, ratified), on every suite, so a classical connection
-//!   behaves the same. Serving timers first would reorder the classical
-//!   driver too.
+//!   biased `select!` serves every queued datagram before a due deadline,
+//!   on every suite, so a classical connection behaves the same. Serving
+//!   timers first would reorder the classical driver too.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -105,7 +107,7 @@ pub(super) fn is_kem<I: Identity>() -> bool {
 
 /// An accept handle's slot. No claim is kept beside it: the `Connection`'s
 /// static is read at confirmation from the row the confirmation wrote
-/// (`core::endpoint::kem_shell_reads`; rulings 290 and 291).
+/// (`core::endpoint::kem_shell_reads`).
 type Waiter<I> = Rc<RefCell<AnsweringSlot<I>>>;
 
 /// The driver's KEM-only state. Empty, and never touched, on a DH endpoint.
@@ -113,15 +115,15 @@ pub(super) struct KemDriverState<I: Identity> {
     /// Accept handles waiting on their session, keyed on the id the final
     /// verb returned.
     answering: BTreeMap<ConnectionId, Waiter<I>>,
-    /// Connections ruling 294's RD7 installed with no handle and no dial
+    /// Connections installed on confirmation with no handle and no dial
     /// waiting, offered to `accept()` under a reserved intro id until the
     /// final verb takes them. Each names a live, unclosed `ConnRecord`
-    /// (pruned every pass), so bounded by the LIVE rows (one per static,
-    /// RD2), and each lives at most `INTRO_TTL` from its confirmation.
+    /// (pruned every pass), so the map is bounded by the live rows (one per
+    /// static), and each lives at most `INTRO_TTL` from its confirmation.
     kept: BTreeMap<IntroId, Kept<I>>,
 }
 
-/// A confirmed session waiting for the application (ruling 294's RD7).
+/// A confirmed session waiting for the application.
 struct Kept<I: Identity> {
     /// The connection the confirmation installed.
     conn: ConnectionId,
@@ -164,8 +166,8 @@ impl<I: Identity> KemDriverState<I> {
 /// The driver's stop, for the accept handles. A field of [`Driver`], so
 /// this runs right after `Driver`'s own `Drop` (the one stop path, on an
 /// unwind as well), without an edit to `stop()`: every waiting handle
-/// resolves rather than parking for ever (ruling 296 item 5 (g)), with
-/// the same one never-confirmed case as every other ending.
+/// resolves rather than parking for ever, with the same one
+/// never-confirmed case as every other ending.
 impl<I: Identity> Drop for KemDriverState<I> {
     fn drop(&mut self) {
         for (_, slot) in std::mem::take(&mut self.answering) {
@@ -320,8 +322,8 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         self.kem_forward_acknowledgement(conn);
     }
 
-    /// Forward a latched acknowledgement to the endpoint (ruling 297 RD1
-    /// end (a): the static goes LIVE, the pending ends).
+    /// Forward a latched acknowledgement to the endpoint: the static goes
+    /// live and the pending dial ends.
     fn kem_forward_acknowledgement(&mut self, id: ConnectionId) {
         let Some(record) = self.conns.get(&id) else {
             return;
@@ -351,8 +353,8 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         match outcome {
             KemOutcome::Confirmed(id, born) => self.kem_confirmed(id, *born),
             KemOutcome::NeverConfirmed(id, _cause) => {
-                // A handle dropped before this ending (ruling 296 item 5
-                // (d)) left nothing to resolve; the cause stays in the core.
+                // A handle dropped before this ending left nothing to
+                // resolve; the cause stays in the core.
                 if let Some(slot) = self.kem.answering.remove(&id) {
                     resolve_answering(
                         &slot,
@@ -363,7 +365,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         }
     }
 
-    /// A session confirmed (ruling 292 item 1; ruling 294's RD6/RD7).
+    /// A session confirmed.
     /// Whatever core `id` named before is dropped **undrained**: a
     /// `Retired` from it would remove the born connection's LIVE row and
     /// pin, which now belong to the born session.
@@ -379,8 +381,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         // The internal route's in-place delivery: the dial's record
         // takes the born core. Its queued `Established` then runs the
         // unchanged `establish()`, which resolves the dial's `Connecting`
-        // with the dialled static (ruling 292: "our `Connecting` resolves
-        // `Ok` with the confirmed connection").
+        // with the dialled static.
         if let Some(record) = self.conns.get_mut(&id) {
             debug_assert!(
                 record.slot.is_some(),
@@ -390,9 +391,9 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
             return;
         }
 
-        // The static the confirmation proved, from the LIVE row it wrote in
-        // the endpoint call this drain follows (rulings 290 and 291: a claim
-        // becomes the peer's at confirmation and nowhere else).
+        // The static the confirmation proved, from the live row it wrote in
+        // the endpoint call this drain follows (a claim becomes the peer's at
+        // confirmation and nowhere else).
         let confirmed_static = self.shell.state.borrow().endpoint.kem_confirmed_static(id);
         let answering = self.kem.answering.remove(&id);
         match (confirmed_static, answering) {
@@ -403,11 +404,10 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                     resolve_answering(&slot, AnsweringOutcome::Ready(handle));
                 }
             }
-            // RD7: kept as inbound, with no handle and no dial waiting, and
+            // Kept as inbound, with no handle and no dial waiting, and
             // offered to `accept()` as an `Intro` behind those already
-            // queued (ruling 294 open point 2, option (a)). No handle is
-            // built until the final verb runs: a handle built and dropped
-            // here would be the last one, and close it.
+            // queued. No handle is built until the final verb runs: a handle
+            // built and dropped here would be the last one, and close it.
             (Some(remote_static), None) => {
                 let timestamp = self
                     .shell
@@ -496,7 +496,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
 
     /// A new handle on a recorded connection whose core holds its session.
     /// The profile and the channel binding are read off the live core
-    /// before the constructor runs (ruling 286: `Connection::new` is total).
+    /// before the constructor runs (`Connection::new` cannot fail).
     fn kem_handle(&self, id: ConnectionId) -> Option<Connection<I::Suite>> {
         let record = self.conns.get(&id)?;
         let (session_id, timing_profile) = {
@@ -577,8 +577,8 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                 None
             }
             // The PSK is not used: the session was keyed, and confirmed,
-            // under the PSK our own dial supplied (ruling 280); nothing here
-            // can compare another with it.
+            // under the PSK our own dial supplied; nothing here can compare
+            // another with it.
             Command::Authenticate(id, _psk, reply) if self.kem.is_kept(id) => {
                 let kept = &self.kem.kept[&id];
                 let answer: Result<_, AuthError> = Ok((kept.remote_static.clone(), kept.timestamp));

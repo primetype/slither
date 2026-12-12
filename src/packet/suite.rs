@@ -1,50 +1,118 @@
-//! §2 — crypto suites: the [`Channel`] trait, the [`crate::channel!`] and
-//! [`crate::kem_channel!`] macros (with their PSK twins), and slither's own
-//! reference suite.
+//! Declaring a crypto suite: the [`Channel`] trait, the four suite macros,
+//! and slither's [`ReferenceSuite`].
 //!
-//! A suite is declared **once**. On the classical (DH) family,
-//! [`crate::channel!`] stamps the `hiss::noise!` IK invocation with a
-//! caller-chosen `<Curve, Cipher, Hash>` triple and implements [`Channel`]
-//! over it; [`crate::channel_psk!`] stamps IKpsk1. On the KEM family,
-//! [`crate::kem_channel!`] and [`crate::kem_channel_psk!`] stamp pqIK and
-//! pqIKpsk1 over `<ParameterSet, Cipher, Hash>`. Each macro hardcodes its
-//! token block and msg1's 12-byte payload declaration: **the four patterns
-//! are the only ones** (§2.2, rulings 280 and 288), and §5.2's payload is
-//! wire, not policy.
+//! A suite fixes the handshake pattern and its primitives. Declare one with
+//! a macro, in a module of its own:
 //!
-//! **There is no suite identifier on the wire.** Within a family endpoints
-//! are monomorphic per suite, and a mismatched-suite packet dies silently —
-//! at the length gate or at mac1 when the curves differ, at the first AEAD
-//! open for a same-curve sibling suite (§2.2, amended by ruling 279). Across
-//! families the packet type byte differs (the KEM handshake travels as
-//! `INIT_FRAG`/`RESP_FRAG`, §3.6) and dies at §3.1's type gate; a KEM
-//! fragment of the other parameter set dies at its exact length or
-//! `frag_index` check (ruling 289). The version byte does not encode the
-//! suite, and nothing here ever asks "which suite is this".
+//! | Macro | Pattern | Parameters | Pre-shared key |
+//! |---|---|---|---|
+//! | [`channel!`](crate::channel) | `IK` | `<Curve, Cipher, Hash>` | none |
+//! | [`channel_psk!`](crate::channel_psk) | `IKpsk1` | `<Curve, Cipher, Hash>` | [`Psk`](hiss::psk::Psk) |
+//! | [`kem_channel!`](crate::kem_channel) | `pqIK` | `<ParameterSet, Cipher, Hash>` | none |
+//! | [`kem_channel_psk!`](crate::kem_channel_psk) | `pqIKpsk1` | `<ParameterSet, Cipher, Hash>` | [`Psk`](hiss::psk::Psk) |
 //!
-//! **Offered suites (ruling 279).** The reference suite is
-//! `P256 / ChaChaPoly / Blake2b`; `P256 / AesGcm / Blake2b` is offered
-//! alongside it, declared the same way. Choose knowing the hardware:
-//! cryptoxide's AES fast path exists on `aarch64` with
-//! `target_feature="aes"` — on by default on Apple targets, opt-in via
-//! `-C target-feature=+aes` on `aarch64-unknown-linux-gnu` — and measured
-//! 1.63× the reference suite's end-to-end stream throughput there.
-//! Everywhere else (x86-64, where cryptoxide 0.6.x has no hardware path;
-//! wasm, which never will) AES-GCM runs a constant-time software fallback
-//! and ChaChaPoly is the right choice — which is why it remains the
-//! reference. The two suites share every wire length (`PK` = 65,
-//! `TAG` = 16), and mismatched deployments fail closed (§2.2).
+//! - **Curve** (classical Diffie-Hellman family): `P256`, `P384`, `P521`,
+//!   `X25519`, `X448`.
+//! - **Parameter set** (post-quantum ML-KEM family): `MlKem768`,
+//!   `MlKem1024`.
+//! - **Cipher**: `ChaChaPoly`, `AesGcm`.
+//! - **Hash**: `Blake2b`, `Blake2s`, `Sha256`, `Sha384`, `Sha512`.
 //!
-//! Everything the suite varies is listed by §2.3 and is confined to the
-//! derived sizes below: on a DH suite the four of [`Channel`], on a KEM
-//! suite the two message lengths (its handshake packets are §3.6's
-//! fragments; what [`Channel::INIT_PACKET_LEN`] and
-//! [`Channel::RESP_PACKET_LEN`] mean there is not ruled, and the stamp
-//! makes evaluating either a compile-time error). The packet headers of
-//! each family, `MAX_DATAGRAM`, `MAX_PLAINTEXT`, mac1's label and length,
-//! and the whole frame layer are suite-independent — mac1 in particular is
-//! fixed keyed-BLAKE2b for every suite (§4.4) and does **not** follow
-//! [`Channel::Hash`].
+//! Any cipher and hash combine with any curve or parameter set, and all of
+//! these names are in [`crate::prelude`]. The prelude declares no suite:
+//! the combination is yours. The macros hardcode the token block and
+//! message 1's 12-byte timestamp payload, so these four patterns are the
+//! only ones.
+//!
+//! ```
+//! use slither::prelude::*;
+//!
+//! mod classical {
+//!     use slither::prelude::*;
+//!     slither::channel! { pub Suite<P256, ChaChaPoly, Blake2b>; }
+//! }
+//! mod post_quantum {
+//!     use slither::prelude::*;
+//!     slither::kem_channel! { pub Suite<MlKem768, ChaChaPoly, Blake2b>; }
+//! }
+//!
+//! use slither::packet::Channel;
+//! assert_eq!(classical::Suite::PROTOCOL_NAME, "Noise_IK_P256_ChaChaPoly_BLAKE2b");
+//! assert_eq!(post_quantum::Suite::PROTOCOL_NAME, "Noise_pqIK_MLKEM768_ChaChaPoly_BLAKE2b");
+//! ```
+//!
+//! **Your crate must depend on `hiss`**: the expansion names `::hiss::…`
+//! paths (see [`channel!`](crate::channel)).
+//!
+//! # Pre-shared keys
+//!
+//! A `_psk` suite mixes a 32-byte secret agreed out of band, built with
+//! [`Psk::from_bytes`](hiss::psk::Psk::from_bytes). Its endpoint has no
+//! `connect()`: dial with
+//! [`Endpoint::connect_with`](crate::shell::Endpoint::connect_with)`(addr,
+//! key, psk)`, and answer with
+//! [`Claimed::authenticate_with`](crate::shell::Claimed::authenticate_with)`(psk)`
+//! on a DH suite or
+//! [`Claimed::check_claim_with`](crate::shell::Claimed::check_claim_with)`(psk)`
+//! on a KEM suite. A PSK suite is a separate endpoint, never a second
+//! pattern on one socket.
+//!
+//! # No suite identifier on the wire
+//!
+//! Within a family, endpoints are monomorphic per suite, and a
+//! mismatched-suite packet dies silently: at the length gate or at mac1
+//! when the curves differ, at the first AEAD open for a sibling suite on
+//! the same curve. Across families the packet type byte differs (the KEM
+//! handshake travels as `INIT_FRAG`/`RESP_FRAG`) and the packet dies at
+//! the type gate; a KEM fragment of the other parameter set dies at its
+//! exact length or `frag_index` check. The version byte does not encode
+//! the suite. See `docs/spec/03-noise.md` NZ-1.
+//!
+//! # Choosing a cipher
+//!
+//! The reference suite is `P256 / ChaChaPoly / Blake2b`; `P256 / AesGcm /
+//! Blake2b` is declared the same way. cryptoxide's AES fast path exists on
+//! `aarch64` with `target_feature="aes"` (on by default on Apple targets,
+//! opt-in via `-C target-feature=+aes` on `aarch64-unknown-linux-gnu`),
+//! where it measured 1.63× the reference suite's end-to-end stream
+//! throughput. Everywhere else (x86-64, where cryptoxide 0.6.x has no
+//! hardware path; wasm) AES-GCM runs a constant-time software fallback
+//! and ChaChaPoly is the better choice, which is why it is the reference.
+//! The two suites share every wire length, and mismatched deployments fail
+//! closed.
+//!
+//! # What a suite varies
+//!
+//! Only the derived sizes on [`Channel`]: on a DH suite the static key,
+//! tag, message and packet lengths; on a KEM suite the static key, tag and
+//! message lengths (its handshake packets are fragments, and
+//! [`Channel::INIT_PACKET_LEN`] / [`Channel::RESP_PACKET_LEN`] are
+//! compile-time errors there). The packet headers of each family,
+//! `MAX_DATAGRAM`, `MAX_PLAINTEXT`, mac1 and the whole frame layer are
+//! suite-independent: mac1 in particular is fixed keyed-BLAKE2b for every
+//! suite and does **not** follow [`Channel::Hash`].
+//!
+//! # Hand-written implementations
+//!
+//! [`Channel`], [`SessionKeys`](crate::packet::SessionKeys),
+//! [`Handshake`](crate::packet::Handshake) and
+//! [`HandshakeSteps`](crate::packet::HandshakeSteps) are not sealed, but
+//! the macros are the only supported way to implement them. What a
+//! hand-written implementation can rely on:
+//!
+//! - its family is checked: [`Channel::Curve`] must implement hiss's sealed
+//!   `CurveFamily` for the declared family, so a KEM parameter set
+//!   declared as a DH suite does not compile, and the family decides which
+//!   per-family outputs a suite can produce.
+//!
+//! What it does not get:
+//!
+//! - the build-time checks the macros emit (every size written as its
+//!   derivation and asserted against hiss's computed message sizes, the
+//!   datagram and fragment bounds). A wrong `PROTOCOL_NAME` or size is a
+//!   silent interoperability break or a moved wire byte;
+//! - stability: every `#[doc(hidden)]` item on these traits is required to
+//!   implement them and may change in any release.
 
 use hiss::noise::{Blake2b, ChaChaPoly, P256};
 
@@ -57,7 +125,7 @@ use crate::constants;
 ///
 /// It also carries the two family witnesses that sort a ladder output into
 /// its arm of [`ByFamily`](crate::packet::ByFamily). A suite's family alone
-/// decides which arm is inhabited: no suite, stamped or hand-written, can
+/// decides which arm is inhabited: no suite, macro-declared or hand-written, can
 /// choose its witnesses. Two seals each hold the family to hiss's two
 /// markers on their own. This trait's seal admits no other implementor,
 /// and [`Channel::Curve`] must implement hiss's sealed `CurveFamily` for the
@@ -123,26 +191,20 @@ mod family_kind_sealed {
     impl Sealed for hiss::curve::Kem {}
 }
 
-/// A crypto suite: one `<Curve, Cipher, Hash>` triple, plus the four wire
-/// sizes §2.3 derives from it. Declared by [`crate::channel!`]. §2.2.
+/// A crypto suite: a `<Curve, Cipher, Hash>` triple (on a KEM suite the
+/// curve is the ML-KEM parameter set), its Noise protocol name, and the
+/// wire sizes derived from them. Declared by one of the four suite macros;
+/// see the [module documentation](self).
 ///
-/// # Not implemented by hand
-///
-/// Every item below is *derived*, and [`crate::channel!`] derives all of them.
-/// Implementing this trait manually is possible and pointless: a
+/// Every item is *derived*, and the macros derive all of them. A
 /// hand-written `PROTOCOL_NAME` that disagreed with the one hiss seeds the
-/// handshake hash with would be a silent interop break with a green test
-/// suite, and a hand-written size would move a wire byte.
+/// handshake hash with would be a silent interoperability break, and a
+/// hand-written size would move a wire byte.
 ///
-/// # What this trait deliberately does not carry
-///
-/// No handshake surface: no key, no state machine, no DH. `hiss::noise!`
-/// generates its transitions as *inherent* methods across a family of
-/// per-state types, and the seam that abstracts them is the staged-accept
-/// ladder of §6.1–6.2 — the identity hook on `read_message_1_with`, the
-/// one-DH/two-DH split, the fresh-ephemeral retransmit. That seam is
-/// designed where it is used; freezing a guess for it in a public trait
-/// here would be the expensive kind of wrong.
+/// This trait carries no handshake: the handshake steps are on
+/// [`Handshake`](crate::packet::Handshake) and
+/// [`HandshakeSteps`](crate::packet::HandshakeSteps), the established
+/// session on [`SessionKeys`](crate::packet::SessionKeys).
 pub trait Channel {
     /// The suite's handshake family: `hiss::curve::Dh` on a classical suite,
     /// `hiss::curve::Kem` on an ML-KEM suite. [`Curve`](Self::Curve) is
@@ -158,15 +220,15 @@ pub trait Channel {
     type Family: FamilyKind;
 
     /// The suite's curve: its DH curve, or its ML-KEM parameter set, of
-    /// the family `Family` names. `channel!` and
-    /// `channel_psk!` declare a DH curve.
+    /// the family `Family` names. `channel!` and `channel_psk!` declare a
+    /// DH curve; `kem_channel!` and `kem_channel_psk!` a parameter set.
     ///
-    /// `PublicKey: AsRef<[u8]>` is §2.4's canonical-encoding requirement,
-    /// expressed slither-side because `hiss::curve::Curve` bounds
-    /// `PublicKey` by `Clone` alone. Those octets *are* the canonical
-    /// encoding — mac1 is keyed over them (§4.4), §6.7's tie-break
-    /// compares them, and identity maps key on them. `Ord` is deliberately
-    /// **not** required (Appendix A.3): the tie-break compares
+    /// `PublicKey: AsRef<[u8]>` is the canonical-encoding requirement
+    /// (`docs/spec/03-noise.md` NZ-2), expressed slither-side because
+    /// `hiss::curve::Curve` bounds `PublicKey` by `Clone` alone. Those
+    /// octets *are* the canonical encoding: mac1 is keyed over them, the
+    /// simultaneous-open tie-break compares them, and identity maps key on
+    /// them. `Ord` is deliberately **not** required: the tie-break compares
     /// equal-length octet strings, which needs no ordering on the key
     /// type.
     type Curve: hiss::curve::Curve<PublicKey: AsRef<[u8]>> + hiss::curve::CurveFamily<Self::Family>;
@@ -174,74 +236,65 @@ pub trait Channel {
     /// The AEAD.
     type Cipher: hiss::noise::Cipher;
 
-    /// The hash the *Noise handshake* uses. **mac1 does not follow it**
-    /// (§4.4).
+    /// The hash the *Noise handshake* uses. **mac1 does not follow it**.
     type Hash: hiss::noise::Hash;
 
-    /// `Noise_IK_<curve>_<cipher>_<hash>` — the string that seeds the
-    /// initial handshake hash. §2.2 pins the reference suite's value
-    /// (`Noise_IK_P256_ChaChaPoly_BLAKE2b`) by test.
+    /// `Noise_<pattern>_<curve>_<cipher>_<hash>`: the string that seeds the
+    /// initial handshake hash. The reference suite's is
+    /// `Noise_IK_P256_ChaChaPoly_BLAKE2b` (`docs/spec/03-noise.md` NZ-1).
     ///
     /// Built at compile time from hiss's own `NAME` constants, never
     /// spelled out: see [`protocol_name`].
     const PROTOCOL_NAME: &'static str;
 
-    /// `Curve::PUBLIC_KEY_SIZE` — the length of §2.4's canonical static
+    /// `Curve::PUBLIC_KEY_SIZE`: the length of the canonical static
     /// encoding.
     const STATIC_PUBLIC_LEN: usize;
 
     /// `Cipher::TAG_SIZE`.
     const AEAD_TAG_LEN: usize;
 
-    /// Bytes in the handshake's first Noise message. §2.3, on a DH suite:
-    /// `PK + (PK + TAG) + (MSG1_PAYLOAD_LEN + TAG)`. On a KEM suite, §2.3's
-    /// per-parameter-set value (3500 on ML-KEM-768, 4748 on ML-KEM-1024),
-    /// carried as §3.6's `INIT_FRAG`s.
+    /// Bytes in the handshake's first Noise message. On a DH suite
+    /// `PK + (PK + TAG) + (MSG1_PAYLOAD_LEN + TAG)`; on a KEM suite 3500
+    /// (ML-KEM-768) or 4748 (ML-KEM-1024), carried as `INIT_FRAG`s
+    /// (`docs/spec/01-packets.md` PKT-7).
     const MSG1_LEN: usize;
 
-    /// Bytes in the handshake's second Noise message. §2.3, on a DH suite:
-    /// `PK + TAG`. On a KEM suite, §2.3's per-parameter-set value (2208 on
-    /// ML-KEM-768, 3168 on ML-KEM-1024), carried as §3.6's `RESP_FRAG`s.
+    /// Bytes in the handshake's second Noise message. On a DH suite
+    /// `PK + TAG`; on a KEM suite 2208 (ML-KEM-768) or 3168 (ML-KEM-1024),
+    /// carried as `RESP_FRAG`s.
     const MSG2_LEN: usize;
 
-    /// Bytes on the wire for a complete handshake-initiation packet. §2.3:
-    /// `INIT_HEADER_LEN + MSG1_LEN + MAC1_LEN`.
+    /// Bytes on the wire for a complete HandshakeInit packet:
+    /// `INIT_HEADER_LEN + MSG1_LEN + MAC1_LEN`. The gate accepts a
+    /// HandshakeInit of **exactly** this length and nothing else.
     ///
-    /// §3.1's gate accepts a `PKT_HANDSHAKE_INIT` of **exactly** this
-    /// length and nothing else (ruling 65).
-    ///
-    /// On a KEM suite, which has no single initiation packet, what this
-    /// constant means is not ruled (ruling 307); `kem_channel!` defines it
-    /// as a `const` panic, so evaluating it there fails to compile.
+    /// A KEM suite has no single initiation packet: the KEM macros define
+    /// this as a `const` panic, so evaluating it there fails to compile.
     const INIT_PACKET_LEN: usize;
 
-    /// Bytes on the wire for a complete handshake-response packet. §2.3:
-    /// `RESP_HEADER_LEN + MSG2_LEN + MAC1_LEN`.
+    /// Bytes on the wire for a complete HandshakeResp packet:
+    /// `RESP_HEADER_LEN + MSG2_LEN + MAC1_LEN`. The gate accepts a
+    /// HandshakeResp of **exactly** this length and nothing else.
     ///
-    /// §3.1's gate accepts a `PKT_HANDSHAKE_RESP` of **exactly** this
-    /// length and nothing else (ruling 65).
-    ///
-    /// On a KEM suite, which has no single response packet, what this
-    /// constant means is not ruled (ruling 307); `kem_channel!` defines it
-    /// as a `const` panic, so evaluating it there fails to compile.
+    /// A KEM suite has no single response packet: the KEM macros define
+    /// this as a `const` panic, so evaluating it there fails to compile.
     const RESP_PACKET_LEN: usize;
 
-    /// The length §3.1's gate admits for a `PKT_HANDSHAKE_INIT` on this
+    /// The length the gate admits for a `PKT_HANDSHAKE_INIT` on this
     /// suite: `None` on a suite whose initiation packet is not one
     /// datagram, and [`INIT_PACKET_LEN`](Self::INIT_PACKET_LEN) on every
     /// DH suite.
     ///
-    /// Defaults to `Some(INIT_PACKET_LEN)`, so every classical suite gets
-    /// today's value without a line of its own, and **every DH-family
-    /// suite must keep the default**. On a DH-family suite the packet gate
-    /// and the anti-amplification credit read this constant in place of
+    /// Defaults to `Some(INIT_PACKET_LEN)`, and **every DH-family suite
+    /// must keep the default**: on a DH-family suite the packet gate and
+    /// the anti-amplification credit read this constant in place of
     /// `INIT_PACKET_LEN`, so `None` there drops every classical Init and
-    /// credits an accepted initiation nothing. The KEM stamp sets `None`
-    /// and leaves `INIT_PACKET_LEN` a compile-time tripwire: what that
-    /// constant means on a KEM suite is OPEN (ruling 307), and this item
-    /// decides nothing about it. It exists so that the endpoint core,
-    /// which is generic over every identity, can drop a classical packet
-    /// on a KEM suite without reading the tripwire.
+    /// credits an accepted initiation nothing. The KEM macros set `None`
+    /// and leave `INIT_PACKET_LEN` a compile-time error. This constant lets
+    /// the endpoint core, which is generic over every identity, drop a
+    /// classical packet on a KEM suite without evaluating
+    /// `INIT_PACKET_LEN`.
     ///
     /// Not public API: may change until the KEM publication slice.
     #[doc(hidden)]
@@ -331,7 +384,8 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 // `channel!` and `channel_psk!`
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Declare a crypto suite over the **`IK`** pattern. §2.2.
+/// Declare a crypto suite over the **`IK`** pattern
+/// (`docs/spec/03-noise.md` NZ-6).
 ///
 /// ```
 /// use slither::prelude::*;
@@ -342,23 +396,21 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 /// }
 /// ```
 ///
-/// The prelude folds hiss's curves (`P256`, `P384`, `P521`, `X25519`,
-/// `X448`), ciphers (`ChaChaPoly`, `AesGcm`) and hashes (`Blake2b`,
-/// `Blake2s`, `Sha256`, `Sha384`, `Sha512`) in, so that one line covers
-/// the declaration of any suite (rulings 278, 279, 287 and 306); it
-/// declares no suite itself — the combination is yours. **It does not
-/// remove the Cargo.toml requirement below** — the expansion names `::hiss`
+/// The three parameters are the curve (`P256`, `P384`, `P521`, `X25519`,
+/// `X448`), the cipher (`ChaChaPoly`, `AesGcm`) and the hash (`Blake2b`,
+/// `Blake2s`, `Sha256`, `Sha384`, `Sha512`), all in the prelude. The
+/// prelude declares no suite: the combination is yours. **It does not
+/// remove the Cargo.toml requirement below**: the expansion names `::hiss`
 /// absolutely.
 ///
 /// # The usable hashes
 ///
-/// The hash is any of hiss's five, all five in the prelude (ruling 306):
-/// `Blake2b` (the reference suite's), `Blake2s`, `Sha256`, `Sha384` and
-/// `Sha512`. The hash moves **no wire size**: §2.3's lengths follow the
-/// curve alone, and mac1 is keyed-BLAKE2b whatever the suite (§4.4). It
-/// does move the protocol name, and so the initial handshake hash — two
-/// suites differing only in hash fail closed at msg1's first AEAD open
-/// (§2.2).
+/// The hash is any of hiss's five: `Blake2b` (the reference suite's),
+/// `Blake2s`, `Sha256`, `Sha384` and `Sha512`. The hash moves **no wire
+/// size**: the lengths follow the curve alone, and mac1 is keyed-BLAKE2b
+/// whatever the suite. It does move the protocol name, and so the initial
+/// handshake hash: two suites differing only in hash fail closed at msg1's
+/// first AEAD open.
 ///
 /// `Sha384` (hiss 0.5.4) is for a policy that requires SHA-384, such as a
 /// P-384 / AES-256-GCM / SHA-384 suite:
@@ -381,19 +433,20 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 /// that makes hiss's choices — `hiss::noise::hash` states them. Without
 /// such a policy, use `Blake2b`.
 ///
-/// The invocation stamps three items into the invoking module: the suite
-/// type you named, `impl`s of [`Channel`] and [`Handshake`] for it, and a
-/// type called `IK` — the `hiss::noise!` state machine for the handshake.
-/// The token block and msg1's 12-byte payload are hardcoded here; there is
-/// no pattern parameter to pass.
+/// The invocation expands, in the invoking module, to the suite type you
+/// named (a unit struct), its impls of [`Channel`], [`Handshake`],
+/// [`HandshakeSteps<P>`](crate::packet::HandshakeSteps) (for every
+/// `P: DhProvider`) and [`SessionKeys`](crate::packet::SessionKeys), and a
+/// type called `IK`: the `hiss::noise!` state machine for the handshake.
+/// The token block and msg1's 12-byte payload are hardcoded; there is no
+/// pattern parameter to pass.
 ///
 /// # The other pattern
 ///
-/// [`channel_psk!`](crate::channel_psk) stamps the same suite over
-/// **`IKpsk1`** — msg1 gains a trailing `psk` token — for admitting a peer
-/// under a secret carried out of band rather than by a `known` set. §2.2
-/// covers when each applies; a psk suite's endpoint is a *separate*
-/// endpoint, never a second pattern on one socket.
+/// [`channel_psk!`](crate::channel_psk) declares the same suite over
+/// **`IKpsk1`** (msg1 gains a trailing `psk` token), for admitting a peer
+/// under a secret carried out of band. A PSK suite's endpoint is a
+/// *separate* endpoint, never a second pattern on one socket.
 ///
 /// [`Handshake`]: crate::packet::Handshake
 ///
@@ -430,9 +483,9 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 /// and that string seeds the initial handshake hash. Two invocations in
 /// one module therefore collide on `IK` — and a `channel!` beside a
 /// [`channel_psk!`](crate::channel_psk) does **not** collide, since the
-/// latter stamps `IKpsk1`. Put each suite in its own module. §2.2
-/// forecloses two suites on one socket anyway — endpoints are monomorphic
-/// per suite and there is no suite byte to switch on.
+/// latter generates `IKpsk1`. Put each suite in its own module. One socket
+/// cannot serve two suites anyway: endpoints are monomorphic per suite
+/// and there is no suite byte to switch on.
 #[macro_export]
 macro_rules! channel {
     (
@@ -440,8 +493,8 @@ macro_rules! channel {
         $vis:vis $name:ident < $curve:ty, $cipher:ty, $hash:ty > ;
     ) => {
         ::hiss::noise! {
-            /// The IK handshake for this suite (§2.2), carrying §5.2's
-            /// 12-byte timestamp payload on msg1 and no payload on msg2.
+            /// The IK handshake for this suite, carrying the 12-byte
+            /// timestamp payload on msg1 and no payload on msg2.
             $vis IK<$curve, $cipher, $hash> {
                 <- s
                 ...
@@ -465,8 +518,8 @@ macro_rules! channel {
     };
 }
 
-/// Declare a crypto suite over the **`IKpsk1`** pattern — msg1's token
-/// block gains a trailing `psk`. §2.2.
+/// Declare a crypto suite over the **`IKpsk1`** pattern: msg1's token
+/// block gains a trailing `psk` (`docs/spec/03-noise.md` NZ-6, NZ-9).
 ///
 /// ```
 /// use slither::prelude::*;
@@ -480,14 +533,14 @@ macro_rules! channel {
 /// Identical to [`channel!`](crate::channel) in every respect below —
 /// same triple, same hardcoded `[12]` payload, same Cargo.toml
 /// requirement, same one-invocation-per-module rule — except that the
-/// stamped state machine is named `IKpsk1` and
+/// generated state machine is named `IKpsk1` and
 /// [`Handshake::Psk`](crate::packet::Handshake::Psk) is
 /// [`hiss::psk::Psk`] instead of `()`.
 ///
 /// # What the pattern buys
 ///
-/// A pre-shared key established out of band (a QR shown across a table is
-/// the motivating case) admits a peer the `known` set cannot: a
+/// A pre-shared key established out of band (a QR code shown across a
+/// table, say) admits a peer you hold no key for in advance: a
 /// **stranger**. The `psk` token sits **after** msg1's `s`, so the staged
 /// ladder still reveals the claimed static at 1 DH and the key is selected
 /// with the peer already named — an unenrolled dialler is rejected having
@@ -495,11 +548,16 @@ macro_rules! channel {
 ///
 /// # What changes at the call sites
 ///
-/// A suite stamped here has `Psk = hiss::psk::Psk`, so §16.2's
-/// `connect()` and §6.2's `authenticate()` — which are defined only for
-/// `Psk = ()` — are **not available** on its endpoint. Use
-/// `connect_with(addr, static, psk)` and `authenticate_with(psk)`. That is
-/// deliberate: there is no PSK-shaped default to fall into (ruling 280).
+/// A suite declared here has `Psk = hiss::psk::Psk`, so `connect()` and
+/// `authenticate()`, which exist only for `Psk = ()`, are **not
+/// available** on its endpoint. Build the key with
+/// [`Psk::from_bytes`](hiss::psk::Psk::from_bytes) from 32 random bytes
+/// agreed out of band (never a password), then use
+/// [`Endpoint::connect_with`](crate::shell::Endpoint::connect_with)`(addr,
+/// static, psk)` and
+/// [`Claimed::authenticate_with`](crate::shell::Claimed::authenticate_with)`(psk)`.
+/// There is no PSK-shaped default to fall into. A wrong PSK fails like a
+/// wrong key: the dialler sees no answer.
 ///
 /// # The wire separates itself
 ///
@@ -507,9 +565,8 @@ macro_rules! channel {
 /// `Noise_IKpsk1_<curve>_<cipher>_<hash>` — a different string, and
 /// therefore a different initial handshake hash, from the `IK` suite over
 /// the same triple. The `psk` token puts **no bytes on the wire**: all
-/// four of §2.3's sizes are identical to that suite's, and a packet
-/// crossing between them dies at msg1's first AEAD open having spent 1 DH
-/// (§2.2, §6.9).
+/// four sizes are identical to that suite's, and a packet crossing
+/// between them dies at msg1's first AEAD open having spent 1 DH.
 #[macro_export]
 macro_rules! channel_psk {
     (
@@ -517,8 +574,8 @@ macro_rules! channel_psk {
         $vis:vis $name:ident < $curve:ty, $cipher:ty, $hash:ty > ;
     ) => {
         ::hiss::noise! {
-            /// The IKpsk1 handshake for this suite (§2.2), carrying §5.2's
-            /// 12-byte timestamp payload on msg1 and no payload on msg2.
+            /// The IKpsk1 handshake for this suite, carrying the 12-byte
+            /// timestamp payload on msg1 and no payload on msg2.
             /// The trailing `psk` puts no bytes on the wire.
             $vis IKpsk1<$curve, $cipher, $hash> {
                 <- s
@@ -548,8 +605,8 @@ macro_rules! channel_psk {
 ///
 /// # Why the state type names are passed in
 ///
-/// `hiss::noise!` names its per-state types `{Pattern}{Role}Msg{n}[Intro]`
-/// (Appendix A), so this body needs `IKInitiatorMsg1` for one caller and
+/// `hiss::noise!` names its per-state types `{Pattern}{Role}Msg{n}[Intro]`,
+/// so this body needs `IKInitiatorMsg1` for one caller and
 /// `IKpsk1InitiatorMsg1` for the other. `macro_rules` **cannot concatenate
 /// identifiers** — there is no stable `concat_idents!` — so the five names
 /// are spelled out at each call site rather than built from `machine`.
@@ -603,8 +660,8 @@ macro_rules! __channel_impl {
             const AEAD_TAG_LEN: usize =
                 <$cipher as ::hiss::noise::Cipher>::TAG_SIZE;
 
-            // §2.3, executed rather than tabulated. Writing the four sizes
-            // AS the derivation — instead of writing literals and
+            // The size formulas, executed rather than tabulated. Writing the
+            // four sizes AS the derivation — instead of writing literals and
             // asserting them against it — means a suite cannot be declared
             // whose sizes disagree with the formula.
             //
@@ -612,7 +669,7 @@ macro_rules! __channel_impl {
             // the wire rather than an omission: a `psk` token mixes a key
             // and emits nothing, so IKpsk1's four sizes equal IK's over
             // the same triple. The `const _` pins below check that against
-            // hiss's own computed sizes for whichever machine was stamped.
+            // hiss's own computed sizes for whichever machine was generated.
             const MSG1_LEN: usize = Self::STATIC_PUBLIC_LEN
                 + (Self::STATIC_PUBLIC_LEN + Self::AEAD_TAG_LEN)
                 + ($crate::constants::MSG1_PAYLOAD_LEN + Self::AEAD_TAG_LEN);
@@ -625,14 +682,11 @@ macro_rules! __channel_impl {
                 + $crate::constants::MAC1_LEN;
         }
 
-        // §6.1's ladder, routed through the suite so a generic
-        // `core::Endpoint<I>` can call it. `hiss::noise!` generates its
+        // The handshake steps, routed through the suite so a generic
+        // `core::Endpoint<I>` can call them. `hiss::noise!` generates its
         // transitions as INHERENT methods on per-state types, which no
         // generic caller can name; this block is the only place those
         // names are written down.
-        //
-        // Purely additive: no item of the `Channel` impl above moves, so
-        // slice 1's frozen wire tests are untouched.
         impl $crate::packet::Handshake for $name {
             type Initiator<P: ::hiss::provider::CryptoKeyProvider<$curve>> = $init<P>;
             type InitiatorSent<P: ::hiss::provider::CryptoKeyProvider<$curve>> = $init_sent<P>;
@@ -644,8 +698,8 @@ macro_rules! __channel_impl {
 
             type Transport = ::hiss::noise::Transport<$mach>;
 
-            // The DH family's outputs are today's types; the pending end
-            // is uninhabited.
+            // The DH family's outputs are the plain key, payload and
+            // transport; the pending end is uninhabited.
             type Pending = $crate::packet::Never;
             type ClaimedStatic = <$curve as ::hiss::curve::Curve>::PublicKey;
             type ClaimedPayload = [u8; $crate::constants::MSG1_PAYLOAD_LEN];
@@ -729,7 +783,7 @@ macro_rules! __channel_impl {
                 ::hiss::noise::Transport<$mach>,
                 ::hiss::noise::HandshakeError,
             > {
-                // hiss takes a fixed-size array; §3.1's length gate has
+                // hiss takes a fixed-size array; the length gate has
                 // already guaranteed the size for anything that reaches
                 // here, so this conversion cannot fail in practice — but
                 // it is a `TryFrom`, and the honest error is the one hiss
@@ -833,8 +887,8 @@ macro_rules! __channel_impl {
             }
         }
 
-        // slither's §2.3 arithmetic against hiss's own computed sizes, for
-        // EVERY suite either macro stamps. Three things ride on this pair:
+        // slither's size arithmetic against hiss's own computed sizes, for
+        // EVERY suite either macro declares. Three things ride on this pair:
         //
         //  * a hiss change to the point encoding or the tag size turns the
         //    BUILD red in every suite, not one golden test in one suite;
@@ -855,8 +909,8 @@ macro_rules! __channel_impl {
             "slither's §2.3 MSG2_LEN disagrees with hiss's computed MSG2_SIZE"
         );
 
-        // §3.5: neither DH handshake packet may fragment (the KEM family's
-        // handshake is §3.6's fragments, checked in `kem_suite.rs`).
+        // Neither DH handshake packet may exceed one datagram (the KEM
+        // family's handshake is fragmented, checked in `kem_suite.rs`).
         const _: () = assert!(
             <$name as $crate::packet::Channel>::INIT_PACKET_LEN
                 <= $crate::constants::MAX_DATAGRAM
@@ -912,23 +966,20 @@ macro_rules! __channel_complete {
 // ═══════════════════════════════════════════════════════════════════════
 
 crate::channel! {
-    /// slither's reference suite (§2.2): `P256 / ChaChaPoly / Blake2b`,
-    /// whose Noise protocol name is `Noise_IK_P256_ChaChaPoly_BLAKE2b`.
+    /// slither's reference suite: `P256 / ChaChaPoly / Blake2b`, whose
+    /// Noise protocol name is `Noise_IK_P256_ChaChaPoly_BLAKE2b`. The
+    /// crate's own tests and test vectors use it.
     ///
-    /// **Unattested name** (§2.2 names the suite, not a type). slither
-    /// declares it with [`crate::channel!`] like any consumer would — the only
-    /// way "declared once via the macro" is true of slither itself.
+    /// Declared with [`crate::channel!`], as any consumer would declare a
+    /// suite.
     pub ReferenceSuite<P256, ChaChaPoly, Blake2b>;
 }
 
-// ── The reference suite against §3.5's table ───────────────────────────
+// ── The reference suite against the constants ──────────────────────────
 //
-// The bridge between §2.3's derivation and the literals `constants.rs`
-// carries. Slice 0 pinned `STATIC_PUBLIC_LEN` against
-// `P256::PUBLIC_KEY_SIZE` directly and noted that this slice should
-// re-pin it against the `noise!`-declared channel once that type exists,
-// which is the tighter bound. This is that re-pin; slice 0's assertion
-// stays, because it costs nothing and keeps `constants.rs`
+// The bridge between the macro's derivation and the literals
+// `constants.rs` carries. `constants.rs` also pins `STATIC_PUBLIC_LEN`
+// against `P256::PUBLIC_KEY_SIZE` directly, which keeps it
 // self-contained.
 const _: () =
     assert!(<ReferenceSuite as Channel>::STATIC_PUBLIC_LEN == constants::STATIC_PUBLIC_LEN);

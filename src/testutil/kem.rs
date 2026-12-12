@@ -4,14 +4,14 @@
 //!
 //! * [`KemCounter`] and [`CountingKemProvider`] count every provider call,
 //!   count encapsulations and decapsulations separately, and fail the next
-//!   `n` decapsulations on demand: the provider fault of ruling 293, which a
-//!   software provider never produces on its own. The counts live in an
+//!   `n` decapsulations on demand: a provider fault a software provider
+//!   never produces on its own. The counts live in an
 //!   `Rc` of `Cell`s, so both types are `!Send` and `!Sync` by construction:
 //!   a handshake driven on them shows that nothing on the KEM seam requires
-//!   either. The rule is the identity seam's rule of no `Send` bound, stated
-//!   in `src/identity.rs`'s module documentation ("No `Send`, deliberately");
-//!   ruling 291 refers to it, and requires that a consumer can implement the
-//!   identity trait over hiss-apple's provider from outside the crate. hiss
+//!   either. The rule is the identity trait's rule of no `Send` bound (see
+//!   the [`crate::identity`] module documentation): a consumer must be able
+//!   to implement the identity trait over a hardware key provider from
+//!   outside the crate. hiss
 //!   still requires a provider's error type to be `Send + Sync + 'static` and
 //!   its private-key type to be `Send`: the wrapper's error wraps the inner
 //!   provider's, and its private key is the inner provider's.
