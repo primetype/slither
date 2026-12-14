@@ -76,6 +76,12 @@ codec = ["sink", "dep:tokio-util"]
 # implies `tokio-util`.
 tower = ["dep:tower-service"]
 
+# The first-contact profile (docs/spec/16-first-contact.md): an
+# application-declared `pqXXpsk1` suite over ML-KEM, for two peers that share
+# a fresh secret and know nothing else of each other. Off by default.
+# Dependency-free: every operation goes through hiss, as the KEM family does.
+first-contact = []
+
 [dependencies]
 # The Noise handshake and the sealed datagram transport. slither declares its IK
 # handshake (P-256, msg1 carrying the 12-byte timestamp payload) via the `noise!`
@@ -436,3 +442,13 @@ required-features = ["test-util"]
 [[test]]
 name = "kem_confirm_resend"
 required-features = ["test-util"]
+
+# The first-contact suite macro and its step traits
+# (docs/spec/16-first-contact.md FX-3).
+[[test]]
+name = "first_contact_suite"
+required-features = ["first-contact"]
+
+[[test]]
+name = "first_contact_surface_seam"
+required-features = ["first-contact"]

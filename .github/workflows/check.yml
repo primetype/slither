@@ -59,6 +59,7 @@ jobs:
         with:
           key: wasm32-wasip1
       - run: cargo check --target wasm32-wasip1 --features test-util
+      - run: cargo check --target wasm32-wasip1 --features test-util,first-contact
 
   clippy-doc:
     # One OS is enough here: slither has no target-gated code (the Apple
@@ -95,7 +96,7 @@ jobs:
     # no gate compiled a combination in which it warned.
     #
     # Curated, not a power set: `default = []`, so each single feature is
-    # exactly one interior point, and those four are where a `cfg` mistake
+    # exactly one interior point, and those five are where a `cfg` mistake
     # actually lands. Pairs are covered by `--all-features` for compilation
     # and by nothing for deadness, which is the trade this job accepts.
     #
@@ -112,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [test-util, sink, codec, tower]
+        feature: [test-util, sink, codec, tower, first-contact]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -121,7 +122,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           # Per-feature key: matrix instances share one by default, so
-          # without this the four legs evict each other every run.
+          # without this the five legs evict each other every run.
           key: ${{ matrix.feature }}
       - name: "clippy (${{ matrix.feature }} alone, all targets)"
         run: cargo clippy --no-default-features --features ${{ matrix.feature }} --all-targets -- -D warnings

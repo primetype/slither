@@ -372,6 +372,7 @@
 //! | `sink` | `Stream` / `Sink` adapters |
 //! | `codec` | `tokio_util::codec` support; implies `sink` |
 //! | `tower` | `tower::Service` shapes: one bidirectional stream per call |
+//! | `first-contact` | the first-contact profile (docs/spec/16-first-contact.md) |
 //!
 //! slither has no request/response correlation on the wire, so the
 //! `tower` service correlates by stream: `call()` opens one bidirectional
@@ -393,6 +394,8 @@ pub mod compat;
 pub mod config;
 pub mod constants;
 pub mod error;
+#[cfg(feature = "first-contact")]
+pub mod first_contact;
 pub mod identity;
 pub mod packet;
 pub mod prelude;
@@ -418,6 +421,10 @@ mod doc_family_seam;
 
 #[cfg(doctest)]
 mod doc_kem_names;
+
+#[cfg(doctest)]
+#[cfg(feature = "first-contact")]
+mod doc_first_contact;
 
 /// A completed session's channel binding: hiss's
 /// [`hiss::noise::SessionId`], re-exported.
