@@ -1207,7 +1207,9 @@ pub enum SetupError {
     WindowTooLong,
     /// Dial only: the configuration's dead timeout is below 6 000 ms, the
     /// time the initiator waits for its confirmation to be acknowledged
-    /// (FX-8(13)). Raise it with the configuration's timing profile.
+    /// (FX-8(13)). The bound is this implementation's own: the connection
+    /// must outlive that wait. Raise it with the configuration's timing
+    /// profile.
     DeadTimeoutTooShort,
 }
 
@@ -1271,12 +1273,14 @@ impl std::error::Error for ListenError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialError {
     /// "no answer": the dial ended before any message 3 was sent: its
-    /// deadline passed, the attempts ran out, or it was cancelled then
+    /// deadline passed, a failure used up its last attempt (a message 2
+    /// that did not open, or a local failure), or it was cancelled then
     /// (FX-8(11), FX-8(15)). The secret is not spent.
     NoAnswer {
-        /// Whether our own identity, key store or random generator failed
-        /// on every attempt (FX-8(16)), or the endpoint's task stopped
-        /// abnormally before message 3 (see [`Dialling`]).
+        /// Whether the failure that used up the last attempt was our own
+        /// identity, key store or random generator (FX-8(16)), or the
+        /// endpoint's task stopped abnormally before message 3 (see
+        /// [`Dialling`]).
         local: bool,
     },
     /// "refused": the key check refused the responder's claimed static key

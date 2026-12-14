@@ -317,8 +317,8 @@ then proves that the responder holds the key that passed
   the window's deadline, or it is dropped there and the dial ends "no
   proof" ([FX-8](spec/16-first-contact.md#fx-8)(6)). The transit of
   message 2 and of message 3 comes out of those 4 000 ms; the check has
-  what is left. A comparison a person makes
-  belongs after the connection, on the session identifier.
+  what is left. A comparison a person makes belongs after the connection,
+  on the session identifier.
 - **Where to mark the secret.** The check is the last point before
   message 3: an application that keeps the secret across a restart marks
   it used, durably, inside the closure before returning `true`
@@ -537,8 +537,8 @@ close it as in [QS-6](quickstart.md#qs-6) and [QS-7](quickstart.md#qs-7).
 Dropping its last handle closes it, so once one side drops it, a call still
 pending on the other side, such as `acked()` or a receive, can end with a
 "closed by the peer" error, code `NO_ERROR` (0). That is not a failed
-pairing. Take what you need
-(`remote_static()`, `session_id()`) before you drop it.
+pairing. Take what you need (`remote_static()`, `session_id()`) before you
+drop it.
 
 From then on the peers meet on their ordinary KEM endpoints, which use the
 same identity. The side that dials passes the stored key to `connect`:
@@ -560,8 +560,8 @@ ordinary address is the application's business, as for any endpoint
 ([INT-8](integrating.md#int-8)).
 
 `examples/first_contact.rs` runs both roles on localhost in one
-`LocalSet`, then the ordinary dial to the learned key and one echoed
-message. In a checkout:
+`LocalSet`, with a key check on the dial, then the ordinary dial to the
+learned key and one echoed message. In a checkout:
 
 ```sh
 cargo run --example first_contact --features first-contact
