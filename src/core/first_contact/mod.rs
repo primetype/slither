@@ -27,6 +27,8 @@ mod test_identity;
 #[cfg(test)]
 mod tests_initiator;
 #[cfg(test)]
+mod tests_pair;
+#[cfg(test)]
 mod tests_responder;
 #[cfg(test)]
 mod tests_shared;
