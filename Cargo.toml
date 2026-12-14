@@ -452,3 +452,10 @@ required-features = ["first-contact"]
 [[test]]
 name = "first_contact_surface_seam"
 required-features = ["first-contact"]
+
+# Derives the pqXXpsk1 transcripts under docs/spec/vectors/
+# (docs/spec/15-test-vectors.md, TV-13) from primitives and compares them
+# with the first-contact suite's four messages.
+[[test]]
+name = "spec_transcripts_first_contact"
+required-features = ["first-contact"]

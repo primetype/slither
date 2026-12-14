@@ -1,9 +1,10 @@
 # 15 路 Test vectors
 
 This file gives byte vectors for single constructions (TV-2 to TV-9, and
-TV-12 for the first-contact profile) and two full handshake transcripts
-(TV-11). It depends on the sections each
-vector cites. Informative: the normative rules are in those sections.
+TV-12 for the first-contact profile), two full handshake transcripts
+(TV-11) and two first-contact handshake transcripts (TV-13). It depends
+on the sections each vector cites. Informative: the normative rules are
+in those sections.
 
 <a id="tv-1"></a>
 ## TV-1 路 How to use this file
@@ -13,7 +14,9 @@ is the bytes `a`, `a + 1`, ... to `b` inclusive. TV-2 to TV-9 need only
 BLAKE2b (RFC 7693) with 64-byte digests (`h`), 32-byte digests (the mac1
 key) and keyed 16-byte digests (the mac1 tag), and the ChaCha20 block
 function (RFC 8439); no curve or KEM arithmetic. TV-12 needs only
-BLAKE2b. TV-11 needs a whole implementation.
+BLAKE2b. TV-11 needs a whole implementation. TV-13 needs ML-KEM
+(FIPS 203), BLAKE2s, HMAC-BLAKE2s and ChaCha20-Poly1305, and no packet
+code.
 
 <a id="tv-2"></a>
 ## TV-2 路 Prologue, label and initial handshake hash
@@ -134,8 +137,11 @@ fragments, overhead 23 for INIT_FRAG and 27 for RESP_FRAG; the first
 <a id="tv-9"></a>
 ## TV-9 路 Protocol names
 
-All 140 names follow [NZ-1](03-noise.md#nz-1)'s rule. Examples, with
-their lengths in bytes:
+All 140 names follow [NZ-1](03-noise.md#nz-1)'s rule. The 20 pqXXpsk1
+names of the first-contact profile, beyond those 140
+([NZ-1](03-noise.md#nz-1)(4)), follow the same form
+([FX-3](16-first-contact.md#fx-3)(1)). Examples, with their lengths in
+bytes:
 
 ```
 Noise_IK_P256_ChaChaPoly_BLAKE2b               32
@@ -143,9 +149,11 @@ Noise_pqIK_MLKEM768_AESGCM_SHA512              33
 Noise_pqIK_MLKEM768_ChaChaPoly_BLAKE2b         38
 Noise_pqIKpsk1_MLKEM768_ChaChaPoly_BLAKE2b     42
 Noise_pqIKpsk1_MLKEM1024_ChaChaPoly_BLAKE2b    43
+Noise_pqXXpsk1_MLKEM768_ChaChaPoly_BLAKE2s     42
 ```
 
-The longest of the 140 names is 43 bytes. Under `SHA256` and `BLAKE2s`
+The longest of the 140 names is 43 bytes, and so is the longest of the
+20. Under `SHA256` and `BLAKE2s`
 (`HASHLEN` 32) a name longer than 32 bytes is hashed; under the other
 three hashes every name is zero-padded.
 
@@ -153,10 +161,13 @@ three hashes every name is zero-padded.
 ## TV-10 路 Not provided
 
 No vector covers `Rekey` under `AESGCM`, the `SHA384` truncation of
-[NZ-4](03-noise.md#nz-4), ML-KEM-1024, the psk patterns, or frame
-encodings beyond what the transcripts of TV-11 contain. For the
-first-contact profile only its mac1 and prologue are covered (TV-12): no
-pqXXpsk1 transcript is provided.
+[NZ-4](03-noise.md#nz-4), the IKpsk1 and pqIKpsk1 patterns, a pqIK
+handshake on ML-KEM-1024, or frame encodings beyond what the transcripts
+of TV-11 contain. For the first-contact profile, TV-12 covers mac1 and
+the prologue and TV-13 the pqXXpsk1 handshake on both parameter sets,
+under `ChaChaPoly` and `BLAKE2s` only; no vector lists the FX1_FRAG to
+FX4_FRAG datagrams that carry its messages
+([FX-4](16-first-contact.md#fx-4), [FX-5](16-first-contact.md#fx-5)).
 
 <a id="tv-11"></a>
 ## TV-11 路 Handshake transcripts
@@ -206,3 +217,46 @@ key           = 6cdda993f1720c1eebbba44677530487    BLAKE2b-256(FX_MAC1_LABEL 鈥
    `j mod 256`, 1131 bytes. mac1 = `8f4b925deb647f302fc6d862b8cc60dc`.
 3. Prologue for the context `b"abc"`: `736c69746865720103616263` (12
    bytes).
+
+<a id="tv-13"></a>
+## TV-13 路 First-contact handshake transcripts
+
+Independent derivation from primitives, equal byte for byte to the
+reference implementation's output ([FX-2](16-first-contact.md#fx-2),
+[FX-3](16-first-contact.md#fx-3)):
+[vectors/fx-mlkem768-chachapoly-blake2s.txt](vectors/fx-mlkem768-chachapoly-blake2s.txt)
+(`Noise_pqXXpsk1_MLKEM768_ChaChaPoly_BLAKE2s`) and
+[vectors/fx-mlkem1024-chachapoly-blake2s.txt](vectors/fx-mlkem1024-chachapoly-blake2s.txt)
+(`Noise_pqXXpsk1_MLKEM1024_ChaChaPoly_BLAKE2s`), plain text in TV-11's
+format, hex wrapped at 64 characters. A is the initiator, B the
+responder.
+
+1. Fixed inputs: the secret is TV-12's, the 32 bytes `00..1f`, and the
+   context is `b"abc"`, so the prologue is TV-12(3)'s
+   `736c69746865720103616263`. Both names are longer than 32 bytes, so
+   `InitializeSymmetric` hashes them ([TV-9](#tv-9)).
+2. Each file lists the context, the secret and the prologue; both static
+   key pairs (an ML-KEM private key as its FIPS 203 seed `d`, `z`, and
+   its encapsulation key); the five random values in the order they are
+   drawn: A's ephemeral `d` and `z` (message 1), then the encapsulation
+   coins `m` of B (message 2, `ekem`), A (message 3, `skem`) and B
+   (message 4, `skem`), as `ML-KEM.KeyGen_internal` and
+   `ML-KEM.Encaps_internal` take them. Then, message by message: A's
+   ephemeral encapsulation key (message 1), the shared secret `K_1`,
+   `K_2` or `K_3` of [FX-3](16-first-contact.md#fx-3)(3), the handshake
+   hash `h` after each of messages 1 to 3, and the message itself. Last,
+   both `Split` keys and the session identifier, `h` after message 4
+   ([FX-3](16-first-contact.md#fx-3)(5)).
+3. The messages are Noise messages only, with no packet header,
+   fragmenting or mac1 ([FX-4](16-first-contact.md#fx-4) to
+   [FX-6](16-first-contact.md#fx-6); TV-12 covers mac1).
+
+To use one: start from `InitializeSymmetric` of the name and
+`MixHash(prologue)`, apply the writer's steps of
+[FX-3](16-first-contact.md#fx-3)(3) with the listed keys and random
+values, and compare every shared secret, every `h` and every message,
+byte for byte. To check an implementation, replay A and B with the listed
+random values and compare every message each writes; each side reads the
+other's static key, both reach the listed session identifier, and a
+record sealed with the first `Split` key opens at B, one sealed with the
+second at A ([NZ-10](03-noise.md#nz-10)).
