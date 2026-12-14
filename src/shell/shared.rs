@@ -114,7 +114,7 @@ impl Wakers {
     /// # Why this hands the wakers back instead of waking them
     ///
     /// Waking on the spot would be unsound here. The caller —
-    /// `Driver::latch` — reaches this through
+    /// `conn_events::latch` — reaches this through
     /// a live `RefCell::borrow_mut` of the [`ConnCell`], and **a `Waker` is
     /// application-supplied**: `wake()` runs whatever the consumer's
     /// executor does, and an executor that polls a ready task inline
@@ -188,7 +188,7 @@ pub(crate) struct ConnCell<S: SessionKeys> {
     /// **Not** swept by [`take_all_stream_wakers`](Self::take_all_stream_wakers),
     /// on `closed_wakers`' terms exactly: a notification **survives the
     /// death**, so this set is woken by the drain that fills a slot and by
-    /// [`Driver::latch`](super::driver::Driver) taking it under the same
+    /// [`conn_events::latch`](super::conn_events::latch) taking it under the same
     /// borrow that sets the latch — never as part of a teardown sweep that
     /// would hide which of the two released the waiter.
     pub(crate) notification_wakers: Wakers,
@@ -365,7 +365,7 @@ impl<S: SessionKeys> ConnCell<S> {
     /// woken **after** the borrow ends.
     ///
     /// `closed_wakers` is deliberately **not** in here: its caller
-    /// ([`Driver::latch`](super::driver::Driver)) takes it under the same
+    /// ([`conn_events::latch`](super::conn_events::latch)) takes it under the same
     /// borrow, and folding it in would hide which sweep set the latch.
     #[must_use = "the wakers must be woken after the cell borrow ends (§16.8)"]
     pub(crate) fn take_all_stream_wakers(&mut self) -> Vec<Waker> {

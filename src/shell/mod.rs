@@ -157,6 +157,7 @@
 
 pub mod wire;
 
+mod conn_events;
 mod connection;
 mod driver;
 mod endpoint;
