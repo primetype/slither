@@ -1,7 +1,8 @@
 # 15 · Test vectors
 
-This file gives byte vectors for single constructions (TV-2 to TV-9) and
-two full handshake transcripts (TV-11). It depends on the sections each
+This file gives byte vectors for single constructions (TV-2 to TV-9, and
+TV-12 for the first-contact profile) and two full handshake transcripts
+(TV-11). It depends on the sections each
 vector cites. Informative: the normative rules are in those sections.
 
 <a id="tv-1"></a>
@@ -11,8 +12,8 @@ Hex is lowercase, 16 bytes per line, no separators; `a..b` in a preimage
 is the bytes `a`, `a + 1`, ... to `b` inclusive. TV-2 to TV-9 need only
 BLAKE2b (RFC 7693) with 64-byte digests (`h`), 32-byte digests (the mac1
 key) and keyed 16-byte digests (the mac1 tag), and the ChaCha20 block
-function (RFC 8439); no curve or KEM arithmetic. TV-11 needs a whole
-implementation.
+function (RFC 8439); no curve or KEM arithmetic. TV-12 needs only
+BLAKE2b. TV-11 needs a whole implementation.
 
 <a id="tv-2"></a>
 ## TV-2 · Prologue, label and initial handshake hash
@@ -153,7 +154,9 @@ three hashes every name is zero-padded.
 
 No vector covers `Rekey` under `AESGCM`, the `SHA384` truncation of
 [NZ-4](03-noise.md#nz-4), ML-KEM-1024, the psk patterns, or frame
-encodings beyond what the transcripts of TV-11 contain.
+encodings beyond what the transcripts of TV-11 contain. For the
+first-contact profile only its mac1 and prologue are covered (TV-12): no
+pqXXpsk1 transcript is provided.
 
 <a id="tv-11"></a>
 ## TV-11 · Handshake transcripts
@@ -177,3 +180,29 @@ replay A with the listed random values, timestamp and `sender_index`, and
 compare every datagram A sends, byte for byte; open each Data packet with
 its direction's `Split` key ([SE-2](07-session.md#se-2)) and compare the
 plaintext.
+
+<a id="tv-12"></a>
+## TV-12 · First-contact mac1 and prologue
+
+Independent derivation, BLAKE2b only ([FX-6](16-first-contact.md#fx-6),
+[FX-2](16-first-contact.md#fx-2)). The secret is the 32 bytes `00..1f`.
+
+```
+FX_MAC1_LABEL = 736c69746865722066697273742d636f    b"slither first-contact mac1"
+                6e74616374206d616331
+secret        = 000102030405060708090a0b0c0d0e0f
+                101112131415161718191a1b1c1d1e1f
+key           = 6cdda993f1720c1eebbba44677530487    BLAKE2b-256(FX_MAC1_LABEL ‖ secret)
+                40ebcc070fcbff618c85ff3a3acc872f
+```
+
+1. FX1_FRAG on ML-KEM-768, `sender_index` 0x0a0b0c0d, `frag_index` 1
+   (623 B): preimage = the header `08010d0c0b0a01` ‖ 600 bytes where byte
+   `j` is `j mod 256`, 607 bytes. mac1 =
+   `cd5e4b2f70d11d250ed6d43bf54552d7`.
+2. FX4_FRAG on ML-KEM-768, `sender_index` 0x11223344, `receiver_index`
+   0x0a0b0c0d, `frag_index` 0 (1147 B, the whole message 4): preimage =
+   the header `0b01443322110d0c0b0a00` ‖ 1120 bytes where byte `j` is
+   `j mod 256`, 1131 bytes. mac1 = `8f4b925deb647f302fc6d862b8cc60dc`.
+3. Prologue for the context `b"abc"`: `736c69746865720103616263` (12
+   bytes).

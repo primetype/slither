@@ -1,7 +1,10 @@
 # 01 · Packets
 
 This file defines the five packet types, their byte layouts and exact
-lengths, and the gate every received datagram passes first. It depends on
+lengths, and the gate every received datagram passes first. The five
+are those of the DH and KEM families; [PKT-1](#pkt-1)'s table also lists
+the four packet types of a first-contact endpoint, which
+[FX-4](16-first-contact.md#fx-4) defines. It depends on
 [MAC-1](02-mac1.md#mac-1), [NZ-6](03-noise.md#nz-6), [NZ-7](03-noise.md#nz-7)
 and [HK-2](05-handshake-kem.md#hk-2). Normative unless marked informative.
 
@@ -18,7 +21,8 @@ Every packet is one UDP datagram and starts `type(1) ‖ version(1)`;
 | 0x03 | Data | both | [PKT-5](#pkt-5) |
 | 0x06 | INIT_FRAG | KEM | [PKT-6](#pkt-6) |
 | 0x07 | RESP_FRAG | KEM | [PKT-6](#pkt-6) |
-| 0x04, 0x05, 0x08-0xff | reserved | - | never sent |
+| 0x08, 0x09, 0x0a, 0x0b | FX1_FRAG to FX4_FRAG | first-contact profile | [FX-4](16-first-contact.md#fx-4) |
+| 0x04, 0x05, 0x0c-0xff | reserved | - | never sent |
 
 A receiver MUST apply these checks in this order and MUST drop the
 datagram silently, before any cryptographic work, at the first that fails:
@@ -26,13 +30,18 @@ datagram silently, before any cryptographic work, at the first that fails:
 1. the datagram is at most `MAX_DATAGRAM` = 1200 bytes long;
 2. it is at least 2 bytes long;
 3. its type is one its endpoint admits: 0x01, 0x02 and 0x03 on a DH
-   endpoint; 0x06, 0x07 and 0x03 on a KEM endpoint;
+   endpoint; 0x06, 0x07 and 0x03 on a KEM endpoint; 0x08, 0x0a and 0x03
+   on a first-contact responder, 0x09, 0x0b and 0x03 on a first-contact
+   initiator ([FX-4](16-first-contact.md#fx-4));
 4. its version is 0x01;
 5. its length is the exact length [PKT-7](#pkt-7) gives for its type (for
    a fragment, for its `frag_index`: an index at or above the fragment
    count has no length and fails), or for Data is within its range.
 
-A sender MUST NOT send a reserved type or a type of the other family.
+A sender MUST NOT send a reserved type or a type of the other family. A
+DH or KEM endpoint MUST NOT send 0x08 to 0x0b either, and a
+first-contact endpoint MUST NOT send any type but Data and those
+[FX-4](16-first-contact.md#fx-4) gives its role.
 
 <a id="pkt-2"></a>
 ## PKT-2 · Integer encoding
@@ -138,13 +147,19 @@ length per parameter set, type and `frag_index`:
 | ML-KEM-768 | 3500 | 1190, 1190, 1189 | 2208 | 1131, 1131 |
 | ML-KEM-1024 | 4748 | 973, 973, 973, 972, 972 | 3168 | 1083, 1083, 1083 |
 
+On a first-contact endpoint the exact lengths are those of
+[FX-5](16-first-contact.md#fx-5).
+
 Data: 30 to 1200 bytes, that is a 14-byte header, 0 to `MAX_PLAINTEXT` =
 1170 bytes of plaintext and a 16-byte tag.
 
 Lengths depend only on the curve or the parameter set, never on the
 cipher, the hash or the pattern (a `psk` token adds no bytes). Exact
 lengths fix mac1's extent ([MAC-2](02-mac1.md#mac-2)), so no third party
-can append bytes to a handshake packet.
+can append bytes to a handshake packet. The first-contact lengths of
+[FX-5](16-first-contact.md#fx-5) are those of another pattern,
+pqXXpsk1, and differ from these on the same parameter set; they too
+depend only on the parameter set, never on the cipher or the hash.
 
 <a id="pkt-8"></a>
 ## PKT-8 · Failure handling
@@ -156,4 +171,6 @@ can append bytes to a handshake packet.
 3. A Data packet that opens and whose plaintext then fails frame parsing
    MUST end the connection with CLOSE ([FR-2](08-frames.md#fr-2)).
 4. No datagram of either family exceeds `MAX_DATAGRAM` = 1200 bytes, and
-   no Data plaintext exceeds `MAX_PLAINTEXT` = 1170 bytes.
+   no Data plaintext exceeds `MAX_PLAINTEXT` = 1170 bytes. No
+   first-contact datagram exceeds `MAX_DATAGRAM` either
+   ([FX-5](16-first-contact.md#fx-5)).

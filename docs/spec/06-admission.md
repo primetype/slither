@@ -4,7 +4,11 @@ Defines what a responder does with a message 1 before and while it answers:
 cost order, rate limit, parked messages, the timestamp guard, one connection
 per static key and the tie-break. Used by [04-handshake-dh](04-handshake-dh.md)
 and [05-handshake-kem](05-handshake-kem.md). Normative unless marked
-informative.
+informative. This file does not apply to a first-contact endpoint, except
+that a first-contact responder that holds AD-2's token bucket charges it
+at the step [FX-7](16-first-contact.md#fx-7)(2)(4) gives: the cost order,
+the replay rules and the single connection of that endpoint are
+[FX-7](16-first-contact.md#fx-7)'s and [FX-9](16-first-contact.md#fx-9)'s.
 
 <a id="ad-1"></a>
 ## AD-1 · Cost order

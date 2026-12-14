@@ -136,7 +136,8 @@ marking send), `armed` and `owed`. At establishment `R = S = now`,
 4. The first peer address is the dialled address for the initiator, the
    source of message 1 for a DH responder ([HD-3](04-handshake-dh.md#hd-3)),
    the source of the confirming Data packet for a KEM responder
-   ([HK-5](05-handshake-kem.md#hk-5)).
+   ([HK-5](05-handshake-kem.md#hk-5)) or a first-contact responder
+   ([FX-7](16-first-contact.md#fx-7)(8)).
 5. A side sends nothing because its own address changed; the peer moves
    when the next packet from the new address reaches it.
 
@@ -155,6 +156,7 @@ marking send), `armed` and `owed`. At establishment `R = S = now`,
    responder: `recv` = message 1's fragments (each once) and `sent` =
    message 2's fragments if the confirming packet came from message 1's
    source, else both 0; the confirming packet is then credited as usual.
+   First-contact responder: [FX-9](16-first-contact.md#fx-9)(5).
 4. At each start the side draws 8 random bytes, the challenge. While
    unvalidated, it adds a PATH_CHALLENGE with them, if it fits, to a packet
    it is building anyway for application data, an ACK, a PTO probe or the

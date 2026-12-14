@@ -3,7 +3,9 @@
 This file defines the suites, their protocol names and primitives, and the
 four handshake patterns. It builds on the Noise Protocol Framework,
 revision 34 ("Noise" below), whose `SymmetricState`, `CipherState`, HKDF
-and `Split` it uses unchanged. Normative unless marked informative.
+and `Split` it uses unchanged. A fifth pattern, pqXXpsk1, used only on a
+first-contact endpoint, is defined in [FX-3](16-first-contact.md#fx-3).
+Normative unless marked informative.
 
 <a id="nz-1"></a>
 ## NZ-1 · Suites and protocol names
@@ -27,6 +29,10 @@ is `"Noise_" pattern "_" key "_" cipher "_" hash`:
 3. Both peers MUST be configured with the same suite. No byte names it
    ([OV-5](00-overview.md#ov-5)): another name gives another handshake
    hash, and the first AEAD open fails.
+4. A first-contact endpoint uses the pattern `pqXXpsk1` with the KEM key
+   types, ciphers and hashes: 20 suites beyond the 140 above.
+   `pqXXpsk1` is not a Noise name either;
+   [FX-3](16-first-contact.md#fx-3) defines it.
 
 <a id="nz-2"></a>
 ## NZ-2 · DH functions and the canonical static encoding
@@ -47,7 +53,9 @@ is `"Noise_" pattern "_" key "_" cipher "_" hash`:
 
 A static key's canonical encoding is its public-key bytes, or on the KEM
 family its encapsulation key: the input of mac1 ([MAC-1](02-mac1.md#mac-1))
-and of the tie-break ([AD-6](06-admission.md#ad-6)).
+and of the tie-break ([AD-6](06-admission.md#ad-6)). A first-contact
+endpoint keys mac1 on the secret instead
+([FX-6](16-first-contact.md#fx-6)).
 
 <a id="nz-3"></a>
 ## NZ-3 · KEM
@@ -86,6 +94,8 @@ every key of a suite, ephemeral and static.
 `PROLOGUE` = `b"slither\x01"` (8 bytes). Every handshake of both families
 calls `MixHash(PROLOGUE)` right after `InitializeSymmetric`. It is never
 sent; its last byte is the version, so other versions fail the handshake.
+A first-contact handshake mixes `PROLOGUE` followed by a length byte and
+the application's context instead ([FX-2](16-first-contact.md#fx-2)).
 
 <a id="nz-6"></a>
 ## NZ-6 · IK and IKpsk1 (DH family)
@@ -108,7 +118,7 @@ pqIK is `<- s ... -> skem, e, s / <- ekem, skem`; pqIKpsk1 is
 
 | Token | Writer | Reader |
 |---|---|---|
-| `e` | new key pair; `ek` in clear; `MixHash(ek)`; in pqIKpsk1 also `MixKey(ek)` | check `ek` ([NZ-3](#nz-3)); same mixing |
+| `e` | new key pair; `ek` in clear; `MixHash(ek)`; in pqIKpsk1 and pqXXpsk1 ([FX-3](16-first-contact.md#fx-3)) also `MixKey(ek)` | check `ek` ([NZ-3](#nz-3)); same mixing |
 | `s` | `EncryptAndHash(own static ek)` | `DecryptAndHash`, check the key |
 | `ekem` | `(ct, K) = Encaps(peer ephemeral ek)`; `ct` in clear; `MixHash(ct)`; `MixKey(K)` | `MixHash(ct)`; `K = Decaps(own ephemeral, ct)`; `MixKey(K)` |
 | `skem` | `(ct, K) = Encaps(peer static ek)`; `EncryptAndHash(ct)`; then `MixKeyAndHash(K)` | `DecryptAndHash`; `K = Decaps(own static key, ct)`; `MixKeyAndHash(K)` |
@@ -135,7 +145,9 @@ hiss, publishes the same token rules at
 ## NZ-8 · Message-1 payload
 
 `payload(12) = ts_secs(8, BE) ‖ ts_nanos(4, BE)`, the wall-clock time
-since the Unix epoch, in both families. Message 2 has no payload.
+since the Unix epoch, in both families. Message 2 has no payload. A
+first-contact handshake carries no timestamp: its four payloads are empty
+([FX-3](16-first-contact.md#fx-3)).
 
 1. An initiator MUST make every timestamp it emits strictly greater than
    every one it emitted before, across all peers and attempts; when the
@@ -154,6 +166,10 @@ since the Unix epoch, in both families. Message 2 has no payload.
 2. With different psks the responder fails to open message 1's payload
    and MUST send nothing; the dial ends by timeout. A responder that
    holds no psk for the claimed static key MUST also send nothing.
+3. On a first-contact endpoint the psk is the window's secret, not a key
+   held per peer, and the `psk` token follows `e`, before any static key;
+   items 1 and 2 do not apply there ([FX-2](16-first-contact.md#fx-2),
+   [FX-3](16-first-contact.md#fx-3)).
 
 <a id="nz-10"></a>
 ## NZ-10 · Transport keys

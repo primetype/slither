@@ -10,9 +10,11 @@ slither is a Rust crate: an encrypted, authenticated peer-to-peer transport
 over UDP in which peers are public keys (no certificates). It carries
 reliable messages, ordered streams and unreliable datagrams, behind a
 classical Noise IK handshake (P-256, P-384, P-521, X25519, X448) or a
-post-quantum pqIK handshake over ML-KEM-768 or ML-KEM-1024. The wire is
-specified in [spec/](spec/00-overview.md) well enough to write a second
-implementation that connects to this one.
+post-quantum pqIK handshake over ML-KEM-768 or ML-KEM-1024. The
+specification also defines a first-contact profile (pqXXpsk1), in which
+two peers that share only a one-time secret meet and learn each other's
+static key. The wire is specified in [spec/](spec/00-overview.md) well
+enough to write a second implementation that connects to this one.
 
 <a id="idx-2"></a>
 
@@ -28,11 +30,13 @@ implementation that connects to this one.
 
 **Implement it.** [spec/00-overview.md](spec/00-overview.md),
 then 01 to 13 in order (the handshake is 04 or 05, with 06 for the shared
-rules), with [14-constants](spec/14-constants.md) open for values and
+rules; [16-first-contact](spec/16-first-contact.md) for a first-contact
+endpoint), with [14-constants](spec/14-constants.md) open for values and
 [15-test-vectors](spec/15-test-vectors.md) to check your bytes.
 
 **Audit it.** [security.md](security.md), [06](spec/06-admission.md),
-[03](spec/03-noise.md), then [SECURITY.md](../SECURITY.md).
+[03](spec/03-noise.md), [16](spec/16-first-contact.md) for a
+first-contact endpoint, then [SECURITY.md](../SECURITY.md).
 
 <a id="idx-3"></a>
 
@@ -64,6 +68,7 @@ rules), with [14-constants](spec/14-constants.md) open for values and
 | [spec/13-close.md](spec/13-close.md) | Closing, error codes, endings (CL) | implementer |
 | [spec/14-constants.md](spec/14-constants.md) | Every constant, value and class (CN) | all |
 | [spec/15-test-vectors.md](spec/15-test-vectors.md) | Hex vectors (TV) | implementer, tester |
+| [spec/16-first-contact.md](spec/16-first-contact.md) | First contact through a shared secret, pqXXpsk1 (FX) | implementer, auditor |
 
 Which section for which question:
 
@@ -93,9 +98,10 @@ Every section has an identifier (prefix and number: PKT-5, INT-2), written
 in its heading and carried by an explicit lower-case anchor line, so links
 survive a retitling. Numbers are never reused; a retired section is marked
 "Removed." Prefixes: IDX, QS, INT, HOW, SEC, PERF (guides); OV, PKT, MAC,
-NZ, HD, HK, AD, SE, FR, ST, FC, DG, RC, CL, CN, TV (specification). Cite
-as a link whose text is the identifier, `[PKT-5](spec/01-packets.md#pkt-5)`,
-never by line or heading text. From rustdoc use the full URL
+NZ, HD, HK, AD, SE, FR, ST, FC, DG, RC, CL, CN, TV, FX (specification).
+Cite as a link whose text is the identifier,
+`[PKT-5](spec/01-packets.md#pkt-5)`, never by line or heading text. From
+rustdoc use the full URL
 `https://github.com/primetype/slither/blob/main/docs/spec/01-packets.md#pkt-5`.
 
 <a id="idx-6"></a>

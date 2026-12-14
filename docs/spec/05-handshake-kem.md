@@ -11,6 +11,9 @@ and the confirmation. Depends on [PKT-6](01-packets.md#pkt-6),
 Messages travel as fragments. Message 1 does not prove the initiator's
 static key, so the responder holds an unconfirmed session until the
 initiator's first Data packet opens under the new keys (the confirmation).
+A first-contact endpoint's four-message handshake is defined in
+[16-first-contact](16-first-contact.md); it reuses only the items of HK-2
+to HK-5 that [FX-1](16-first-contact.md#fx-1)(6) lists.
 
 <a id="hk-2"></a>
 ## HK-2 · Fragmentation
