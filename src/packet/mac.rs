@@ -153,8 +153,6 @@ const _: () = assert!(::core::mem::size_of::<FxMac1Key>() * 8 == 256);
 pub(crate) struct FxMac1Key([u8; 32]);
 
 #[cfg(feature = "first-contact")]
-// Used by the first-contact cores.
-#[cfg_attr(not(test), allow(dead_code))]
 impl FxMac1Key {
     /// Derive from the first-contact secret: plain BLAKE2b-256 over
     /// `FX_MAC1_LABEL ‖ secret`, a 58-byte input; the two `update` calls are

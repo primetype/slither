@@ -161,6 +161,8 @@ mod conn_events;
 mod connection;
 mod driver;
 mod endpoint;
+#[cfg(feature = "first-contact")]
+pub(crate) mod first_contact;
 mod kem_accept;
 mod shared;
 mod staged;

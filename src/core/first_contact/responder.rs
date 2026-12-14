@@ -186,8 +186,8 @@ enum Window<F: SessionKeys> {
     Open,
     /// Message 4 is sent; waiting for the confirmation.
     Spent(Box<Spent<F>>),
-    /// Finished, with the report it made.
-    Ended(EndReport),
+    /// Finished; its report went out as `FxOutput::Ended`.
+    Ended,
 }
 
 /// One first-contact fragment, as the gate decoded it.
@@ -402,7 +402,7 @@ where
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         let mut deadlines: Vec<Option<Instant>> = Vec::new();
         match &self.window {
-            Window::Ended(_) => return None,
+            Window::Ended => return None,
             Window::Open => deadlines.push(self.deadline.as_instant()),
             Window::Spent(spent) => deadlines.push(spent.confirm_until.as_instant()),
         }
@@ -422,7 +422,13 @@ where
 
     /// Whether the window has ended (FX-7(14)).
     pub(crate) fn is_ended(&self) -> bool {
-        matches!(self.window, Window::Ended(_))
+        matches!(self.window, Window::Ended)
+    }
+
+    /// Whether the window is spent and not yet ended: message 4 is sent and
+    /// the confirmation has not arrived (FX-7(8), FX-7(9)).
+    pub(crate) fn is_spent(&self) -> bool {
+        matches!(self.window, Window::Spent(_))
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -434,7 +440,7 @@ where
     /// confirmation deadline (FX-7(9)), partial expiry (FX-7(1), (4)).
     fn apply_deadlines(&mut self, now: Instant) {
         match &self.window {
-            Window::Ended(_) => return,
+            Window::Ended => return,
             // FX-7(10): `D` ends an open window with nothing spent. In a
             // spent window it changes nothing.
             Window::Open if self.deadline.is_due(now) => {
@@ -674,7 +680,7 @@ where
         let wanted = match self.window {
             Window::Open => AttemptState::HalfOpen,
             Window::Spent(_) => AttemptState::Accepted,
-            Window::Ended(_) => return,
+            Window::Ended => return,
         };
         let Some(pos) = self.attempts.iter().position(|a| {
             a.state == wanted && a.r == frag.receiver_index && a.i == frag.sender_index
@@ -926,7 +932,7 @@ where
             cancelled,
         };
         // Replacing a spent window drops its session and stored messages.
-        self.window = Window::Ended(report);
+        self.window = Window::Ended;
         self.out.push_back(FxOutput::Ended(report));
     }
 }
@@ -964,11 +970,6 @@ where
     /// Failed message 1s remembered (FX-7(2)(3)).
     pub(crate) fn remembered_failed(&self) -> usize {
         self.failed.len()
-    }
-
-    /// Whether the window is spent and not yet ended.
-    pub(crate) fn is_spent(&self) -> bool {
-        matches!(self.window, Window::Spent(_))
     }
 
     /// Whether the core still holds the first-contact secret.

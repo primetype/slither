@@ -466,3 +466,19 @@ required-features = ["first-contact"]
 [[test]]
 name = "golden_wire_first_contact"
 required-features = ["first-contact"]
+
+# The public first-contact endpoint end to end, on the paused clock
+# (docs/spec/16-first-contact.md FX-7 to FX-12).
+[[test]]
+name = "first_contact_flow"
+required-features = ["test-util", "first-contact"]
+
+[[test]]
+name = "first_contact_then_dial"
+required-features = ["test-util", "first-contact"]
+
+# Both first-contact roles on localhost, then an ordinary dial to the
+# learned key (docs/spec/16-first-contact.md).
+[[example]]
+name = "first_contact"
+required-features = ["first-contact"]

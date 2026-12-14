@@ -1104,8 +1104,6 @@ pub(crate) mod kem {
 /// [`frag_count`](crate::packet::frag_count) over that length and its
 /// fragment overhead.
 #[cfg(feature = "first-contact")]
-// Used by the first-contact cores.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod first_contact {
     use super::{AEAD_TAG_LEN, kem};
 

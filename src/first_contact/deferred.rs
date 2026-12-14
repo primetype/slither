@@ -55,8 +55,6 @@ impl<Q> fmt::Debug for DeferredProvider<Q> {
     }
 }
 
-// Used by the first-contact cores.
-#[cfg_attr(not(test), allow(dead_code))]
 impl<Q> DeferredProvider<Q> {
     /// A provider whose cell is empty: every call answers
     /// [`DeferredError::NotOpened`] until [`fill`](Self::fill).

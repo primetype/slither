@@ -25,6 +25,10 @@ use crate::packet::frag_count;
 #[cfg(test)]
 mod test_identity;
 #[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "the initiator tests name all four packet types and use the two it sends"
+)]
 mod tests_initiator;
 #[cfg(test)]
 mod tests_pair;
@@ -35,6 +39,9 @@ mod tests_shared;
 
 mod initiator;
 mod responder;
+
+pub(crate) use self::initiator::FxInitiator;
+pub(crate) use self::responder::FxResponder;
 
 /// One item of a first-contact core's drain.
 pub(crate) enum FxOutput<F: SessionKeys> {

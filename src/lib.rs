@@ -426,6 +426,10 @@ mod doc_kem_names;
 #[cfg(feature = "first-contact")]
 mod doc_first_contact;
 
+#[cfg(doctest)]
+#[cfg(feature = "first-contact")]
+mod doc_first_contact_api;
+
 /// A completed session's channel binding: hiss's
 /// [`hiss::noise::SessionId`], re-exported.
 ///

@@ -31,10 +31,8 @@
 
 pub(crate) mod connection;
 pub(crate) mod endpoint;
-// The first-contact cores, behind their feature. In the test build the
-// lint stays allowed for this subtree while its cores land.
+// The first-contact cores, behind their feature.
 #[cfg(feature = "first-contact")]
-#[cfg_attr(test, allow(dead_code))]
 pub(crate) mod first_contact;
 
 #[cfg(test)]

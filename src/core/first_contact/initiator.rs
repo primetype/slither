@@ -191,8 +191,8 @@ enum State<A, C, M> {
         /// `FX_CONFIRM_WAIT_MS` after message 4 was read, never restarted.
         until: Deadline,
     },
-    /// The dial ended (FX-8(12)).
-    Ended(EndReport),
+    /// The dial ended (FX-8(12)); its report went out as `FxOutput::Ended`.
+    Ended,
     /// Between two states inside one call; never observable between calls.
     Transient,
 }
@@ -425,7 +425,7 @@ where
             }
             State::AwaitingMsg4(_) => InitiatorEnd::NoProof,
             State::Confirming { .. } => InitiatorEnd::Unconfirmed,
-            State::Ended(_) => return,
+            State::Ended => return,
         };
         self.end(end, false, true);
     }
@@ -456,7 +456,7 @@ where
             State::Checking(_) => self.deadline,
             State::AwaitingMsg4(waiting) => waiting.wait_end.min(waiting.next_resend),
             State::Confirming { until } => *until,
-            State::Ended(_) | State::Transient => return None,
+            State::Ended | State::Transient => return None,
         };
         earliest.as_instant()
     }
@@ -469,7 +469,7 @@ where
 
     /// Whether the dial has ended.
     pub(crate) fn is_ended(&self) -> bool {
-        matches!(self.state, State::Ended(_))
+        matches!(self.state, State::Ended)
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -622,7 +622,7 @@ where
                     self.end(InitiatorEnd::Unconfirmed, false, false);
                 }
             }
-            State::Ended(_) | State::Transient => {}
+            State::Ended | State::Transient => {}
         }
     }
 
@@ -810,7 +810,7 @@ where
             local,
             cancelled,
         };
-        self.state = State::Ended(report);
+        self.state = State::Ended;
         self.outputs.push_back(FxOutput::Ended(report));
     }
 
