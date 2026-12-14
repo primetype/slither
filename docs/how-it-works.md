@@ -10,9 +10,11 @@ design guarantees against an attacker is in [security.md](security.md).
 
 slither is an encrypted, authenticated transport between two peers over
 UDP. A peer is a public key: you dial an address and the static key you
-expect there, with no certificates. Every packet is one UDP datagram of at
-most 1 200 B, which fits the IPv6 minimum MTU and so normally travels
-unfragmented.
+expect there, with no certificates. The one exception is first contact
+([HOW-10](#how-10)): the initiator knows only the responder's address and
+a one-time secret, and the handshake teaches each side the other's static
+key. Every packet is one UDP datagram of at most 1 200 B, which fits the
+IPv6 minimum MTU and so normally travels unfragmented.
 
 Why UDP: the kernel keeps no connection state for it, so one socket can
 dial and accept many peers at once, a peer that changes address keeps its
@@ -32,14 +34,17 @@ version, `0x01` ([PKT-1](spec/01-packets.md#pkt-1)):
 |---|---|---|
 | `0x01`, `0x02` | HandshakeInit, HandshakeResp | DH |
 | `0x06`, `0x07` | INIT_FRAG, RESP_FRAG (fragments of message 1 and 2) | KEM |
-| `0x03` | Data | both |
+| `0x08` to `0x0b` | FX1_FRAG to FX4_FRAG (fragments of messages 1 to 4, [FX-4](spec/16-first-contact.md#fx-4)) | first contact |
+| `0x03` | Data | every endpoint |
 
 A Data packet is a 14-byte header (type, version, the receiver's 4-byte
 index, an 8-byte counter), then the AEAD ciphertext of up to 1 170 B of
 frames and its 16-byte tag: 30 B of overhead per packet
 ([PKT-5](spec/01-packets.md#pkt-5)). Nothing is negotiated: both peers
 are configured with the same suite, and an endpoint speaks exactly one
-([OV-5](spec/00-overview.md#ov-5)).
+([OV-5](spec/00-overview.md#ov-5)). Each kind of endpoint admits only
+its own handshake types and Data, and drops any other type before any
+cryptographic work ([PKT-1](spec/01-packets.md#pkt-1)).
 
 <a id="how-2"></a>
 ## HOW-2 · Two sans-io cores and one shell
@@ -289,3 +294,79 @@ delays datagrams, partitions peers and fails sends on demand. Two
 endpoints over it on tokio's paused clock resolve every timer (5 s, 10 s,
 25 s, 90 s) in virtual time, deterministically. See
 [INT-10](integrating.md#int-10).
+
+<a id="how-10"></a>
+## HOW-10 · First contact
+
+Every handshake above starts from the responder's static key. First
+contact is for the moment before that: two peers share a fresh 32-byte
+secret and know nothing else of each other; the application carries the
+secret, the responder's address and a context (1 to 255 bytes, identical
+on both sides) from the responder to the initiator out of band. It is a
+profile, not a third family: a first-contact endpoint (the
+`first-contact` feature) speaks one pqXXpsk1 suite over each side's
+ordinary ML-KEM key, serves one window (responder) or one dial
+(initiator), yields at most one KEM-family connection, and is then
+finished
+([FX-1](spec/16-first-contact.md#fx-1)). One static key may serve it and
+an ordinary KEM endpoint at once
+([FX-10](spec/16-first-contact.md#fx-10)(1)).
+
+Four messages, each in fragments that carry their own mac1, keyed on the
+secret instead of a static key ([FX-4](spec/16-first-contact.md#fx-4),
+[FX-6](spec/16-first-contact.md#fx-6)). Every payload is empty
+([FX-3](spec/16-first-contact.md#fx-3)); sizes on ML-KEM-768
+([FX-5](spec/16-first-contact.md#fx-5)):
+
+| Message | From | Carries | Datagrams |
+|---|---|---|---|
+| 1 | initiator | an ephemeral key, and a tag only a holder of the secret can make | 2, 1 246 B |
+| 2 | responder | an encapsulation to that ephemeral key; the responder's static key, encrypted | 2, 2 358 B |
+| 3 | initiator | an encapsulation to the responder's static key; the initiator's static key, encrypted | 2, 2 374 B |
+| 4 | responder | an encapsulation to the initiator's static key | 1, 1 147 B |
+
+The responder answers each message 1 that opens under the secret on its
+own, without the application: up to 8 per window, and a copy of one it
+answered gets the same message 2 again, at most 8 times and only while
+that attempt is half-open, never in the window's last 4 000 ms
+([FX-7](spec/16-first-contact.md#fx-7)(2), (3)). The initiator resends message
+1 at 250, 750, 1 750 and 3 750 ms, then every 2 s, and starts a fresh
+attempt (new ephemeral, new index) after 4 s without message 2, at most 4
+attempts per dial ([FX-8](spec/16-first-contact.md#fx-8)(2), (3)). On
+reading message 2 it may check the claimed key against a hash carried
+with the secret (`dial_checked`) before it goes on
+([FX-8](spec/16-first-contact.md#fx-8)(6)).
+
+**Commitment.** Sending message 3 commits the initiator: it sends one
+message 3 per secret, erases the secret, and the secret is spent from then
+on, whatever happens next ([FX-8](spec/16-first-contact.md#fx-8)(7),
+[FX-9](spec/16-first-contact.md#fx-9)(8)). Reading a valid message 3
+commits the responder: it writes message 4 once and the window is spent,
+answering no further message 1
+([FX-7](spec/16-first-contact.md#fx-7)(5), (6)). Message 4 proves the
+responder; the initiator then confirms as a KEM initiator does, with a
+PING in its first Data packet. The responder's connection exists when
+that packet opens, and the initiator's when the responder's first packet
+opens ([FX-7](spec/16-first-contact.md#fx-7)(8),
+[FX-8](spec/16-first-contact.md#fx-8)(13)). Each side then holds the
+other's proven static key. The session identifier, the handshake hash
+after message 4, is the same on both sides; comparing it out of band, or
+on the initiator a key check at message 2 (on the responder, word out of
+band that the intended initiator connected after one), is how a side
+learns that the key it proved is the intended peer's
+([FX-9](spec/16-first-contact.md#fx-9)(9), [SEC-2](security.md#sec-2)).
+
+**What ends it.** A window ends with the connection, or "expired" when
+its deadline (at most 120 s) passes with nothing spent, or "unconfirmed"
+when no confirmation arrives within 4 000 ms of message 4, or when the
+application closes it ([FX-7](spec/16-first-contact.md#fx-7)(14)). A dial
+ends with the connection, or "no answer" (its deadline, at most 120 s,
+passed before message 3, or a failure used up its last attempt: a message
+2 that did not open, or a local failure), "refused" (the key
+check said no), "no proof" (no valid message 4 within 2 000 ms of the
+first message 3) or "unconfirmed" (no reply to the confirmation within
+6 000 ms of message 4) ([FX-8](spec/16-first-contact.md#fx-8)(12)). Only
+"no answer" and "refused" leave the secret usable for another dial.
+
+How to use it: the [first-contact guide](first-contact.md). Exact rules:
+[chapter 16](spec/16-first-contact.md).

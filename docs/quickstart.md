@@ -46,8 +46,10 @@ a `LocalSet` panics ([INT-1](integrating.md#int-1)).
 A suite fixes the pattern, curve (or ML-KEM set), cipher and hash; slither
 declares none. One per module, as `channel! { pub Name<Curve, Cipher, Hash>; }`:
 `channel!` is IK, `channel_psk!` IKpsk1, `kem_channel!` pqIK and
-`kem_channel_psk!` pqIKpsk1. Both ends declare the same suite
-([INT-3](integrating.md#int-3)). The code below assumes
+`kem_channel_psk!` pqIKpsk1. A fifth, `first_contact_channel!`
+(pqXXpsk1, feature `first-contact`), pairs two peers that know no key of
+each other yet ([first-contact.md](first-contact.md)). Both ends declare
+the same suite ([INT-3](integrating.md#int-3)). The code below assumes
 `use slither::prelude::*;` and
 `slither::channel! { pub MySuite<P256, ChaChaPoly, Blake2b>; }`.
 
@@ -164,6 +166,9 @@ async fn listen_pq(ep: Endpoint<SoftwareKemIdentity<PqSuite>>) -> Result<(), Box
     Ok(())
 }
 ```
+
+Peers that know no key of each other yet, only a shared one-time secret,
+meet first through [first-contact.md](first-contact.md).
 
 <a id="qs-9"></a>
 

@@ -161,6 +161,24 @@
 //! # }
 //! ```
 //!
+//! ## First contact
+//!
+//! Everything above starts from the answerer's static key, carried out of
+//! band. When two peers have never met, the `first-contact` feature adds
+//! the `slither::first_contact` module: a one-time pqXXpsk1 handshake over
+//! ML-KEM between two peers that share a fresh 32-byte secret and nothing
+//! else. The responder opens a window of at most 120 s on its address, the
+//! initiator dials it with the secret, and on success each side holds an
+//! ordinary KEM-family [`Connection`](shell::Connection) and the other's
+//! proven static key, for its ordinary KEM endpoint from then on. The
+//! suite is declared with `first_contact_channel!`; the static key is the
+//! same ML-KEM key the ordinary endpoint uses. The application has duties:
+//! one use per secret, and an out-of-band comparison of the session
+//! identifier (on the initiator, a check of the responder's key can take
+//! its place) before it trusts the learned key. Guide: [first contact](https://github.com/primetype/slither/blob/main/docs/first-contact.md); the module documentation
+//! lists the duties; `examples/first_contact.rs` runs both roles
+//! (`cargo run --example first_contact --features first-contact`).
+//!
 //! ## Install
 //!
 //! ```toml
@@ -345,6 +363,9 @@
 //!   `io::Error` conversions, always available; `Stream`/`Sink`,
 //!   `tokio_util::codec` and `tower::Service` behind features. It adds no
 //!   protocol behaviour.
+//! - `first_contact` (feature `first-contact`): the first-contact
+//!   endpoint, `FirstContact`, which listens or dials once with a shared
+//!   secret and yields one connection and the peer's static key.
 //! - `testutil` (feature `test-util`): an in-memory network (`Network`,
 //!   `FlakyWire`, `FlakyPolicy`) that runs the whole protocol without a
 //!   kernel, deterministic under a caller-supplied seed, plus `Capture`
@@ -372,7 +393,7 @@
 //! | `sink` | `Stream` / `Sink` adapters |
 //! | `codec` | `tokio_util::codec` support; implies `sink` |
 //! | `tower` | `tower::Service` shapes: one bidirectional stream per call |
-//! | `first-contact` | the first-contact profile (docs/spec/16-first-contact.md) |
+//! | `first-contact` | the `first_contact` module and `first_contact_channel!`: the first-contact profile ([guide](https://github.com/primetype/slither/blob/main/docs/first-contact.md), `docs/spec/16-first-contact.md`) |
 //!
 //! slither has no request/response correlation on the wire, so the
 //! `tower` service correlates by stream: `call()` opens one bidirectional
@@ -382,8 +403,8 @@
 //!
 //! slither speaks wire version 1. It is pre-1.0 and **has not been
 //! independently audited**; any public item may change in a breaking
-//! release. The guide (quick start, integrating, how it works, security,
-//! performance) and the wire specification live at
+//! release. The guide (quick start, integrating, first contact, how it
+//! works, security, performance) and the wire specification live at
 //! <https://github.com/primetype/slither/tree/main/docs>; where this crate
 //! and the specification disagree, the specification is right.
 

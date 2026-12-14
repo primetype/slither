@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- First contact: a one-time pqXXpsk1 handshake over ML-KEM for two peers that
+  share a fresh 32-byte secret and know nothing else of each other; it yields
+  one ordinary KEM-family connection and each side's proven static key
+  ([guide](docs/first-contact.md)). Behind the new `first-contact` feature, off
+  by default.
+- `first_contact_channel!`: the application declares its first-contact suite,
+  ML-KEM-768 or ML-KEM-1024, either cipher, any of the five hashes (20 suites
+  named like `Noise_pqXXpsk1_MLKEM768_ChaChaPoly_BLAKE2s`), none pre-declared.
+- `first_contact::FirstContact`, the builder (`identity`, `wire`, `config`,
+  `secret`, `context`, `rng_seed`), started by `listen(open_for)`,
+  `dial(to, within)` or `dial_checked(to, within, check)`, which checks the
+  responder's claimed key before message 3; window and dial at most 120 s.
+- `first_contact::{Listening, Dialling}`: futures resolving to the
+  `Connection`; `Listening::close`, `Dialling::cancel` (returns the
+  `DialError`).
+- `first_contact::{SetupError, ListenError, DialError}`: `ListenError::{Expired,
+  Unconfirmed}`; `DialError::{NoAnswer { local }, Refused, NoProof { local },
+  Unconfirmed { local }}` and `DialError::secret_spent()`.
+- `impl Identity for Rc<I>` (with the feature): one static ML-KEM key serves an
+  ordinary KEM endpoint and a first-contact endpoint at once.
+- `examples/first_contact.rs`: both roles on localhost, then an ordinary dial to
+  the learned key (`cargo run --example first_contact --features
+  first-contact`).
+- Specification chapter [16](docs/spec/16-first-contact.md): packet types 0x08
+  to 0x0b (FX1_FRAG to FX4_FRAG) inside wire version 0x01, sent and admitted
+  only by a first-contact endpoint; mac1 keyed on the secret; the prologue bound
+  to the application's context; both state machines, timers, caps, erasure and
+  security considerations.
+- Published first-contact test vectors: mac1 and prologue
+  ([TV-12](docs/spec/15-test-vectors.md#tv-12)) and full handshake transcripts
+  on ML-KEM-768 and ML-KEM-1024
+  ([TV-13](docs/spec/15-test-vectors.md#tv-13)).
+- Guide page [docs/first-contact.md](docs/first-contact.md); first contact in
+  [how it works](docs/how-it-works.md#how-10) and
+  [security](docs/security.md#sec-2).
+
+### Changed
+
+- Nothing for an existing user with the feature off: the wire of the DH and KEM
+  families, their constants and the public API are unchanged. Packet types 0x08
+  to 0x0b, reserved until now, belong to first contact; a DH or KEM endpoint
+  still never sends them and drops them at the gate.
+
 ## [0.5.0] - 2026-12-12
 
 ### Added

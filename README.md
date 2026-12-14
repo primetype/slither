@@ -39,7 +39,8 @@ rand_chacha = "0.10"   # the generator a software identity takes
 getrandom = "0.4"      # to seed it from the operating system
 ```
 
-No feature is on by default. The driver is `!Send` and runs under
+No feature is on by default; `first-contact` adds the first-contact
+profile. The driver is `!Send` and runs under
 `block_on`, not `#[tokio::main]`: see
 [the runtime model](docs/integrating.md#int-1).
 
@@ -126,10 +127,23 @@ The post-quantum version: [quickstart](docs/quickstart.md#qs-8) and
 |---|---|---|
 | Classical (P-256, P-384, P-521, X25519, X448) | IK `channel!`, IKpsk1 `channel_psk!` | by default: one datagram each way |
 | Post-quantum (ML-KEM-768, ML-KEM-1024) | pqIK `kem_channel!`, pqIKpsk1 `kem_channel_psk!` | traffic recorded today must resist a future quantum computer |
+| First contact (ML-KEM-768, ML-KEM-1024), feature `first-contact` | pqXXpsk1 `first_contact_channel!` | two peers do not know each other's key yet, only a one-time secret |
 
 The psk patterns also require a secret shared out of band. Both peers
 declare the same suite. Trade-offs: [how it works](docs/how-it-works.md),
 [security](docs/security.md#sec-2), [choosing a suite](docs/integrating.md#int-3).
+
+**First contact** is a one-time post-quantum handshake for two peers that
+share a fresh 32-byte secret and nothing else: the responder opens a
+window of at most 120 s, the initiator dials its address with the secret,
+and on success each side holds an ordinary connection and the other's
+proven static key, for its ordinary KEM endpoint from then on. The
+application carries the secret out of band, uses it once, and checks
+whose key it learned (a session-identifier comparison, or on the
+initiator a hash of the responder's key) before storing it. Guide:
+[docs/first-contact.md](docs/first-contact.md); example:
+[`examples/first_contact.rs`](examples/first_contact.rs)
+(`cargo run --example first_contact --features first-contact`).
 
 ## How it works
 
@@ -184,8 +198,8 @@ conditions, ranges and commands to reproduce them are in
 
 - [docs/README.md](docs/README.md): map and reading paths
 - [Quickstart](docs/quickstart.md), [integrating](docs/integrating.md),
-  [how it works](docs/how-it-works.md), [security](docs/security.md),
-  [performance](docs/performance.md)
+  [first contact](docs/first-contact.md), [how it works](docs/how-it-works.md),
+  [security](docs/security.md), [performance](docs/performance.md)
 - [Specification](docs/spec/00-overview.md), [API on docs.rs](https://docs.rs/slither),
   [CHANGELOG.md](CHANGELOG.md)
 

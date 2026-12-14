@@ -22,7 +22,8 @@ enough to write a second implementation that connects to this one.
 
 **Use it.** [quickstart.md](quickstart.md), then
 [integrating.md](integrating.md), then the API on
-[docs.rs](https://docs.rs/slither).
+[docs.rs](https://docs.rs/slither). To pair peers that know no key of
+each other yet: [first-contact.md](first-contact.md).
 
 **Understand the design.** [how-it-works.md](how-it-works.md), then
 [security.md](security.md). Diagrams are in this directory and
@@ -49,6 +50,7 @@ first-contact endpoint, then [SECURITY.md](../SECURITY.md).
 | [../SECURITY.md](../SECURITY.md) | Reporting, supported versions, audit status | reporter |
 | [quickstart.md](quickstart.md) | Install to first message, classical and ML-KEM (QS) | new user |
 | [integrating.md](integrating.md) | What to decide and do before production (INT) | integrator |
+| [first-contact.md](first-contact.md) | Pairing two peers through a one-time secret: code, outcomes, duties, limits (FXG) | user |
 | [how-it-works.md](how-it-works.md) | The design, high to low level (HOW) | reviewer |
 | [security.md](security.md) | Guarantees, threat model, DoS, limits (SEC) | auditor |
 | [performance.md](performance.md) | What is measured, how, results (PERF) | sizing |
@@ -78,6 +80,7 @@ Which section for which question:
 - Errors, log targets? [INT-9](integrating.md#int-9). Tests without a network? [INT-10](integrating.md#int-10).
 - Simultaneous dials? [AD-6](spec/06-admission.md#ad-6), [HD-4](spec/04-handshake-dh.md#hd-4), [HK-6](spec/05-handshake-kem.md#hk-6).
 - Flood protection? [SEC-4](security.md#sec-4). Out of scope? [OV-8](spec/00-overview.md#ov-8).
+- Two peers with no key of each other, only a shared secret? [FXG-1](first-contact.md#fxg-1).
 
 <a id="idx-4"></a>
 
@@ -97,8 +100,8 @@ recommended or local.
 Every section has an identifier (prefix and number: PKT-5, INT-2), written
 in its heading and carried by an explicit lower-case anchor line, so links
 survive a retitling. Numbers are never reused; a retired section is marked
-"Removed." Prefixes: IDX, QS, INT, HOW, SEC, PERF (guides); OV, PKT, MAC,
-NZ, HD, HK, AD, SE, FR, ST, FC, DG, RC, CL, CN, TV, FX (specification).
+"Removed." Prefixes: IDX, QS, INT, FXG, HOW, SEC, PERF (guides); OV, PKT,
+MAC, NZ, HD, HK, AD, SE, FR, ST, FC, DG, RC, CL, CN, TV, FX (specification).
 Cite as a link whose text is the identifier,
 `[PKT-5](spec/01-packets.md#pkt-5)`, never by line or heading text. From
 rustdoc use the full URL

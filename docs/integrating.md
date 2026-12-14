@@ -76,6 +76,11 @@ fails closed, usually as a timed-out dial.
   answer with `authenticate_with(psk)` (KEM: `check_claim_with(psk)`); it is
   a separate endpoint. A wrong PSK looks like an unreachable peer
   (`ConnectError::TimedOut`); the responder logs it ([INT-9](#int-9)).
+- **First contact.** `first_contact_channel!` (pqXXpsk1, feature
+  `first-contact`) over `MlKem768` or `MlKem1024`, for two peers that know
+  no key of each other yet, only a one-time 32-byte secret. It runs on a
+  separate endpoint, once per pair of peers, over the ML-KEM key of your
+  `kem_channel!` suite: [first-contact.md](first-contact.md).
 
 <a id="int-4"></a>
 
@@ -199,7 +204,8 @@ slither emits `tracing` events on exactly five targets: `slither::policy`,
 and emits nothing. On a PSK suite, a responder given a PSK for a static that
 cannot open its message 1 logs one WARN on `slither::policy` with
 `event = "psk_tag_failure"` and fields `route`, `src`, `claimed`: the only
-sign of a PSK mismatch.
+sign of a PSK mismatch. A first-contact endpoint logs its own two events
+on `slither::policy` and `slither::io` ([FXG-9](first-contact.md#fxg-9)).
 
 <a id="int-10"></a>
 
@@ -224,7 +230,9 @@ FlakyPolicy::drop_first(2))`) as its wire, inside a `LocalSet`, under
 Nothing is on by default. `test-util` adds `slither::testutil` ([INT-10](#int-10)); `sink` adds
 `Stream` / `Sink` adapters; `codec` adds `tokio_util::codec` support and
 implies `sink`; `tower` adds `tower::Service` shapes, one bidirectional
-stream per call.
+stream per call; `first-contact` adds `slither::first_contact`, pairing
+two peers that share only a one-time secret
+([first-contact.md](first-contact.md)).
 
 `AsyncRead`/`AsyncWrite` on stream handles are always on (`slither::compat`).
 `Config` carries the other knobs (queues, message-1 rate limit, windows,

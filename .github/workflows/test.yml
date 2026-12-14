@@ -23,9 +23,11 @@ jobs:
       # Two axes. OS: the suite runs almost entirely on the in-memory
       # FlakyWire, but one test drives a real UDP loopback socket, and the
       # maintainer develops on macOS — cover both kernels. Features:
-      # `test-util` is the only feature; `--all-features` compiles the
-      # `testutil` module as *exported* surface (`#![warn(missing_docs)]`
-      # applies to it there) rather than cfg(test) plumbing.
+      # none is on by default; `--all-features` turns on every one
+      # (`test-util`, `sink`, `codec`, `tower`, `first-contact`), so it
+      # runs the tests that require them, and it compiles the `testutil`
+      # module as *exported* surface (`#![warn(missing_docs)]` applies to
+      # it there) rather than cfg(test) plumbing.
       matrix:
         os: [ubuntu-latest, macos-latest]
         features:

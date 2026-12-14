@@ -21,8 +21,9 @@ rules: the [specification](spec/00-overview.md). Reporting:
   static private key secret (its holder *is* that peer); obtains each
   peer's public key over a channel it trusts; on accept, compares the
   claimed key with the keys it expects; on a PSK suite, gives each peer
-  pair its own random 32-byte key, out of band; seeds generators from the
-  operating system (SEC-7).
+  pair its own random 32-byte key, out of band; on first contact, uses
+  each secret once and checks whose key it learned (SEC-2); seeds
+  generators from the operating system (SEC-7).
 - Not covered: sizes, timing and the cleartext header are visible; data
   a connection had not delivered when it ended is lost.
 
@@ -68,25 +69,66 @@ hiding. A mismatch fails the responder's message-1 tag: nothing is sent
 back, the dial times out, and the responder logs a WARN (target
 `slither::policy`, event `psk_tag_failure`) that proves no sender.
 
+**First contact (pqXXpsk1).** Two peers that share a one-time 32-byte
+secret, and know nothing of each other's static key, run a four-message
+KEM handshake and learn each other's key
+([FX-1](spec/16-first-contact.md#fx-1)). Messages 1 and 2 show that a
+holder of the secret wrote them; the responder's static key in message
+2 is a claim. Message 4 proves the responder's static key to the
+initiator, and the initiator's first Data packet that opens at the
+responder proves the initiator's ([FX-9](spec/16-first-contact.md#fx-9)(1)).
+"Proven" means the peer holds that key's private half, not that it is
+the intended peer: any holder of the secret can complete the handshake.
+The initiator knows the key is the intended peer's when a key check at
+message 2 (at least 128 bits of a hash of the responder's key, carried
+with the secret, [FX-8](spec/16-first-contact.md#fx-8)(6)) passed, or
+when the session identifiers compared out of band match. A key check
+does not protect the responder: it knows only through that comparison,
+or by learning out of band that the intended initiator connected after
+a key check ([FX-9](spec/16-first-contact.md#fx-9)(9)). The secret is 32
+bytes from a secure generator, never a password, since a recorded
+message 1 lets anyone test a guess offline
+([FX-13](spec/16-first-contact.md#fx-13)(4)). It serves one window and
+is spent once a dial with it may have sent message 3
+([FX-9](spec/16-first-contact.md#fx-9)(8)). The application's duties
+are listed in the [first-contact guide](first-contact.md#fxg-7); what an
+attacker with or without the secret can do is in
+[FX-13](spec/16-first-contact.md#fx-13)(1) and (3).
+
 <a id="sec-3"></a>
 ## SEC-3 · Threat model
 
 - **The network** may read, drop, delay, reorder, duplicate and inject
   packets, and spoof source addresses.
-- **mac1 is a reject gate, not authentication.** It is keyed on the
-  recipient's *public* static key ([MAC-1](spec/02-mac1.md#mac-1)), so
-  anyone who knows that key can compute it.
+- **mac1 is a reject gate, not authentication.** On the DH and KEM
+  families it is keyed on the recipient's *public* static key
+  ([MAC-1](spec/02-mac1.md#mac-1)), so anyone who knows that key can
+  compute it. On a first-contact endpoint it is keyed on the shared
+  secret ([FX-6](spec/16-first-contact.md#fx-6)), so only a holder of the
+  secret can compute it, and a copy of a genuine fragment still passes.
 - **Identities are not hidden from an observer who can guess them.** No
-  static key travels in clear: the responder's never travels, the
-  initiator's travels in message 1 encrypted to the responder's key. An
-  observer without candidate keys sees addresses, the family and curve or
-  parameter set (from packet type and length), indices, sizes and timing.
-  An observer holding a list of candidate public keys recomputes mac1 and
-  learns, on both families, which candidate each message 1 (or each
-  INIT_FRAG) is addressed to, the responder, and which candidate each
-  message 2 (or RESP_FRAG) is addressed to, the initiator. Anyone who
-  recorded message 1 and later obtains the responder's private key reads
-  the initiator's static key.
+  static key travels in clear. On the DH and KEM families the responder's
+  never travels, and the initiator's travels in message 1 encrypted to the
+  responder's key. An observer without candidate keys sees addresses, the
+  family and curve or parameter set (from packet type and length),
+  indices, sizes and timing. An observer holding a list of candidate
+  public keys recomputes mac1 and learns, on both families, which
+  candidate each message 1 (or each INIT_FRAG) is addressed to, the
+  responder, and which candidate each message 2 (or RESP_FRAG) is
+  addressed to, the initiator. Anyone who recorded message 1 and later
+  obtains the responder's private key reads the initiator's static key.
+- **First contact encrypts both keys under keys that depend on the
+  secret** (its identity hiding is not analysed,
+  [FX-13](spec/16-first-contact.md#fx-13)(9)). Both static keys travel
+  encrypted ([FX-3](spec/16-first-contact.md#fx-3)(7)). The responder's reaches any
+  holder of the secret who sends message 1; the initiator's reaches only
+  the holder of the private key the responder claimed in message 2
+  ([FX-13](spec/16-first-contact.md#fx-13)(6)). mac1 depends on the
+  secret alone, so a list of candidate keys does not let an observer
+  match it; the packet types and lengths still show a first-contact
+  handshake and its parameter set. A leak of the secret or of either
+  static key after the handshake does not open a recorded handshake or
+  its session ([FX-13](spec/16-first-contact.md#fx-13)(5)).
 - **Post-quantum means key agreement by ML-KEM alone** (no hybrid). An
   attacker who records traffic today and later runs a quantum computer
   reads a DH-family connection, handshake and data (on IKpsk1 the data
@@ -102,13 +144,20 @@ back, the dial times out, and the responder logs a WARN (target
   version, exact length, the 1 200 B ceiling, then mac1 (one keyed
   BLAKE2b), before any DH, decapsulation or AEAD. Every KEM fragment
   carries mac1 and is checked before it is buffered
-  ([MAC-3](spec/02-mac1.md#mac-3)).
+  ([MAC-3](spec/02-mac1.md#mac-3)), and so does every first-contact
+  fragment ([FX-6](spec/16-first-contact.md#fx-6)(4)).
 - **Message-1 rate limit** ([AD-2](spec/06-admission.md#ad-2)): one
   endpoint-wide token bucket, on every suite and keyed on nothing, takes a
   token per complete mac1-valid message 1 before it is queued or read
   (50 per second, burst 16, by default; empty: silent drop). Under a flood
   from anyone who knows your public key, a genuine message 1, a crossing
-  one included, gets in with a probability of about rate / arrivals.
+  one included, gets in with a probability of about rate / arrivals. A
+  first-contact responder has a bucket of the same kind, its own, set by
+  its own configuration and not shared with an ordinary endpoint that
+  uses the same key. It charges it later: only a message 1 that opened under the secret
+  takes a token, after its AEAD and before any KEM operation, and a copy
+  of a message 1 it already answered takes none
+  ([FX-7](spec/16-first-contact.md#fx-7)(2)).
 - **Bounded, aged state**: parked message 1s, 1 024 per endpoint, 4 per
   source IP (per /64 on IPv6), 15 s each
   ([AD-3](spec/06-admission.md#ad-3)); KEM reassembly, 256 partial
@@ -128,12 +177,26 @@ back, the dial times out, and the responder logs a WARN (target
   the larger static answers it on the claim alone (2 encapsulations and
   message 2): anyone who knows the dialled peer's public key and can send
   from its address triggers that answer, which never confirms and is
-  discarded after 4 s.
-- **No amplification.** Nothing is sent before the static is proven (DH)
-  or claimed and answered (KEM), and message 2 is smaller than message 1 on
-  every suite (107 against 196 B on P-256; 2 262 against 3 569 B on
-  ML-KEM-768). A connection sends an unvalidated address at most 3 times
-  what it received from it ([SE-7](spec/07-session.md#se-7)).
+  discarded after 4 s. A first-contact responder does its work without
+  the application: it answers each new message 1 that opens under the
+  secret (one encapsulation, at most 8 per window), reads message 3 (one
+  decapsulation) and writes message 4 (one encapsulation); the
+  application refuses the initiator's key only by closing the connection
+  ([FX-7](spec/16-first-contact.md#fx-7)(2), (5)).
+- **No amplification on the DH and KEM families.** Nothing is sent
+  before the static is proven (DH) or claimed and answered (KEM), and
+  message 2 is smaller than message 1 on every DH and KEM suite (107
+  against 196 B on P-256; 2 262 against 3 569 B on ML-KEM-768). A
+  connection sends an unvalidated address at most 3 times what it
+  received from it ([SE-7](spec/07-session.md#se-7)).
+- **First contact amplifies, within caps.** Its message 2 is about twice
+  its message 1 (2 358 against 1 246 B on ML-KEM-768, 3 249 against
+  1 630 B on ML-KEM-1024), and is sent only for a message 1 that opened
+  under the secret or a copy of one. Toward a spoofed source, one window
+  sends at most 8 attempts x 9 sends = 72 message 2s, 233 928 B on
+  ML-KEM-1024. Message 4 is smaller than the message 3 that asks for it,
+  so answers to copies of message 3 reflect, they do not amplify
+  ([FX-13](spec/16-first-contact.md#fx-13)(2)).
 - **Inside a connection** flow control bounds buffering
   ([FC-2](spec/10-flow-control.md#fc-2)); a counter more than 2 epochs
   ahead is refused without deriving a key ([SE-1](spec/07-session.md#se-1)).
@@ -158,6 +221,15 @@ back, the dial times out, and the responder logs a WARN (target
   connection takes the dial's place. It cannot replace a live connection,
   which needs a strictly greater timestamp. On the KEM family a replay may
   be answered, never confirms, and is discarded after 4 s.
+- **First-contact handshake messages carry no timestamp**: a responder
+  recognises a copy by its bytes. A copy of a message 1 it answered gets
+  the stored message 2 back, byte for byte, at most 8 times, and never a
+  new attempt, a token or a KEM operation; a copy of the accepted message
+  3 gets the stored message 4 ([FX-7](spec/16-first-contact.md#fx-7)(2),
+  (7)). A party that sees every message 1 and has a faster path to the
+  responder can use up those answers before the genuine copies arrive:
+  the dial ends with "no answer", and the secret may be used again
+  ([FX-13](spec/16-first-contact.md#fx-13)(1)).
 - **Roaming trusts the seal, not the source**: the peer address moves only
   on an authenticated, fresh Data packet, never on a handshake packet
   ([SE-6](spec/07-session.md#se-6)), and it gets at most 3 times what it
@@ -179,6 +251,17 @@ back, the dial times out, and the responder logs a WARN (target
 - **KEM family: no application data goes to an unproven peer.** The
   responder sends nothing before confirmation, and the initiator's dial
   resolves only after message 2 proved the responder.
+- **First contact**: the transport keys and both static keys depend on
+  the first encapsulation, which only the initiator's ephemeral key
+  decapsulates, once, so a later leak of the secret or of either static
+  key does not open a recorded handshake or session; message 1 carries no
+  payload ([FX-13](spec/16-first-contact.md#fx-13)(5)). Neither side
+  delivers data before its proof, the initiator at message 4, the
+  responder at confirmation ([FX-9](spec/16-first-contact.md#fx-9)(2)).
+  The initiator erases the secret when it sends message 3, the responder
+  when the window ends at the latest; by the end of its window or dial
+  each side has erased every Noise state, and the session's keys unless
+  they went to the connection ([FX-12](spec/16-first-contact.md#fx-12)).
 - **The epoch ratchet is not healing.** Every 65 536 packets a direction
   applies Noise's Rekey ([SE-1](spec/07-session.md#se-1)), a public
   function: whoever holds one epoch's key computes every later one. Fresh
@@ -216,7 +299,9 @@ back, the dial times out, and the responder logs a WARN (target
   ([RC-7](spec/12-recovery.md#rc-7)).
 - Traffic analysis is out of scope: no padding, cleartext header fields.
 - No persistence: nothing survives a process restart, and only the
-  timestamp guard outlives a connection (15 s).
+  timestamp guard outlives a connection (15 s). The application must
+  mark a first-contact secret it keeps across a restart as used, durably,
+  before message 3 ([FX-9](spec/16-first-contact.md#fx-9)(8)).
 - No address discovery, relay or NAT traversal protocol
   ([HOW-6](how-it-works.md#how-6)).
 - Replacement is not paced: a key holder can replace its own connection as
@@ -228,6 +313,10 @@ back, the dial times out, and the responder logs a WARN (target
   `MLKEM768`/`MLKEM1024` name tokens are unofficial; `skem`'s
   MixKeyAndHash is outside the paper's proof; pqIKpsk1 and hiss's
   own-freshness rule have no proof; identity hiding is not analysed.
+- First contact: pqXXpsk1 is not a pattern of the PQNoise paper, has no
+  published security proof, and its identity hiding is not analysed
+  ([FX-3](spec/16-first-contact.md#fx-3)(7),
+  [FX-13](spec/16-first-contact.md#fx-13)(9)).
 - SHA384 suites follow a rule outside the Noise specification and
   interoperate only with implementations making the same choice
   ([NZ-4](spec/03-noise.md#nz-4)).

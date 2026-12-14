@@ -16,8 +16,9 @@
 //!    before trusting the key the handshake delivered. When a hash of the
 //!    responder's static key can travel with the secret, the initiator uses
 //!    `dial_checked` instead and compares at least 128 bits of that hash in
-//!    the check; this example has no hash function at hand, so it uses
-//!    `dial`.
+//!    the check. This example uses `dial` to stay short; the first-contact
+//!    guide (docs/first-contact.md, FXG-5) shows `dial_checked` with a
+//!    BLAKE2b hash from the prelude.
 //! 3. The initiator then dials the responder's ordinary endpoint with the
 //!    key it learned, and one message is echoed.
 use std::rc::Rc;
