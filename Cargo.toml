@@ -105,10 +105,11 @@ first-contact = []
 hiss = { version = "0.5.4" }
 
 # Keyed BLAKE2b for mac1 ONLY (the DoS gate: the raw primitive that keys a
-# cheap tag off the recipient's public static so a garbage flood is dropped
-# before any curve/DH work; docs/spec/02-mac1.md). Taken from cryptoxide
-# DIRECTLY — NOT via `hiss::noise::*` — and pinned to EXACTLY the range hiss
-# uses (`>=0.6.9, <0.7`, verified against hiss 0.5.4's Cargo.toml).
+# cheap tag off the recipient's public static, or on a first-contact endpoint
+# off its secret, so a garbage flood is dropped before any curve, KEM or AEAD
+# work; docs/spec/02-mac1.md, docs/spec/16-first-contact.md FX-6). Taken from
+# cryptoxide DIRECTLY — NOT via `hiss::noise::*` — and pinned to EXACTLY the
+# range hiss uses (`>=0.6.9, <0.7`, verified against hiss 0.5.4's Cargo.toml).
 # `default-features = false, features = ["blake2"]` is the minimal surface:
 # only the `Blake2b`/keyed-`Blake2b` primitive, none of cryptoxide's other
 # ciphers or KDFs. No RustCrypto for any slither cryptography.
@@ -458,4 +459,10 @@ required-features = ["first-contact"]
 # with the first-contact suite's four messages.
 [[test]]
 name = "spec_transcripts_first_contact"
+required-features = ["first-contact"]
+
+# The first-contact wire pins: TV-12 recomputed from the chapter text, and the
+# released wire constants (docs/spec/15-test-vectors.md, TV-12).
+[[test]]
+name = "golden_wire_first_contact"
 required-features = ["first-contact"]

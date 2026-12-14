@@ -28,7 +28,10 @@
 //!
 //! This module is behind the `first-contact` feature, off by default.
 
+mod deferred;
 mod suite;
 
+#[doc(hidden)]
+pub use self::deferred::{DeferredError, DeferredProvider};
 #[doc(hidden)]
 pub use self::suite::{FirstContactSteps, FirstContactSuite};

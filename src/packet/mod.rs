@@ -54,6 +54,13 @@ pub(crate) mod kem_gate;
 pub(crate) mod kem_handshake;
 pub(crate) mod kem_suite;
 
+// The first-contact profile's wire: crate-private, behind its feature, and
+// never called from the DH or KEM paths.
+#[cfg(feature = "first-contact")]
+// Used by the first-contact cores.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod first_contact;
+
 #[cfg(test)]
 mod golden_vectors;
 #[cfg(test)]

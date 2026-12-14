@@ -40,6 +40,10 @@ use crate::packet::SessionKeys;
 ///
 /// It has no `Channel` or `Handshake` supertrait on purpose: a first-contact
 /// suite is not admissible to an ordinary endpoint (FX-1(1)).
+///
+/// The trait is implemented only by `first_contact_channel!`, which checks
+/// the lengths and fragment counts at compile time; a hand-written
+/// implementation is not supported.
 #[doc(hidden)]
 pub trait FirstContactSuite: SessionKeys<RemoteStatic = <Self::Kem as Curve>::PublicKey> {
     /// The ML-KEM parameter set: `MlKem768` or `MlKem1024`. A first-contact

@@ -1051,7 +1051,8 @@ pub(crate) mod kem {
     // ── Compile-time ties ─────────────────────────────────────────────────
     //
     // The KEM codes take none of the DH family's codes
-    // nor either reservation, sit below the reserved `0x08..` range, and
+    // nor either reservation, sit below `0x08` (where the first-contact
+    // codes `0x08..=0x0b` begin, with `0x0c..` reserved above them), and
     // differ from each other.
     const _: () = assert!(
         PKT_INIT_FRAG != PKT_HANDSHAKE_INIT
@@ -1082,6 +1083,257 @@ pub(crate) mod kem {
     // than the table's capacity.
     const _: () =
         assert!(FRAG_PARTIALS_PER_SOURCE >= 1 && FRAG_PARTIALS_PER_SOURCE <= FRAG_TABLE_CAP);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// The first-contact profile
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The first-contact profile's constants (`docs/spec/16-first-contact.md`):
+/// its four packet types, its mac1 label, its timers and its caps.
+///
+/// A first-contact handshake travels in fragments of the KEM family's two
+/// shapes: an `FX1_FRAG` has the `INIT_FRAG` header (7 bytes, overhead 23)
+/// and `FX2_FRAG` to `FX4_FRAG` the `RESP_FRAG` header (11 bytes, overhead
+/// 27), FX-4. [`VERSION`] and [`PROLOGUE`] are shared; the first-contact
+/// prologue is built from [`PROLOGUE`], not a new value of it (FX-2(4)).
+///
+/// The module and every item in it are crate-private. The lengths and
+/// counts are tied at compile time: each length to the FX-3(4) formula over
+/// hiss's ML-KEM key and ciphertext sizes, each count to
+/// [`frag_count`](crate::packet::frag_count) over that length and its
+/// fragment overhead.
+#[cfg(feature = "first-contact")]
+// Used by the first-contact cores.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod first_contact {
+    use super::{AEAD_TAG_LEN, kem};
+
+    /// Packet type byte of a message-1 fragment (`FX1_FRAG`, first contact).
+    /// Sent by the initiator; admitted only by a first-contact responder.
+    ///
+    /// **Wire.** Spec: CN-2, FX-4.
+    pub(crate) const PKT_FX1_FRAG: u8 = 0x08;
+
+    /// Packet type byte of a message-2 fragment (`FX2_FRAG`, first contact).
+    /// Sent by the responder; admitted only by a first-contact initiator.
+    ///
+    /// **Wire.** Spec: CN-2, FX-4.
+    pub(crate) const PKT_FX2_FRAG: u8 = 0x09;
+
+    /// Packet type byte of a message-3 fragment (`FX3_FRAG`, first contact).
+    /// Sent by the initiator; admitted only by a first-contact responder.
+    ///
+    /// **Wire.** Spec: CN-2, FX-4.
+    pub(crate) const PKT_FX3_FRAG: u8 = 0x0a;
+
+    /// Packet type byte of a message-4 fragment (`FX4_FRAG`, first contact).
+    /// Sent by the responder; admitted only by a first-contact initiator.
+    ///
+    /// **Wire.** Spec: CN-2, FX-4.
+    pub(crate) const PKT_FX4_FRAG: u8 = 0x0b;
+
+    /// The first-contact mac1 key's domain label, 26 bytes: the key is
+    /// `BLAKE2b-256(FX_MAC1_LABEL ‖ secret)`, a 58-byte input. Distinct from
+    /// [`MAC1_LABEL`](super::MAC1_LABEL), so the two keys never coincide.
+    ///
+    /// **Wire.** Spec: CN-2, FX-6.
+    pub(crate) const FX_MAC1_LABEL: &[u8] = b"slither first-contact mac1";
+
+    /// The longest context, in bytes; the shortest is 1. The prologue
+    /// carries the context's length in one byte.
+    ///
+    /// **Wire.** Spec: CN-2, FX-2.
+    pub(crate) const FX_CONTEXT_MAX: usize = 255;
+
+    /// Distinct message 1s a responder answers per window, never refunded;
+    /// also the most failed message 1s it remembers.
+    ///
+    /// **Required (upper bound).** Spec: CN-3, FX-7, FX-11.
+    pub(crate) const FX_ATTEMPTS: usize = 8;
+
+    /// Resends of one stored message 2, per attempt.
+    ///
+    /// **Required (upper bound).** Spec: CN-3, FX-7, FX-11.
+    pub(crate) const FX_DUPLICATE_ANSWERS: usize = 8;
+
+    /// Fresh attempts per dial: at most four message 1s in one dial.
+    ///
+    /// **Required (upper bound).** Spec: CN-3, FX-8, FX-11.
+    pub(crate) const FX_FRESH_ATTEMPTS: usize = 3;
+
+    /// The initiator's first wait between two sends of message 1 or of
+    /// message 3, in milliseconds; the `n`-th wait is this times
+    /// `min(2^n, 8)`.
+    ///
+    /// **Required (lower bound).** Spec: CN-4, FX-8, FX-11.
+    pub(crate) const FX_RESEND_MS: u64 = 250;
+
+    /// How long an answered attempt stays half-open on the responder,
+    /// restarted by each send of its message 2 and ending at the window's
+    /// deadline at the latest; on the initiator, when a fresh attempt falls
+    /// due. Milliseconds.
+    ///
+    /// **Required (lower bound, responder).** Spec: CN-4, FX-7, FX-8,
+    /// FX-11.
+    pub(crate) const FX_HALF_OPEN_MS: u64 = 4_000;
+
+    /// How long the initiator waits for message 4 from its first send of
+    /// message 3, in milliseconds.
+    ///
+    /// **Required (upper bound).** Spec: CN-4, FX-8, FX-11.
+    pub(crate) const FX_MSG4_WAIT_MS: u64 = 2_000;
+
+    /// How long the responder accepts a confirmation from its first send of
+    /// message 4, in milliseconds.
+    ///
+    /// **Required.** Spec: CN-4, FX-7, FX-11.
+    pub(crate) const FX_CONFIRM_LIFETIME_MS: u64 = 4_000;
+
+    /// How long the initiator waits for its confirmation to be acknowledged
+    /// from the moment message 4 is read, in milliseconds.
+    ///
+    /// **Required (lower bound).** Spec: CN-4, FX-8, FX-11.
+    pub(crate) const FX_CONFIRM_WAIT_MS: u64 = 6_000;
+
+    /// The longest window or dial, in seconds, from the opening of the
+    /// window or the start of the dial.
+    ///
+    /// **Required (upper bound).** Spec: CN-4, FX-7, FX-8, FX-11.
+    pub(crate) const FX_WINDOW_MAX_S: u64 = 120;
+
+    /// The most partial messages a first-contact responder's reassembly
+    /// table holds at once (message-1 partials; and message-3 partials per
+    /// attempt).
+    ///
+    /// **Local.** Spec: FX-7.
+    // Used by the first-contact responder core. A local value: no test
+    // pins it, so the test build needs the allowance too.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) const FX_PARTIALS_CAP: usize = 16;
+
+    /// Bytes of message 1 on ML-KEM-768. **Wire.** Spec: CN-2, FX-3.
+    pub(crate) const MLKEM768_FX_MSG1_LEN: usize = 1200;
+    /// Bytes of message 2 on ML-KEM-768. **Wire.** Spec: CN-2, FX-3.
+    pub(crate) const MLKEM768_FX_MSG2_LEN: usize = 2304;
+    /// Bytes of message 3 on ML-KEM-768. **Wire.** Spec: CN-2, FX-3.
+    pub(crate) const MLKEM768_FX_MSG3_LEN: usize = 2320;
+    /// Bytes of message 4 on ML-KEM-768. **Wire.** Spec: CN-2, FX-3.
+    pub(crate) const MLKEM768_FX_MSG4_LEN: usize = 1120;
+
+    /// Bytes of message 1 on ML-KEM-1024. **Wire.** Spec: CN-2, FX-3.
+    pub(crate) const MLKEM1024_FX_MSG1_LEN: usize = 1584;
+    /// Bytes of message 2 on ML-KEM-1024. **Wire.** Spec: CN-2, FX-3.
+    pub(crate) const MLKEM1024_FX_MSG2_LEN: usize = 3168;
+    /// Bytes of message 3 on ML-KEM-1024. **Wire.** Spec: CN-2, FX-3.
+    pub(crate) const MLKEM1024_FX_MSG3_LEN: usize = 3184;
+    /// Bytes of message 4 on ML-KEM-1024. **Wire.** Spec: CN-2, FX-3.
+    pub(crate) const MLKEM1024_FX_MSG4_LEN: usize = 1600;
+
+    /// `FX1_FRAG`s per message 1 on ML-KEM-768. **Wire.** Spec: CN-2, FX-5.
+    pub(crate) const MLKEM768_FX1_FRAG_COUNT: usize = 2;
+    /// `FX2_FRAG`s per message 2 on ML-KEM-768. **Wire.** Spec: CN-2, FX-5.
+    pub(crate) const MLKEM768_FX2_FRAG_COUNT: usize = 2;
+    /// `FX3_FRAG`s per message 3 on ML-KEM-768. **Wire.** Spec: CN-2, FX-5.
+    pub(crate) const MLKEM768_FX3_FRAG_COUNT: usize = 2;
+    /// `FX4_FRAG`s per message 4 on ML-KEM-768: one, complete on arrival.
+    /// **Wire.** Spec: CN-2, FX-5.
+    pub(crate) const MLKEM768_FX4_FRAG_COUNT: usize = 1;
+
+    /// `FX1_FRAG`s per message 1 on ML-KEM-1024. **Wire.** Spec: CN-2, FX-5.
+    pub(crate) const MLKEM1024_FX1_FRAG_COUNT: usize = 2;
+    /// `FX2_FRAG`s per message 2 on ML-KEM-1024. **Wire.** Spec: CN-2, FX-5.
+    pub(crate) const MLKEM1024_FX2_FRAG_COUNT: usize = 3;
+    /// `FX3_FRAG`s per message 3 on ML-KEM-1024. **Wire.** Spec: CN-2, FX-5.
+    pub(crate) const MLKEM1024_FX3_FRAG_COUNT: usize = 3;
+    /// `FX4_FRAG`s per message 4 on ML-KEM-1024. **Wire.** Spec: CN-2, FX-5.
+    pub(crate) const MLKEM1024_FX4_FRAG_COUNT: usize = 2;
+
+    // ── Compile-time ties ─────────────────────────────────────────────────
+    //
+    // The four codes are 0x08 to 0x0b in message order, above every code of
+    // the DH and KEM families.
+    const _: () = assert!(
+        PKT_FX1_FRAG == kem::PKT_RESP_FRAG + 1
+            && PKT_FX2_FRAG == PKT_FX1_FRAG + 1
+            && PKT_FX3_FRAG == PKT_FX2_FRAG + 1
+            && PKT_FX4_FRAG == PKT_FX3_FRAG + 1
+    );
+
+    // The label is a different string from the static-keyed mac1's.
+    const _: () = assert!(FX_MAC1_LABEL.len() == 26);
+    const _: () = assert!(FX_MAC1_LABEL.len() != super::MAC1_LABEL.len());
+
+    // The context's length travels in one byte.
+    const _: () = assert!(FX_CONTEXT_MAX == u8::MAX as usize);
+
+    // The responder answers at least one message 1 per allowed fresh
+    // attempt, and one for the first (FX-11(1)).
+    const _: () = assert!(FX_ATTEMPTS > FX_FRESH_ATTEMPTS);
+
+    // The lengths are FX-3(4)'s formulas over hiss's sizes, with a 16-byte
+    // tag: message 1 `PK + 16`, message 2 `CT + (PK + 16) + 16`, message 3
+    // `(CT + 16) + (PK + 16) + 16`, message 4 `(CT + 16) + 16`.
+    const fn msg_lens(pk: usize, ct: usize) -> [usize; 4] {
+        let tag = AEAD_TAG_LEN;
+        [
+            pk + tag,
+            ct + (pk + tag) + tag,
+            (ct + tag) + (pk + tag) + tag,
+            (ct + tag) + tag,
+        ]
+    }
+    const MLKEM768_LENS: [usize; 4] = msg_lens(
+        <hiss::noise::MlKem768 as hiss::curve::Curve>::PUBLIC_KEY_SIZE,
+        <hiss::noise::MlKem768 as hiss::curve::KemCurve>::CIPHERTEXT_SIZE,
+    );
+    const MLKEM1024_LENS: [usize; 4] = msg_lens(
+        <hiss::noise::MlKem1024 as hiss::curve::Curve>::PUBLIC_KEY_SIZE,
+        <hiss::noise::MlKem1024 as hiss::curve::KemCurve>::CIPHERTEXT_SIZE,
+    );
+    const _: () = assert!(
+        MLKEM768_FX_MSG1_LEN == MLKEM768_LENS[0]
+            && MLKEM768_FX_MSG2_LEN == MLKEM768_LENS[1]
+            && MLKEM768_FX_MSG3_LEN == MLKEM768_LENS[2]
+            && MLKEM768_FX_MSG4_LEN == MLKEM768_LENS[3]
+    );
+    const _: () = assert!(
+        MLKEM1024_FX_MSG1_LEN == MLKEM1024_LENS[0]
+            && MLKEM1024_FX_MSG2_LEN == MLKEM1024_LENS[1]
+            && MLKEM1024_FX_MSG3_LEN == MLKEM1024_LENS[2]
+            && MLKEM1024_FX_MSG4_LEN == MLKEM1024_LENS[3]
+    );
+
+    // Each count is the fewest fragments that fit `MAX_DATAGRAM` (FX-5(1)):
+    // `FX1_FRAG` at the `INIT_FRAG` overhead, the other three at the
+    // `RESP_FRAG` overhead.
+    const _: () = {
+        use crate::packet::frag_count;
+        assert!(
+            frag_count(MLKEM768_FX_MSG1_LEN, kem::INIT_FRAG_OVERHEAD) == MLKEM768_FX1_FRAG_COUNT
+        );
+        assert!(
+            frag_count(MLKEM768_FX_MSG2_LEN, kem::RESP_FRAG_OVERHEAD) == MLKEM768_FX2_FRAG_COUNT
+        );
+        assert!(
+            frag_count(MLKEM768_FX_MSG3_LEN, kem::RESP_FRAG_OVERHEAD) == MLKEM768_FX3_FRAG_COUNT
+        );
+        assert!(
+            frag_count(MLKEM768_FX_MSG4_LEN, kem::RESP_FRAG_OVERHEAD) == MLKEM768_FX4_FRAG_COUNT
+        );
+        assert!(
+            frag_count(MLKEM1024_FX_MSG1_LEN, kem::INIT_FRAG_OVERHEAD) == MLKEM1024_FX1_FRAG_COUNT
+        );
+        assert!(
+            frag_count(MLKEM1024_FX_MSG2_LEN, kem::RESP_FRAG_OVERHEAD) == MLKEM1024_FX2_FRAG_COUNT
+        );
+        assert!(
+            frag_count(MLKEM1024_FX_MSG3_LEN, kem::RESP_FRAG_OVERHEAD) == MLKEM1024_FX3_FRAG_COUNT
+        );
+        assert!(
+            frag_count(MLKEM1024_FX_MSG4_LEN, kem::RESP_FRAG_OVERHEAD) == MLKEM1024_FX4_FRAG_COUNT
+        );
+    };
 }
 
 #[cfg(test)]
