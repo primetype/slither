@@ -1207,9 +1207,6 @@ pub(crate) mod first_contact {
     /// attempt).
     ///
     /// **Local.** Spec: FX-7.
-    // Used by the first-contact responder core. A local value: no test
-    // pins it, so the test build needs the allowance too.
-    #[cfg_attr(test, allow(dead_code))]
     pub(crate) const FX_PARTIALS_CAP: usize = 16;
 
     /// Bytes of message 1 on ML-KEM-768. **Wire.** Spec: CN-2, FX-3.

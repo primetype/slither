@@ -25,10 +25,13 @@ use crate::packet::frag_count;
 #[cfg(test)]
 mod test_identity;
 #[cfg(test)]
+mod tests_responder;
+#[cfg(test)]
 mod tests_shared;
 
+mod responder;
+
 // INTEGRATION: uncommented by the integrator
-// mod responder;
 // mod initiator;
 
 /// One item of a first-contact core's drain.
