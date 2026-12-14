@@ -103,7 +103,9 @@ impl<C: SessionKeys> Connection<C> {
     /// open resolved on the internal route) is not an `Install`: the
     /// dial's id, because only the endpoint holds the confirming record
     /// that connection's window must mark.
-    pub(super) fn install_kem_attempt(&mut self, now: Instant, ev: Install<C>) {
+    ///
+    /// Also reached by the first-contact initiator, whose suite is not a Channel.
+    pub(crate) fn install_kem_attempt(&mut self, now: Instant, ev: Install<C>) {
         debug_assert!(
             ev.role == crate::core::Role::Initiator,
             "an Install into a KEM dial's connection is one of its own attempts"
