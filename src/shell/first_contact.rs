@@ -1365,6 +1365,11 @@ impl std::error::Error for ListenError {}
 ///
 /// [`secret_spent`](Self::secret_spent) says whether the secret may be used
 /// again.
+///
+/// The enum and its variants with a field are `#[non_exhaustive]`: match a
+/// variant with `..` after the field, as in `DialError::NoAnswer { local, .. }`,
+/// and keep a wildcard arm; [`secret_spent`](Self::secret_spent) answers
+/// for an outcome the arm does not name.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialError {
@@ -1378,6 +1383,7 @@ pub enum DialError {
     /// `true`, the deadline can pass before message 3 is sent, or writing
     /// message 3 can fail locally and no later attempt reach it (FX-8(11),
     /// FX-8(16)). Clear a mark made inside the check then.
+    #[non_exhaustive]
     NoAnswer {
         /// Whether the failure that used up the last attempt was our own
         /// identity, key store or random generator (FX-8(16)), or the
@@ -1393,6 +1399,7 @@ pub enum DialError {
     /// "no proof": message 3 was sent and the responder was not proven: no
     /// valid message 4 within 2 000 ms, or a cancel after message 3
     /// (FX-8(9), FX-8(10), FX-8(15)). The secret is spent.
+    #[non_exhaustive]
     NoProof {
         /// Whether our own identity or key store failed after message 3
         /// was sent (FX-8(16)), or the endpoint's task stopped abnormally
@@ -1406,6 +1413,7 @@ pub enum DialError {
     /// A cancel that comes after the dial established but before its
     /// [`Connection`] was collected also reports this: the connection is
     /// closed, and the secret is spent.
+    #[non_exhaustive]
     Unconfirmed {
         /// Whether the endpoint itself ended the confirmation (FX-8(16)): in
         /// this version only when its task stopped abnormally (see
@@ -1645,3 +1653,6 @@ impl<F: SessionKeys> fmt::Debug for Dialling<F> {
 
 #[cfg(test)]
 mod key_check_tests;
+
+#[cfg(test)]
+mod outcome_tests;

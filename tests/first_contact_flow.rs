@@ -394,7 +394,7 @@ async fn exchange<S: SessionKeys + 'static>(name: &str, a: &Connection<S>, b: &C
 }
 
 fn is_no_answer(e: &DialError, want_local: bool) -> bool {
-    matches!(e, DialError::NoAnswer { local } if *local == want_local)
+    matches!(e, DialError::NoAnswer { local, .. } if *local == want_local)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -925,7 +925,7 @@ async fn lost_message_4_ends_no_proof_and_unconfirmed() {
             Err(e) => e,
         };
         assert!(
-            matches!(err, DialError::NoProof { local: false }),
+            matches!(err, DialError::NoProof { local: false, .. }),
             "outcome {err:?}"
         );
         assert!(
@@ -1020,7 +1020,7 @@ async fn lost_confirmation_answer_ends_unconfirmed_and_connected() {
             Err(e) => e,
         };
         assert!(
-            matches!(err, DialError::Unconfirmed { local: false }),
+            matches!(err, DialError::Unconfirmed { local: false, .. }),
             "outcome {err:?}"
         );
         assert!(err.secret_spent(), "after message 4 the secret is spent");
@@ -1463,28 +1463,6 @@ async fn listen_outside_a_local_set_panics() {
     let _ = s768::fc(&s768::identity(SEED_R), w, SECRET, CONTEXT, RNG_R).listen(ms(60_000));
 }
 
-// FX-8(12): the secret may be used again after "no answer" and "refused" and
-// never after "no proof" or "unconfirmed", whatever `local` says. Broken: a
-// table that marks "no answer" spent, or reads `local` as reusability.
-#[test]
-fn secret_spent_follows_the_outcome() {
-    for local in [false, true] {
-        assert!(
-            !DialError::NoAnswer { local }.secret_spent(),
-            "no answer, local {local}"
-        );
-        assert!(
-            DialError::NoProof { local }.secret_spent(),
-            "no proof, local {local}"
-        );
-        assert!(
-            DialError::Unconfirmed { local }.secret_spent(),
-            "unconfirmed, local {local}"
-        );
-    }
-    assert!(!DialError::Refused.secret_spent(), "refused");
-}
-
 // FX-7(14), FX-8(12): the three error types are errors with a message of their own.
 // Broken: a missing Display or Error impl, or an empty message.
 #[test]
@@ -1496,7 +1474,6 @@ fn the_error_types_display_and_are_errors() {
         error(SetupError::WindowTooLong),
         error(SetupError::DeadTimeoutTooShort),
         error(DialError::Refused),
-        error(DialError::NoProof { local: false }),
     ] {
         assert!(!text.is_empty());
     }
@@ -1586,9 +1563,15 @@ async fn cancel_reports_the_state_it_ended_and_is_silent() {
             );
             let err = dialling.cancel();
             let (want, spent) = match stage {
-                FX1 => (matches!(err, DialError::NoAnswer { local: false }), false),
-                FX3 => (matches!(err, DialError::NoProof { local: false }), true),
-                _ => (matches!(err, DialError::Unconfirmed { local: false }), true),
+                FX1 => (
+                    matches!(err, DialError::NoAnswer { local: false, .. }),
+                    false,
+                ),
+                FX3 => (matches!(err, DialError::NoProof { local: false, .. }), true),
+                _ => (
+                    matches!(err, DialError::Unconfirmed { local: false, .. }),
+                    true,
+                ),
             };
             assert!(want, "stage {stage:#04x}: outcome {err:?}");
             assert_eq!(
@@ -2251,7 +2234,7 @@ async fn a_cancel_after_the_outcome_was_collected_reports_that_outcome() {
         let conn_i = got_i.expect("the dial ends established");
         let after = dialling.cancel();
         assert!(
-            matches!(after, DialError::Unconfirmed { local: false }),
+            matches!(after, DialError::Unconfirmed { local: false, .. }),
             "the cancel reported {after:?}"
         );
         assert!(after.secret_spent());
@@ -2315,7 +2298,7 @@ async fn an_abnormal_stop_reports_whether_the_window_was_spent() {
         Ok(_) => panic!("the dial cannot establish once its task is gone"),
         Err(e) => {
             assert!(
-                matches!(e, DialError::Unconfirmed { local: true }),
+                matches!(e, DialError::Unconfirmed { local: true, .. }),
                 "a confirming dial stopped abnormally: {e:?}"
             );
             assert!(e.secret_spent());

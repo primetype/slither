@@ -422,7 +422,7 @@ async fn each_endpoint_drops_the_other_familys_handshake() {
         match bounded(t0, "fx to ordinary", fx_to_ord).await {
             Ok(_) => panic!("an ordinary endpoint must not complete first contact"),
             Err(e) => assert!(
-                matches!(e, DialError::NoAnswer { local: false }),
+                matches!(e, DialError::NoAnswer { local: false, .. }),
                 "outcome {e:?}"
             ),
         }
@@ -464,7 +464,7 @@ async fn each_endpoint_drops_the_other_familys_handshake() {
         match bounded(t0, "fx with RESP_FRAGs", fx_dial).await {
             Ok(_) => panic!("nobody answers"),
             Err(e) => assert!(
-                matches!(e, DialError::NoAnswer { local: false }),
+                matches!(e, DialError::NoAnswer { local: false, .. }),
                 "outcome {e:?}"
             ),
         }

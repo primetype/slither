@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   local }, Refused, NoProof { local }, Unconfirmed { local }}` and
   `DialError::secret_spent()`, which decides whether a mark made in the key
   check is kept: "no answer" sent no message 3, whatever the check answered.
+  The enums are `#[non_exhaustive]`, and so are the `DialError` variants that
+  carry `local`: match them with `..`.
 - `impl Identity for Rc<I>` (with the feature): one static ML-KEM key serves an
   ordinary KEM endpoint and a first-contact endpoint at once.
 - `examples/first_contact.rs`: both roles on localhost, then an ordinary dial to

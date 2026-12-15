@@ -472,7 +472,7 @@ async fn the_key_check_is_dropped_when_the_dial_gets_no_answer() {
             Err(e) => e,
         };
         assert!(
-            matches!(err, DialError::NoAnswer { local: false }),
+            matches!(err, DialError::NoAnswer { local: false, .. }),
             "outcome {err:?}"
         );
         assert_eq!(t0.elapsed(), ms(5_000), "the dial ends at its deadline");
@@ -594,7 +594,7 @@ async fn a_key_check_that_panics_ends_the_dial_with_no_answer() {
             Err(e) => e,
         };
         assert!(
-            matches!(err, DialError::NoAnswer { local: true }),
+            matches!(err, DialError::NoAnswer { local: true, .. }),
             "outcome {err:?}"
         );
         assert!(!err.secret_spent(), "no message 3: the secret is not spent");
@@ -638,7 +638,7 @@ async fn a_cancelled_dial_drops_its_key_check_when_the_task_stops() {
         tokio::time::sleep(ms(1_000)).await;
         let err = dialling.cancel();
         assert!(
-            matches!(err, DialError::NoAnswer { local: false }),
+            matches!(err, DialError::NoAnswer { local: false, .. }),
             "outcome {err:?}"
         );
         assert!(!err.secret_spent(), "no message 3: the secret is not spent");
@@ -707,7 +707,7 @@ async fn a_cancel_from_inside_the_key_check_sends_no_message_3() {
 
         let err = outcome.borrow_mut().take().expect("the cancel's outcome");
         assert!(
-            matches!(err, DialError::NoAnswer { local: false }),
+            matches!(err, DialError::NoAnswer { local: false, .. }),
             "outcome {err:?}"
         );
         assert!(!err.secret_spent(), "no message 3: the secret is not spent");
@@ -789,7 +789,7 @@ async fn an_accepted_key_check_then_no_answer_leaves_the_secret_usable() {
             "a message 3 was attempted and failed"
         );
         assert!(
-            matches!(err, DialError::NoAnswer { local: true }),
+            matches!(err, DialError::NoAnswer { local: true, .. }),
             "outcome {err:?}"
         );
         assert!(
@@ -1125,7 +1125,7 @@ async fn an_unconfirmed_window_is_spent() {
         match got_i {
             Ok(_) => panic!("no message 4 arrived: the dial must not establish"),
             Err(e) => assert!(
-                matches!(e, DialError::NoProof { local: false }),
+                matches!(e, DialError::NoProof { local: false, .. }),
                 "dial outcome {e:?}"
             ),
         }

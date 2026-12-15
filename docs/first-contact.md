@@ -449,14 +449,15 @@ reached it ([FX-8](spec/16-first-contact.md#fx-8)(11), (16)): the secret
 is not spent. `secret_spent()` is the outcome, and it decides over a mark
 your application made in the check ([FXG-7](#fxg-7) item 3).
 
-All three enums are `#[non_exhaustive]`: keep a wildcard arm. One arm per
-outcome:
+All three enums are `#[non_exhaustive]`: keep a wildcard arm. So are the
+`DialError` variants that carry `local`: match them with `..` after the
+field, since a later version may add one. One arm per outcome:
 
 ```rust
 fn next_step(error: DialError) -> &'static str {
     match error {
-        DialError::NoAnswer { local: true } => "fix the local failure, then dial again with the same secret",
-        DialError::NoAnswer { local: false } => "dial again with the same secret, while the window may be open",
+        DialError::NoAnswer { local: true, .. } => "fix the local failure, then dial again with the same secret",
+        DialError::NoAnswer { local: false, .. } => "dial again with the same secret, while the window may be open",
         DialError::Refused => "check the carried hash; a new window and a new secret are safer",
         DialError::NoProof { .. } | DialError::Unconfirmed { .. } => "secret spent: ask for a new window",
         other if other.secret_spent() => "secret spent: ask for a new window",
