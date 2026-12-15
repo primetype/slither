@@ -18,7 +18,7 @@
 //! says which: `inmem/stream[chacha]` beside `inmem/stream[aesgcm]`.
 //!
 //! **Nothing on the wire moves between them.** Both suites are P-256
-//! (`PK = 65`) and both AEADs tag 16 bytes, so §2.3's four derived sizes —
+//! (`PK = 65`) and both AEADs tag 16 bytes, so the four derived sizes —
 //! `MSG1_LEN`, `MSG2_LEN`, `INIT_PACKET_LEN`, `RESP_PACKET_LEN` — come out
 //! identical, and so does `MAX_DATAGRAM_PAYLOAD`. The two arms of a pair
 //! therefore move the same payload in the same number of packets, and the
@@ -71,7 +71,7 @@
 //! # Why the numbers move
 //!
 //! Every figure here is single-threaded by construction: the shell is one
-//! `!Send` actor (§16.3) and **both** endpoints run on the same
+//! `!Send` actor and **both** endpoints run on the same
 //! current-thread runtime inside one `LocalSet`. A loopback figure of `N`
 //! MiB/s therefore means the CPU carried `N` MiB/s of application payload
 //! while also doing the *peer's* receive work. It is not comparable to a
@@ -105,17 +105,12 @@ use tokio::task::LocalSet;
 /// `ReferenceSuite` already occupies that name inside the library, and a
 /// second declaration here would collide with itself if this file ever
 /// grew a third suite.
-///
-/// `AesGcm` joined `slither::prelude` by ruling 279 (this bench predates
-/// it by an hour — it originally named the type through `hiss` directly,
-/// under ruling 278's then-closed list), so it now uses the prelude, the
-/// one blessed spelling.
 mod aes_suite {
     use slither::prelude::{AesGcm, Blake2b, P256};
 
     slither::channel! {
-        /// `Noise_IK_P256_AESGCM_BLAKE2b` — §12.4's AEAD in place of
-        /// §12.3's, everything else held still.
+        /// `Noise_IK_P256_AESGCM_BLAKE2b` — AES-256-GCM in place of
+        /// ChaCha20-Poly1305, everything else held still.
         pub BenchAesSuite<P256, AesGcm, Blake2b>;
     }
 }
@@ -137,7 +132,7 @@ use aes_suite::BenchAesSuite;
 /// `Psk = ()` restricts this to `channel!` suites. The fixture dials with
 /// `connect()` and admits with `authenticate()`, both of which carry that
 /// bound; a `channel_psk!` suite would need a key threaded through the
-/// fixture, and the pattern is not what this benchmark varies (ruling 280).
+/// fixture, and the pattern is not what this benchmark varies.
 trait BenchSuite:
     Handshake<Curve = P256, Psk = ()>
     + slither::packet::HandshakeSteps<slither::identity::SoftwareProvider>
@@ -318,7 +313,7 @@ impl Report {
 // ══════════════════════════════════════════════════════════════════════
 // STREAM I/O HELPERS
 //
-// `write` and `read` are the §16.2 verbs and both are partial: `write`
+// `write` and `read` are the stream verbs and both are partial: `write`
 // returns how many bytes it took, `read` returns `Ok(None)` at end of
 // stream and `Ok(Some(n))` otherwise. A benchmark that ignored either
 // would measure a shorter transfer than it reported.
@@ -481,13 +476,12 @@ impl<S: BenchSuite> BenchPair<S> {
         (endpoint, public_static)
     }
 
-    /// Dial `a` → `b` and climb §6.2's staged accept, returning both
+    /// Dial `a` → `b` and climb the staged accept, returning both
     /// connections.
     ///
     /// The single-ladder shape rather than `Pair::establish`'s loop: that
-    /// loop exists so a **lost msg2** can be re-offered as a fresh `Intro`
-    /// (§5.5, ruling 252), and this fabric runs `FlakyPolicy::perfect()`
-    /// throughout — on a loss-free wire `Pair::establish` also runs exactly
+    /// loop exists so a **lost msg2** can be re-offered as a fresh `Intro`,
+    /// and this fabric runs `FlakyPolicy::perfect()` throughout — on a loss-free wire `Pair::establish` also runs exactly
     /// one ladder. It is the same shape `loopback_pair` uses for the same
     /// reason.
     async fn establish(&self) -> (Connection<S>, Connection<S>) {
@@ -557,7 +551,7 @@ async fn loopback_pair<S: BenchSuite>() -> (
     let (ca, cb) = tokio::join!(dial, accept);
 
     // The endpoints are returned so the caller keeps them alive: dropping
-    // the last handle of an endpoint stops its driver (§16.3), which would
+    // the last handle of an endpoint stops its driver, which would
     // stall the benchmark rather than fail it.
     (ep_a, ep_b, ca, cb)
 }
@@ -819,8 +813,8 @@ fn bench_inmem_stream_rtt(rt: &Runtime) -> Report {
 
 /// Unreliable datagrams — the `send_datagram` / `recv_datagram` path.
 ///
-/// Reports the delivery ratio rather than asserting one. §18.1 makes this
-/// path lossy by design and both queues are 64 deep, so a dropped datagram
+/// Reports the delivery ratio rather than asserting one. This
+/// path is lossy by design and both queues are 64 deep, so a dropped datagram
 /// is correct behaviour and an `unwrap` on the receiver would turn it into
 /// a hang.
 fn bench_inmem_datagram<S: BenchSuite>(rt: &Runtime, name: &'static str) -> Report {
@@ -852,7 +846,7 @@ fn bench_inmem_datagram<S: BenchSuite>(rt: &Runtime, name: &'static str) -> Repo
                     match tokio::time::timeout(DATAGRAM_IDLE, cb.recv_datagram()).await {
                         Ok(Ok(_)) => got += 1,
                         // Idle: the rest of this batch was dropped, which
-                        // §18.1 permits. Stop rather than wait again.
+                        // is permitted. Stop rather than wait again.
                         Err(_) => break,
                         Ok(Err(e)) => panic!("connection lost mid-benchmark: {e}"),
                     }
@@ -932,7 +926,7 @@ fn bench_inmem_message(rt: &Runtime) -> Report {
     }
 }
 
-/// Full connection establishment: the §6.2 staged accept and its 4-DH
+/// Full connection establishment: the staged accept and its 4-DH
 /// ladder, over the kernel-free fabric.
 ///
 /// **What is inside the measurement**: two endpoint constructions (each

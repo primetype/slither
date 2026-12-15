@@ -1,67 +1,42 @@
-//! **Split-timer loopback latency probe — the named next measurement for
-//! round 41 audit item 3.1.**
+//! **Round-trip latency of unreliable datagrams over loopback UDP, split into
+//! its parts.**
 //!
-//! `.spec-v2-clean-slate/round41-H-audit-triage.md` §3.1 triaged an anomaly
-//! from the pre-ratification audit: over real loopback UDP, a run of 1000
-//! sequential unpipelined datagram round trips reported
+//! Over real loopback UDP, a run of sequential, unpipelined 64-byte round
+//! trips has a median of tens of microseconds and can show a 99th percentile
+//! far above it. This probe says where the tail comes from: the handle call,
+//! the driver's wake-up, the `send_to` system call, or everything after it.
+//! The same traffic on tokio's paused clock shows no delay at all, so a tail
+//! seen here is system-call or scheduling time, not a protocol timer.
 //!
-//! ```text
-//! PHASE_C_OK n=1000 p50_us=131 p99_us=22105 min_us=41 max_us=86094   (release)
-//! ```
-//!
-//! — a p50 of 131 µs with a p99 of **22 ms**, two orders of magnitude apart.
-//! The paused-clock twin (`audit/C-liveness.md`'s E8) found handle→wire and
-//! wire→parked-recv both **0 virtual ns** over 760 round trips, which
-//! eliminates a protocol-internal cause: no core or driver timer inserts the
-//! delay. It cannot speak to real syscall or scheduler cost, which the paused
-//! clock does not model. The triage's classification is INVESTIGATE-LATER and
-//! its decision rule is:
-//!
-//! > p99 of `t1−t0` ≈ 22 ms indicts the send path; p99 of `t2−t1` ≈ 22 ms with
-//! > `t1−t0` in microseconds indicts wake/scheduling and closes the item as
-//! > "not slither".
-//!
-//! The original harness was uncommitted scratch and is gone. This is its
-//! replacement, and it is committed.
-//!
-//! # Why there are five series and not two
+//! # The five series
 //!
 //! [`Connection::send_datagram`](slither::shell::Connection::send_datagram) **is not
-//! `async` and performs no syscall**: it bound-checks the payload against
-//! §11.4, pushes into §11.3's send queue, marks the connection dirty, and
-//! returns. The `send_to` syscall happens later, on the driver's next turn.
+//! `async` and performs no system call**: it checks the payload's size, pushes
+//! it into the send queue, marks the connection dirty, and returns. The
+//! `send_to` call happens later, on the driver's next turn. Timing the handle
+//! call alone therefore says nothing about the send path, so the probe also
+//! wraps endpoint A's socket in [`TimedWire`], an application-supplied
+//! [`Wire`] that times every `send_to`:
 //!
-//! So `t1 − t0` is an enqueue *by construction*, and the decision rule's first
-//! branch cannot fire however slow the send path is — the two-way split can
-//! only ever land on the second branch, which makes it an unfalsifiable test
-//! of the hypothesis it was written to settle.
-//!
-//! This harness therefore also wraps endpoint A's socket in [`TimedWire`], an
-//! application-supplied [`Wire`] (§16.3 normative property 1 — "the
-//! application supplies it") that times every `send_to`. That splits what
-//! `t2 − t1` lumps together:
-//!
-//! | Series | Interval | What a tall p99 here would indict |
+//! | Series | Interval | What a tall p99 here points to |
 //! |---|---|---|
-//! | `send_call` | `t0` → `t1` | the handle call — enqueue only |
-//! | `wire_dispatch` | `t1` → first `send_to` **entry** | driver wake + drain: tokio/OS scheduling |
+//! | `send_call` | `t0` → `t1` | the handle call (enqueue only) |
+//! | `wire_dispatch` | `t1` → first `send_to` **entry** | driver wake and drain: tokio or OS scheduling |
 //! | `wire_syscall` | that `send_to` entry → exit | **the send path**, measured directly |
 //! | `reply_wait` | `t1` → `t2` | everything downstream of the handle |
-//! | `total` | `t0` → `t2` | continuity with the 131 µs / 22105 µs figures |
+//! | `total` | `t0` → `t2` | the whole round trip |
 //!
-//! `wire_dispatch` and `wire_syscall` are a strict prefix of `reply_wait`, so
-//! the five decompose the tail rather than merely halving it. **No production
-//! code is instrumented**: `Wire` is a public seam and `TimedWire` lives here.
+//! `wire_dispatch` and `wire_syscall` are a strict prefix of `reply_wait`.
+//! **No library code is instrumented**: `Wire` is a public seam and
+//! `TimedWire` lives here.
 //!
-//! # Topology — deliberately D's, not a better one
+//! # Topology
 //!
 //! One process, **one current-thread runtime inside one `LocalSet`
 //! (`block_on`), both endpoints on that single OS thread**, two real
-//! `tokio::net::UdpSocket`s on `127.0.0.1:0`, real unpaused clock. That is
-//! what D measured and the anomaly is a property of that arrangement: when the
-//! one thread is not scheduled, *both* drivers stall together, which presents
-//! as low CPU (blocked, not spinning). Splitting the endpoints across threads
-//! would be a different experiment and would not be comparable.
+//! `tokio::net::UdpSocket`s on `127.0.0.1:0`, the real clock. When the one
+//! thread is not scheduled, *both* drivers stall together. Endpoints on
+//! separate threads would be a different experiment.
 //!
 //! # Running it
 //!
@@ -69,9 +44,7 @@
 //! cargo run --release --example audit_udp
 //! ```
 //!
-//! Release, always: the triage records that the debug tail is *worse*
-//! (`p99_us=63424`), which is evidence about the same phenomenon and not a
-//! second one, but the numbers to compare against are the release numbers.
+//! Always in release: a debug build has a longer tail.
 //!
 //! It prints one machine-greppable line per series:
 //!
@@ -80,15 +53,11 @@
 //! ```
 //!
 //! The nanosecond fields are there because two of the five series are
-//! expected to be sub-microsecond, where a microsecond figure of `0` reports
-//! nothing.
+//! expected to be below a microsecond, where a microsecond figure of `0`
+//! reports nothing.
 //!
-//! # This is a measurement, not a gate
-//!
-//! Nothing here asserts a bound. The tail it exists to characterise is a
-//! property of the machine it runs on, and a threshold would be a flake on
-//! any loaded host. The verdict is written up in
-//! `.spec-v2-clean-slate/round41-N-p99-split.md`.
+//! Nothing here asserts a bound: the tail is a property of the machine it
+//! runs on.
 
 use std::cell::RefCell;
 use std::net::SocketAddr;
@@ -104,17 +73,14 @@ use slither::prelude::*;
 // SIZING
 // ══════════════════════════════════════════════════════════════════════
 
-/// Timed round trips. D's original count, kept exactly so the `total`
-/// series is comparable percentile for percentile.
+/// Timed round trips.
 const ITERATIONS: usize = 1000;
 
 /// Discarded round trips before timing starts.
 ///
-/// D's phase C ran after phases A and B, so it was warm; a cold phase C
-/// would differ from the number being reproduced for reasons that have
-/// nothing to do with the anomaly. Fifty is enough to fault in the send and
-/// receive paths and to let the connection leave its initial congestion
-/// state, and small enough to cost under 10 ms.
+/// Fifty is enough to fault in the send and receive paths and to let the
+/// connection leave its initial congestion state, and small enough to cost
+/// under 10 ms.
 const WARMUP: usize = 50;
 
 /// Datagram payload. Small: this is a latency probe, one datagram is one
@@ -125,10 +91,9 @@ const PAYLOAD: usize = 64;
 
 /// How long to wait for an echo before declaring the run broken.
 ///
-/// §11.1 promises no delivery, so a lost datagram is legal and would
-/// otherwise hang `recv_datagram` forever — a stall that reads as a hang
-/// rather than as a result. Five seconds is ~57× the worst single round
-/// trip on record (86 ms) and far below any plausible run time.
+/// Datagrams are unreliable, so a lost one is legal and would otherwise
+/// hang `recv_datagram` forever. Five seconds is far above any plausible
+/// loopback round trip.
 const ECHO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The identity type. `SoftwareIdentity` rather than
@@ -162,7 +127,7 @@ struct SendSpan {
 /// every `send_to`.
 ///
 /// `Rc<RefCell<_>>` and not a lock: the driver is a single `!Send` actor
-/// (§16.3) and this runs on its thread, so there is no contention to
+/// and this runs on its thread, so there is no contention to
 /// synchronise and a lock would add cost to the very path being measured.
 /// The borrow is held across no `.await`.
 struct TimedWire {
@@ -247,7 +212,7 @@ impl Series {
 /// instrumented.
 ///
 /// Both endpoints are returned so the caller keeps them alive: dropping the
-/// last handle of an endpoint stops its driver (§16.3), which would stall
+/// last handle of an endpoint stops its driver, which would stall
 /// the probe rather than fail it.
 async fn loopback_pair() -> (
     Endpoint<Id>,
@@ -308,7 +273,7 @@ async fn loopback_pair() -> (
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// PHASE C
+// THE ROUND TRIP
 // ══════════════════════════════════════════════════════════════════════
 
 /// One round trip: send, wait for the echo, check it is the right one.
@@ -334,7 +299,7 @@ async fn round_trip(
         .unwrap_or_else(|_| {
             panic!(
                 "no echo for datagram {seq} within {ECHO_TIMEOUT:?} — \
-                 §11.1 permits the loss, but on loopback it means the run is broken"
+                 datagrams may be lost, but on loopback it means the run is broken"
             )
         })
         .expect("the connection outlived the probe");
@@ -403,7 +368,7 @@ fn length_histogram(lengths: &[usize]) -> String {
 }
 
 fn main() {
-    println!("audit_udp — round 41 item 3.1, the split-timer loopback probe");
+    println!("audit_udp: datagram round trips over loopback UDP, split into their parts");
     println!(
         "  iterations={ITERATIONS} warmup={WARMUP} payload={PAYLOAD}B \
          topology=one-thread/one-LocalSet/two-real-UDP-sockets"
@@ -418,7 +383,7 @@ fn main() {
         // sharing is the topology under test, not a shortcut.
         let echo = tokio::task::spawn_local(async move {
             while let Ok(datagram) = cb.recv_datagram().await {
-                // §11.1 promises nothing, so a full send queue dropping the
+                // Delivery is not promised, so a full send queue dropping the
                 // oldest is legal; the sender's lockstep assert is what
                 // would catch it mattering.
                 let _ = cb.send_datagram(&datagram);
@@ -471,7 +436,7 @@ fn main() {
             length_histogram(&matched_lengths),
         );
         println!(
-            "PHASE_C_DONE iterations={ITERATIONS} wall_ms={}",
+            "DONE iterations={ITERATIONS} wall_ms={}",
             elapsed.as_millis(),
         );
 

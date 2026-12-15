@@ -21,8 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       # Two axes. OS: the suite runs almost entirely on the in-memory
-      # FlakyWire, but one test drives a real UDP loopback socket, and the
-      # maintainer develops on macOS — cover both kernels. Features:
+      # FlakyWire, but one test drives a real UDP loopback socket — cover
+      # both kernels. Features:
       # none is on by default; `--all-features` turns on every one
       # (`test-util`, `sink`, `codec`, `tower`, `first-contact`), so it
       # runs the tests that require them, and it compiles the `testutil`
@@ -52,9 +52,8 @@ jobs:
   test-release:
     # The release-profile leg of the gate table. Not a duplicate of the
     # matrix above: two tests are `#[ignore]`d in debug because they are
-    # slow there (ruling 251) and run ONLY under `--release` — one of them
-    # is S23, a story-acceptance test. Without this job they never run in
-    # CI at all. One OS is enough: the release profile exercises the
+    # slow there and run ONLY under `--release`. Without this job they
+    # never run in CI at all. One OS is enough: the release profile exercises the
     # optimizer, not the kernel; the debug matrix covers both kernels.
     name: "test (release · all features)"
     if: ${{ github.event.workflow_run.conclusion == 'success' }}

@@ -44,7 +44,7 @@ jobs:
       - run: cargo build --all-features --all-targets
 
   wasm:
-    # Ruling 277: the lib — including `test-util`'s in-memory FlakyWire —
+    # The lib — including `test-util`'s in-memory FlakyWire —
     # compiles for wasm32-wasip1 (tokio/net is target-gated, the UdpSocket
     # Wire impl cfg'd out on wasm). Lib-only on purpose: tests and examples
     # legitimately need tokio/net, so no `--all-targets` here.
@@ -88,12 +88,10 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   features:
-    # **[RATIFIED 2026/08/18 — ruling 259(vii)]** One cheap leg per feature,
-    # in isolation. `clippy-doc` above builds only the two extreme points of
-    # the lattice — all-off (`cargo test`, no `-D warnings`) and all-on
-    # (`--all-features`) — and ruling 246's defect lived at an interior
-    # point: `Connection::clone_handle` was dead code with `tower` off, and
-    # no gate compiled a combination in which it warned.
+    # One cheap leg per feature, in isolation. `clippy-doc` above builds only
+    # `--all-features`, and the default build runs without `-D warnings`, so
+    # code that is dead in one feature combination (a method only the `tower`
+    # adapter calls, for example) fails neither.
     #
     # Curated, not a power set: `default = []`, so each single feature is
     # exactly one interior point, and those five are where a `cfg` mistake
@@ -102,7 +100,7 @@ jobs:
     #
     # **`clippy`, not `cargo check`.** The class this exists to catch is a
     # *warning* — `dead_code` — and `cargo check` exits 0 on warnings, so a
-    # check-only job would have been green on ruling 246's tree. `clippy
+    # check-only job would stay green on dead code. `clippy
     # -- -D warnings` scopes the denial to slither itself, unlike
     # `RUSTFLAGS`, which would fail on a dependency's warnings.
     #

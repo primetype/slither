@@ -4,7 +4,7 @@
 //! matrix cell. It exists to answer a question the crate could not previously
 //! answer with numbers: *where does a Noise-over-UDP userspace transport stand
 //! against the kernel's own reliable stream, on the same host, with the same
-//! CPU budget?* — and, since ruling 259(viii) landed
+//! CPU budget?* — and, with
 //! [`Config::with_flow_windows`](slither::config::Config::with_flow_windows), *what
 //! does raising the flow-control windows actually buy on a path with delay?*
 //!
@@ -15,10 +15,10 @@
 //!
 //! | | slither | raw TCP |
 //! |---|---|---|
-//! | Segment on the wire | ~1200 B datagram (§3.1 packet + AEAD tag) | up to 64 KiB, loopback MTU |
+//! | Segment on the wire | ~1200 B datagram (packet header + AEAD tag) | up to 64 KiB, loopback MTU |
 //! | Per-byte crypto | ChaCha20-Poly1305 seal **and** open, in this process | none |
 //! | Framing, acks, recovery | userspace, this thread | kernel, and not on this thread |
-//! | Both endpoints | one OS thread, by construction (§16.3's `!Send` actor) | one OS thread for the *userspace* half only |
+//! | Both endpoints | one OS thread, by construction (the `!Send` actor) | one OS thread for the *userspace* half only |
 //!
 //! The last row is the one that is easiest to forget. This harness runs
 //! **both** protocol endpoints on one current-thread runtime inside one
@@ -117,15 +117,14 @@
 //!
 //! - TCP's slow start and its receive-buffer autotuning both need several RTTs.
 //! - slither's congestion window starts at `INITIAL_WINDOW` and grows.
-//! - **A configured window raise is not instantaneous.** §10.2's initial values
-//!   are never sent, so a peer assumes the ratified constants until a credit
+//! - **A configured window raise is not instantaneous.** The initial values
+//!   are never sent, so a peer assumes the default constants until a credit
 //!   frame says otherwise. The connection-level raise rides the first packet
 //!   the connection sends (`Connection::connecting`), but the *stream*-level
 //!   raise is taken on the **first STREAM frame the peer sends on that stream**
-//!   (`Streams::on_stream`, ruling 259(viii)) — not at open, because
-//!   `pack_control` runs before the STREAM fill and §8.4 would make the frame
-//!   inert. So the raise reaches the sender about one RTT into the transfer. A
-//!   cell that started counting at byte zero would charge the raised
+//!   — not at open, because a credit frame for a stream the peer has not seen
+//!   yet has no effect. So the raise reaches the sender about one RTT into the
+//!   transfer. A cell that started counting at byte zero would charge the raised
 //!   configuration for the window it was in the act of leaving.
 //!
 //! # TCP socket settings
@@ -157,14 +156,13 @@
 //! ```
 //!
 //! `p99`/`p999` are `-` where the sample count cannot support them (every bulk
-//! cell: five samples have no 99th percentile, and pretending otherwise would
-//! be the defect working rule 9 warns about).
+//! cell: five samples have no 99th percentile).
 //!
 //! # This is a measurement, not a gate
 //!
 //! Nothing here asserts a bound. Every figure is a property of the host it ran
-//! on, and a threshold would be a flake on any loaded machine. The measured
-//! write-up lives in `.spec-v2-clean-slate/bench-vs-tcp-2026-08.md`.
+//! on, and a threshold would be a flake on any loaded machine. Measured
+//! figures are in `docs/performance.md`.
 
 use std::cell::{Cell, RefCell};
 use std::net::SocketAddr;
@@ -245,19 +243,18 @@ const MUX_STREAMS: [usize; 3] = [1, 4, 16];
 /// `window / RTT`, so 8 MiB caps that cell at 80 MiB/s — comfortably above
 /// what one thread carrying both endpoints plus the AEAD can produce, so the
 /// window stops being the binding constraint and the CPU becomes it. The
-/// ratified default caps the same cell at `256 KiB / 100 ms` = **2.5 MiB/s**.
+/// default caps the same cell at `256 KiB / 100 ms` = **2.5 MiB/s**.
 const RAISED_STREAM: u64 = 8 << 20;
 
 /// Raised connection window: twice the stream window, so a single stream is
 /// never gated by the connection ledger and the multiplexing cells have
-/// headroom. §17.5's shape makes this a deliberate purchase — 16 MiB of
-/// receive commitment per live connection.
+/// headroom, at the price of 16 MiB of receive commitment per live connection.
 const RAISED_CONN: u64 = 16 << 20;
 
 /// The window ladder the `sweep` scenario walks on clean loopback.
 ///
 /// It exists because the first run of `bulk` produced a result no arithmetic
-/// predicts: raising the pair from the ratified default to 8 MiB / 16 MiB made
+/// predicts: raising the pair from the default to 8 MiB / 16 MiB made
 /// a zero-RTT single-stream transfer **slower**, not faster. A two-point
 /// comparison cannot tell a cliff from a slope, and neither can name the
 /// mechanism; the ladder plus the wire counters ([`WireCounters`]) can.
@@ -328,7 +325,7 @@ impl Row {
         let mut s = self.samples.clone();
         s.sort_by(f64::total_cmp);
         let p = |q: f64| format!("{:.*}", self.prec, percentile(&s, q));
-        // Working rule 9: a 99th percentile over five samples is the maximum
+        // A 99th percentile over five samples is the maximum
         // wearing a different name. Print the honest dash instead.
         let tail = |q: f64, need: usize| {
             if s.len() >= need {
@@ -681,10 +678,7 @@ struct BulkState {
     ///
     /// **`done` is set only by the meter, so a cell whose connection dies
     /// never sets it.** Every task that watches `done` must watch this too or
-    /// it idles forever: round 42 spent six minutes at 0 % CPU watching a
-    /// `while !done.get()` loop whose connection had been killed by a
-    /// `PROTOCOL_VIOLATION` ten seconds in, and the failure presented as a
-    /// hang rather than as the protocol error it was.
+    /// it idles forever, and a protocol error would present as a hang.
     failure: Rc<RefCell<Option<String>>>,
     /// `(sender, receiver)` counters, absent for the TCP cells where the wire
     /// belongs to the kernel and no seam is available.
@@ -805,7 +799,7 @@ impl BulkState {
     /// the timed section delivered. `None` when there is no seam to read.
     ///
     /// - `amp` — sender wire bytes ÷ payload bytes. At rest this is a little
-    ///   over 1 (§3.1 header, AEAD tag, frame headers); well above it means
+    ///   over 1 (packet header, AEAD tag, frame headers); well above it means
     ///   the same payload was put on the wire more than once.
     /// - `loss` — 1 − (datagrams the receiver's socket saw ÷ datagrams the
     ///   sender's socket emitted). The relay does not drop, so a non-zero value
@@ -851,10 +845,10 @@ struct Windows {
     label: &'static str,
 }
 
-/// The ratified constants: 256 KiB per stream, 1 MiB per connection.
+/// The default windows: 256 KiB per stream, 1 MiB per connection.
 ///
-/// Named through `constants` rather than written out, so a ratification that
-/// moved either value would move this benchmark's baseline with it rather than
+/// Named through `constants` rather than written out, so a change
+/// to either value would move this benchmark's baseline with it rather than
 /// silently reporting a raise as a default.
 const WINDOWS_DEFAULT: Windows = Windows {
     stream: slither::constants::INITIAL_MAX_STREAM_DATA,
@@ -871,8 +865,8 @@ const WINDOWS_RAISED: Windows = Windows {
 
 impl Windows {
     /// `with_flow_windows` even for the default pair: the call is legal at
-    /// exactly the ratified values and produces the identical `Config` (the
-    /// one-shot announcement is armed only on `window > ratified`), so one code
+    /// exactly the default values and produces the identical `Config` (the
+    /// one-shot announcement is armed only on `window > default`), so one code
     /// path covers the whole ladder.
     fn config(self) -> Config {
         Config::new()
@@ -887,7 +881,7 @@ impl Windows {
 
 /// Datagram and byte counts observed at one endpoint's [`Wire`] seam.
 ///
-/// `Cell` and not an atomic: the driver is a single `!Send` actor (§16.3) and
+/// `Cell` and not an atomic: the driver is a single `!Send` actor and
 /// these run on its thread, so there is nothing to synchronise and a lock would
 /// add cost to the path being measured. `examples/audit_udp.rs` establishes the
 /// same shape for the same reason.
@@ -912,8 +906,8 @@ impl WireCounters {
 
 /// A `tokio::net::UdpSocket` that counts what crosses it.
 ///
-/// **No production code is instrumented**: `Wire` is a public seam (§16.3
-/// normative property 1 — *"the application supplies it"*) and this lives here.
+/// **No production code is instrumented**: `Wire` is a public seam, supplied by the
+/// application, and this lives here.
 /// It exists to make one question answerable by measurement rather than
 /// argument: when a configuration change moves throughput, is the wire carrying
 /// *more bytes for the same payload* (retransmission) or the *same bytes more
@@ -947,7 +941,7 @@ impl Wire for CountingWire {
 }
 
 /// One established slither connection over real UDP, plus the endpoints that
-/// must stay alive to keep its drivers running (§16.3: dropping an endpoint's
+/// must stay alive to keep its drivers running (dropping an endpoint's
 /// last handle stops its driver, which would stall a cell rather than fail it).
 struct SlitherLink {
     _ep_a: Endpoint<Id>,
@@ -1041,7 +1035,7 @@ async fn slither_link(
 }
 
 /// Write every byte of `buf`, looping over partial writes; `false` once the
-/// stream can take no more. `write` is a partial verb (§16.4) and a benchmark
+/// stream can take no more. `write` is a partial verb and a benchmark
 /// that ignored that would move less than it reported.
 /// The error is **carried out**, not discarded: it is the diagnosis a dead
 /// cell reports, and swallowing it is what made a `PROTOCOL_VIOLATION` look
@@ -1063,9 +1057,9 @@ async fn write_all(tx: &mut SendStream<ReferenceSuite>, buf: &[u8]) -> Result<()
 /// Each stream is primed with one byte: `open_uni` allocates the id locally and
 /// the peer only learns the stream exists when a frame carrying it arrives, so
 /// `accept_uni` would otherwise never resolve. The priming byte is also what
-/// makes the peer's configured stream-window raise reachable — §8.4 makes a
-/// MAX_STREAM_DATA for a stream the receiver has not seen inert, so the raise
-/// is announced on the first STREAM frame and not at open.
+/// makes the peer's configured stream-window raise reachable: a
+/// MAX_STREAM_DATA for a stream the receiver has not seen has no effect, so the
+/// raise is announced on the first STREAM frame and not at open.
 async fn uni_streams(
     ca: &Conn,
     cb: &Conn,
@@ -1328,14 +1322,14 @@ async fn tcp_establish_once(relay: Option<(&Relay, Duration)>) -> Duration {
 ///
 /// Datagrams and not a stream: this is the latency of the packet layer, and a
 /// stream would add reassembly and ack-driven wakeups that the bulk scenarios
-/// already measure. §11.1 promises no delivery, so the echo is checked against
+/// already measure. Delivery is not promised, so the echo is checked against
 /// the request rather than merely counted — a lost datagram would otherwise be
 /// silently replaced by the next one and report a shorter interval.
 async fn slither_pingpong(relay: Option<(&Relay, Duration)>) -> Vec<f64> {
     // Destructured rather than borrowed: `Connection` is not `Clone`, and the
     // echo peer has to *own* `cb` to outlive this frame. `_ep_a`/`_ep_b` stay
     // bound for the whole probe — dropping an endpoint's last handle stops its
-    // driver (§16.3), which would stall the ping-pong rather than fail it.
+    // driver, which would stall the ping-pong rather than fail it.
     let SlitherLink {
         _ep_a,
         _ep_b,
