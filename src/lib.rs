@@ -183,7 +183,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! slither = "0.5"
+//! slither = "0.6"
 //! # The suite macros expand to absolute `::hiss::…` paths, so your crate
 //! # must depend on hiss directly, on the same minor line.
 //! hiss = "0.5.4"
@@ -485,7 +485,7 @@ pub use crate::core::{Dir, StreamId, Timestamp};
 ///
 /// ```toml
 /// [dependencies]
-/// slither = "0.5"
+/// slither = "0.6"
 /// hiss = "0.5.4"
 /// ```
 ///

@@ -458,7 +458,7 @@ const fn append(out: &mut [u8; PROTOCOL_NAME_CAP], mut len: usize, src: &[u8]) -
 ///
 /// ```toml
 /// [dependencies]
-/// slither = "0.5"
+/// slither = "0.6"
 /// hiss = "0.5.4"   # required, see below
 /// ```
 ///
