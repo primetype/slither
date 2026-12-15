@@ -169,7 +169,7 @@ fn trace_guard_replay(id: IntroId) {
         target: "slither::policy",
         event = "guard_replay",
         ?id,
-        "an authenticated initiation failed §17.1's timestamp guard"
+        "an authenticated initiation failed the timestamp guard"
     );
 }
 
@@ -515,7 +515,7 @@ impl<I: Identity> Endpoint<I> {
                 }
                 Ok(claimed)
             }
-            // KEM arm, built by slice SG2; unreached since slice S5.
+            // KEM arm, built by slice SG2.
             // A KEM suite's read dispatches to `read_kem_claim` above,
             // before this `match`, so a KEM claim never arrives here.
             // Kept as the fail-closed refusal: were it reached, the entry
@@ -910,7 +910,7 @@ impl<I: Identity> Endpoint<I> {
                     .intros
                     .get(*x)
                     .is_some_and(|e| e.park_order() > seq_c && !e.is_read())),
-            "W3: every candidate is UNREAD and newer than every READ entry from the peer"
+            "every candidate is UNREAD and newer than every READ entry from the peer"
         );
 
         // ── The walk, newest first ─────────────────────────────────────
@@ -1033,7 +1033,7 @@ impl<I: Identity> Endpoint<I> {
                 debug_assert!(false, "the candidate list names present entries");
                 return Candidate::Passed;
             };
-            debug_assert!(!entry.is_read(), "W3: candidates are UNREAD");
+            debug_assert!(!entry.is_read(), "candidates are UNREAD");
             match &entry.state {
                 ChainState::Parked => Some(entry.msg1.clone()),
                 // An UNREAD eager-demoted entry: its claim is cached, 0 DH.
@@ -1173,11 +1173,11 @@ impl<I: Identity> Endpoint<I> {
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
-            // KEM arm, built by slice SG2; unreached since slice S5.
+            // KEM arm, built by slice SG2.
             // A KEM suite's `authenticate` dispatches to `authenticate_kem`
             // at its entry, so `prove` never runs on one. Kept as the
             // fail-closed refusal: a KEM payload is still the claimed
-            // initiator's word (ruling 291), refused as a failed proof.
+            // initiator's word, refused as a failed proof.
             // Never reached on a DH suite (the sealed family, tied to the
             // curve, makes `KemOnlyOf` uninhabited there).
             ByFamily::Kem(..) => return Proof::TailFailed { tag: false },
@@ -1365,12 +1365,12 @@ impl<I: Identity> Endpoint<I> {
         };
         let transport = match <I::Suite as Handshake>::end_by_family(transport) {
             ByFamily::Dh(transport, _) => transport,
-            // KEM arm, built by slice SG2; unreached since slice S5.
+            // KEM arm, built by slice SG2.
             // A KEM chain is never `Proven` (its final verb is
             // `answer_kem`, and `accept` answers `Stale` on it), so this
             // arm is not reached; no test reaches it. Kept as the
             // fail-closed refusal: a KEM responder ends unconfirmed
-            // (ruling 292), refused as W8's write failure is. Never reached
+            // and is refused as a failed write is. Never reached
             // on a DH suite (the sealed family, tied to the curve, makes
             // `KemOnlyOf` uninhabited there).
             ByFamily::Kem(..) => {
@@ -1435,7 +1435,7 @@ impl<I: Identity> Endpoint<I> {
             entry.guard_pin = None;
             debug_assert!(
                 entry.guard_settled(),
-                "contract G2: a removed chain's provisional record is committed or reverted"
+                "a removed chain's provisional record is committed or reverted"
             );
         }
         // The superseded chain's record is REVERTED and its pin released,
@@ -1516,7 +1516,7 @@ impl<I: Identity> Endpoint<I> {
         };
         debug_assert_eq!(
             entry.conn, old,
-            "§16.1: one connection per static, and this is the one being replaced"
+            "one connection per static, and this is the one being replaced"
         );
         // The guard extension, dated from this connection's death. Armed
         // before the release, for the reason `drop_pending` states.
@@ -1579,7 +1579,7 @@ impl<I: Identity> Endpoint<I> {
         // `greatest` is their maximum.
         debug_assert!(
             self.guard.greatest(peer_key) >= Some(timestamp),
-            "§17.1: `authenticate()` recorded this candidate before `accept()` ran"
+            "`authenticate()` recorded this candidate before `accept()` ran"
         );
         self.record_tiebreak_timestamp(now, dial, peer_key, timestamp);
 
@@ -1595,7 +1595,7 @@ impl<I: Identity> Endpoint<I> {
             }
             debug_assert!(
                 entry.guard_settled(),
-                "contract G2: a removed chain's provisional record is committed or reverted"
+                "a removed chain's provisional record is committed or reverted"
             );
         }
     }

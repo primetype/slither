@@ -286,7 +286,7 @@ pub(crate) fn derive(window: &ReplayWindow, ack_delay_us: u64, room: usize) -> O
     debug_assert_eq!(
         Some(largest),
         window.greatest(),
-        "§12.2: the newest block's top is the window's greatest"
+        "the newest block's top is the window's greatest"
     );
 
     let mut ack = Ack {

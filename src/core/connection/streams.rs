@@ -411,7 +411,7 @@ impl Streams {
         self.role = Some(role);
     }
 
-    /// Ruling 94's accounting, summed across every live receive half.
+    /// The reassembly memory held, summed across every live receive half.
     pub(crate) fn reassembly_capacity(&self) -> u64 {
         self.entries
             .values()
@@ -771,7 +771,7 @@ impl Streams {
             .expect("`locate` returns a ref into the table");
 
         if let Some(tomb) = stream.recv_tomb.as_ref() {
-            // Ruling 93's amendment: the half is gone, arrivals are
+            // The half is gone: arrivals are
             // discarded, and no further credit is consumed — but the
             // stream-level bound still runs against the frozen limit, which
             // is what stops an abandoned half becoming an unbounded sink.
@@ -1360,9 +1360,9 @@ impl Streams {
             final_size,
             error_code = constants::MESSAGE_OVERFLOW,
             "unclaimed uni stream reached MESSAGE_RECV_MAX with no FIN; \
-             resetting it (§9.8) — this connection is consuming uni streams \
+             resetting it — this connection is consuming uni streams \
              as messages while the peer is writing one as an incremental \
-             stream (ruling 51's mixing error)"
+             stream"
         );
 
         if let Some(stream) = self.entries.get_mut(&r) {
@@ -1406,7 +1406,7 @@ impl Streams {
         };
 
         if recv.final_size().is_some() {
-            // **Ruling 153's other half, on the receiving side.** A final
+            // A final
             // size makes the stream surfaceable, so it is no longer a
             // candidate however much of the window it consumed — which is
             // what stops a conforming 262 144-byte message being reset the
@@ -1461,7 +1461,7 @@ impl Streams {
         }
     }
 
-    /// Ruling 97's step 1: could the peer have sent this frame at all?
+    /// The first check: could the peer have sent this frame at all?
     fn check_peer_may_send(&self, id: StreamId, role: Role) -> Result<(), Violation> {
         // The peer may send STREAM on any bidi stream, and on a uni stream
         // only if the peer opened it.
@@ -1591,7 +1591,7 @@ impl Streams {
             return;
         };
         if !stream.is_fully_closed() {
-            // Ruling 93's amendment: **not** fully closed, so the watermark
+            // **Not** fully closed, so the watermark
             // does not advance and the index stays in the open set. The
             // per-half tombstone is what makes later frames inert.
             return;

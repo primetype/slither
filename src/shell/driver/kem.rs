@@ -214,7 +214,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         }
         assert!(
             settled,
-            "the shell's drain did not settle in {DRAIN_BOUND} passes (§16.4)"
+            "the shell's drain did not settle in {DRAIN_BOUND} passes"
         );
 
         self.release_dead();

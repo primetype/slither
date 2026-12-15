@@ -121,7 +121,7 @@ impl Datagrams {
 
     /// The one place the bound is written.
     fn push(queue: &mut VecDeque<Vec<u8>>, data: Vec<u8>, bound: usize) -> bool {
-        debug_assert!(bound > 0, "§11.3's queues admit at least one datagram");
+        debug_assert!(bound > 0, "the datagram queues admit at least one datagram");
         let evicted = queue.len() >= bound;
         if evicted {
             queue.pop_front();
@@ -174,6 +174,6 @@ fn trace_drop(queue: &'static str, count: u64) {
         target: "slither::frames",
         queue,
         drops = count,
-        "datagram queue full; oldest evicted (§11.3)"
+        "datagram queue full; oldest evicted"
     );
 }

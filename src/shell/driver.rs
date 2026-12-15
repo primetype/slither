@@ -386,7 +386,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
         }
         assert!(
             settled,
-            "the shell's drain did not settle in {DRAIN_BOUND} passes (§16.4)"
+            "the shell's drain did not settle in {DRAIN_BOUND} passes"
         );
 
         self.release_dead();
@@ -493,9 +493,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                 }
             }
         }
-        panic!(
-            "core::Endpoint::poll_output did not reach Timeout in {DRAIN_BOUND} outputs (§16.4)"
-        );
+        panic!("core::Endpoint::poll_output did not reach Timeout in {DRAIN_BOUND} outputs");
     }
 
     /// Run one mutating verb against a named connection core, and mark it
@@ -548,7 +546,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                 ConnOutput::ToEndpoint(event) => {
                     debug_assert!(
                         matches!(event, ToEndpoint::Retired { .. }),
-                        "§16.4 defines exactly one connection→endpoint event",
+                        "there is exactly one connection→endpoint event",
                     );
                     // The MUST, discharged here and not later.
                     self.shell
@@ -560,9 +558,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                 ConnOutput::Event(event) => self.publish(id, &cell, event),
             }
         }
-        panic!(
-            "core::Connection::poll_output did not reach Timeout in {DRAIN_BOUND} outputs (§16.4)"
-        );
+        panic!("core::Connection::poll_output did not reach Timeout in {DRAIN_BOUND} outputs");
     }
 
     /// Turn a `ConnEvent` into the shell surface it serves.
@@ -730,7 +726,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
                     conn = ?conn,
                     to = %to,
                     %error,
-                    "Wire::send_to failed; the connection is untouched (§16.3, ruling 49)",
+                    "Wire::send_to failed; the connection is untouched",
                 );
             }
         }
@@ -1081,7 +1077,7 @@ impl<I: Identity + 'static, W: Wire> Driver<I, W> {
             )
         });
         let Some((anchor, session_id)) = established else {
-            debug_assert!(false, "§16.4: `accept()` returns an established connection");
+            debug_assert!(false, "`accept()` returns an established connection");
             drop(reply.send(Err(AcceptError::Stale)));
             return;
         };
@@ -1254,7 +1250,7 @@ struct Outgoing {
 /// `assert!` tripping on the third consecutive overdue announce, so this is
 /// a *release* panic message as well as a debug one — it is what an
 /// operator sees, not only what a test matches on.
-const PAST_DEADLINE: &str = "a core announced a deadline in the past — ruling 141's spin class: `sleep_until` \
+const PAST_DEADLINE: &str = "a core announced a deadline in the past: `sleep_until` \
      completes at once, `handle_timeout` re-fires, and the actor spins";
 
 /// `tokio::time::sleep_until`, or a future that never completes.

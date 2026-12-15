@@ -695,7 +695,7 @@ impl<I: Identity, W: Wire> EndpointBuilder<I, W> {
         let wire = self.wire.expect("Endpoint::builder() requires a wire");
         let rng_seed = self.rng_seed.unwrap_or_else(|| {
             let mut seed = [0u8; 32];
-            getrandom::fill(&mut seed).expect("OS entropy for the endpoint RNG (§16.6)");
+            getrandom::fill(&mut seed).expect("OS entropy for the endpoint RNG");
             seed
         });
 

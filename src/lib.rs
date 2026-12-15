@@ -365,7 +365,8 @@
 //!   protocol behaviour.
 //! - `first_contact` (feature `first-contact`): the first-contact
 //!   endpoint, `FirstContact`, which listens or dials once with a shared
-//!   secret and yields one connection and the peer's static key.
+//!   secret and yields one connection and the peer's static key. Its suite
+//!   is declared with `first_contact_channel!`.
 //! - `testutil` (feature `test-util`): an in-memory network (`Network`,
 //!   `FlakyWire`, `FlakyPolicy`) that runs the whole protocol without a
 //!   kernel, deterministic under a caller-supplied seed, plus `Capture`

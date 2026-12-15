@@ -125,7 +125,7 @@ impl Wakers {
     /// permits, rather than a rule a caller has to remember. (tokio's own
     /// wakers only push to a run queue, so the crate's tests cannot reach
     /// the re-entrant case: it is closed by construction.)
-    #[must_use = "the wakers must be woken after the cell borrow ends (§16.8)"]
+    #[must_use = "the wakers must be woken after the cell borrow ends"]
     pub(crate) fn take_all(&mut self) -> Vec<Waker> {
         std::mem::take(&mut self.parked).into_values().collect()
     }
@@ -345,7 +345,7 @@ impl<S: SessionKeys> ConnCell<S> {
     ///
     /// [`blocked_ackers`]: Self::blocked_ackers
     /// [`finished_senders`]: Self::finished_senders
-    #[must_use = "the wakers must be woken after the cell borrow ends (§16.8)"]
+    #[must_use = "the wakers must be woken after the cell borrow ends"]
     pub(crate) fn note_send_finished(&mut self, r: StreamRef) -> Vec<Waker> {
         let Some(wakers) = self.blocked_ackers.get_mut(&r) else {
             return Vec::new();
@@ -367,7 +367,7 @@ impl<S: SessionKeys> ConnCell<S> {
     /// `closed_wakers` is deliberately **not** in here: its caller
     /// ([`conn_events::latch`](super::conn_events::latch)) takes it under the same
     /// borrow, and folding it in would hide which sweep set the latch.
-    #[must_use = "the wakers must be woken after the cell borrow ends (§16.8)"]
+    #[must_use = "the wakers must be woken after the cell borrow ends"]
     pub(crate) fn take_all_stream_wakers(&mut self) -> Vec<Waker> {
         let mut woken = Vec::new();
         for wakers in self.blocked_readers.values_mut() {
@@ -866,7 +866,7 @@ impl<I: Identity> ShellState<I> {
                 other => {
                     debug_assert!(
                         false,
-                        "a handle-side endpoint verb queued an output (§16.4, ruling 90): \
+                        "a handle-side endpoint verb queued an output: \
                          {}",
                         match other {
                             crate::core::EndpointOutput::Transmit(_) => "Transmit",
@@ -881,9 +881,7 @@ impl<I: Identity> ShellState<I> {
                 }
             }
         }
-        panic!(
-            "core::Endpoint::poll_output did not reach Timeout in {HANDLE_DRAIN_BOUND} outputs (§16.4)"
-        );
+        panic!("core::Endpoint::poll_output did not reach Timeout in {HANDLE_DRAIN_BOUND} outputs");
     }
 }
 

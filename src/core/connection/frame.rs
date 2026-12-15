@@ -164,7 +164,7 @@ impl Frame {
     /// the frame table is below 64, so each occupies one byte.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         varint::encode(
-            VarInt::new(self.type_code()).expect("§8.3's type codes are all far below 2⁶² − 1"),
+            VarInt::new(self.type_code()).expect("the frame type codes are all far below 2⁶² − 1"),
             out,
         );
         match self {
@@ -615,7 +615,7 @@ impl Close {
     fn encode_body(&self, out: &mut Vec<u8>) {
         debug_assert!(
             self.reason.len() <= constants::CLOSE_REASON_MAX,
-            "§8.4: a CLOSE this implementation produced must never exceed CLOSE_REASON_MAX"
+            "a CLOSE this implementation produced must never exceed CLOSE_REASON_MAX"
         );
         put_varint(self.code, out);
         put_varint(self.reason.len() as u64, out);
@@ -1083,17 +1083,14 @@ impl Packing {
             frame.encode(&mut out);
         }
         debug_assert_eq!(out.len(), self.used, "encoded_len disagrees with encode");
-        debug_assert!(
-            out.len() <= constants::MAX_PLAINTEXT,
-            "§8.6's per-seal bound"
-        );
+        debug_assert!(out.len() <= constants::MAX_PLAINTEXT, "the per-seal bound");
         out
     }
 
     fn push(&mut self, stage: Stage, frame: Frame) -> bool {
         debug_assert!(
             stage >= self.stage,
-            "§8.5's packing order runs forwards only: {stage:?} after {:?}",
+            "the packing order runs forwards only: {stage:?} after {:?}",
             self.stage
         );
         self.stage = stage;

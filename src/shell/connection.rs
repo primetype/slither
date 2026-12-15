@@ -329,7 +329,7 @@ impl<S: SessionKeys> Connection<S> {
         if cell.core.is_none() {
             debug_assert!(
                 false,
-                "a connection cell held neither a core nor a close reason (§16.3)"
+                "a connection cell held neither a core nor a close reason"
             );
             return Poll::Ready(Err(ConnectionLost::EndpointDropped));
         }
@@ -540,7 +540,7 @@ impl<S: SessionKeys> Connection<S> {
         if cell.core.is_none() {
             debug_assert!(
                 false,
-                "a connection cell held neither a core nor a close reason (§16.3)"
+                "a connection cell held neither a core nor a close reason"
             );
             return Poll::Ready(Err(ConnectionLost::EndpointDropped));
         }
@@ -889,7 +889,7 @@ impl<S: SessionKeys> Connection<S> {
             let Some(core) = cell.core.as_mut() else {
                 debug_assert!(
                     false,
-                    "a connection cell held neither a core nor a close reason (§16.3)"
+                    "a connection cell held neither a core nor a close reason"
                 );
                 return Err(DatagramError::ConnectionLost(
                     ConnectionLost::EndpointDropped,
@@ -952,7 +952,7 @@ impl<S: SessionKeys> Connection<S> {
             let Some(core) = cell.core.as_mut() else {
                 debug_assert!(
                     false,
-                    "a connection cell held neither a core nor a close reason (§16.3)"
+                    "a connection cell held neither a core nor a close reason"
                 );
                 return Poll::Ready(Err(MessageError::ConnectionLost(
                     ConnectionLost::EndpointDropped,
@@ -1017,7 +1017,7 @@ impl<S: SessionKeys> Connection<S> {
                     None if cell.core.is_none() => {
                         debug_assert!(
                             false,
-                            "a connection cell held neither a core nor a close reason (§16.3)"
+                            "a connection cell held neither a core nor a close reason"
                         );
                         Some(Err(ConnectionLost::EndpointDropped))
                     }
@@ -1062,7 +1062,7 @@ impl<S: SessionKeys> Connection<S> {
         if cell.core.is_none() {
             debug_assert!(
                 false,
-                "a connection cell held neither a core nor a close reason (§16.3)"
+                "a connection cell held neither a core nor a close reason"
             );
             return Poll::Ready(Err(ConnectionLost::EndpointDropped));
         }
@@ -1155,7 +1155,7 @@ impl<S: SessionKeys> Connection<S> {
         let Some(core) = cell.core.as_mut() else {
             debug_assert!(
                 false,
-                "a connection cell held neither a core nor a close reason (§16.3)"
+                "a connection cell held neither a core nor a close reason"
             );
             return Poll::Ready(Err(ConnectionLost::EndpointDropped));
         };
@@ -1238,7 +1238,7 @@ impl<S: SessionKeys> Connection<S> {
         if cell.core.is_none() {
             debug_assert!(
                 false,
-                "a connection cell held neither a core nor a close reason (§16.3)"
+                "a connection cell held neither a core nor a close reason"
             );
             return Poll::Ready(Err(ConnectionLost::EndpointDropped));
         }

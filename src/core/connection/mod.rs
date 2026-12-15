@@ -282,7 +282,8 @@ impl AnchorCredit {
     /// with zero credit.
     pub(crate) fn dh<C: crate::packet::Channel>() -> Self {
         if <C::Family as crate::packet::FamilyKind>::IS_KEM {
-            // KEM arm, built by slice S5 (ruling 301's KEM constructor).
+            // KEM arm, built by slice S5.
+            // A KEM connection is armed by its own constructor, never here.
             return Self { init: 0, resp: 0 };
         }
         match (C::INIT_DATAGRAM_LEN, C::RESP_DATAGRAM_LEN) {
@@ -1200,7 +1201,7 @@ impl<C: SessionKeys> Connection<C> {
         debug_assert_eq!(
             written,
             msg.len(),
-            "ruling 150: the credit check above admits the whole payload"
+            "the credit check above admits the whole payload"
         );
         self.streams
             .finish(r)
@@ -2553,11 +2554,11 @@ impl<C: SessionKeys> Connection<C> {
             if ack_packed && !self.ack.is_owed() && packing.frames().len() == 1 {
                 debug_assert!(
                     sent_datagram.is_none(),
-                    "ruling 271: a packed DATAGRAM is a second frame"
+                    "a packed DATAGRAM is a second frame"
                 );
                 debug_assert!(
                     packed.is_empty(),
-                    "ruling 271: a packed STREAM or control frame is a second frame"
+                    "a packed STREAM or control frame is a second frame"
                 );
                 break;
             }
@@ -2666,7 +2667,7 @@ impl<C: SessionKeys> Connection<C> {
             debug_assert_eq!(
                 sealed.datagram.len() as u64,
                 size,
-                "ruling 136: the gate's candidate size is the datagram it admitted"
+                "the gate's candidate size is the datagram it admitted"
             );
             let to = session.established().anchor;
             self.outputs.push_back(ConnOutput::Transmit(Transmit {
@@ -3205,7 +3206,7 @@ impl<C: SessionKeys> Connection<C> {
         debug_assert_eq!(
             sealed.datagram.len() as u64,
             size,
-            "§3.4: the empty plaintext is a 30-byte datagram"
+            "the empty plaintext is a 30-byte datagram"
         );
         let to = session.established().anchor;
         self.outputs.push_back(ConnOutput::Transmit(Transmit {
@@ -3290,7 +3291,7 @@ impl<C: SessionKeys> Connection<C> {
         tracing::debug!(
             target: "slither::policy",
             floor,
-            "the connection is marked contested (§6.4's refusal against a None basis)"
+            "the connection is marked contested"
         );
         // The transmission is a **separate** moment, and on an unvalidated
         // address the budget can hold it, which is the whole of the pending
@@ -3523,7 +3524,7 @@ impl<C: SessionKeys> Connection<C> {
     fn emit_closed(&mut self, lost: ConnectionLost) {
         debug_assert!(
             !self.closed_emitted,
-            "§16.4: a connection dies once, and `Closed` is emitted once"
+            "a connection dies once, and `Closed` is emitted once"
         );
         if self.closed_emitted {
             return;

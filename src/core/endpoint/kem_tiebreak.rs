@@ -222,7 +222,7 @@ impl<I: Identity> Endpoint<I> {
                     target: "slither::policy",
                     event = "kem_tiebreak_no_pending",
                     %src,
-                    "§6.6 found no pending for the dial its probed set named"
+                    "the simultaneous-dial check found no pending for the dial it named"
                 );
                 return;
             };
@@ -370,7 +370,7 @@ impl<I: Identity> Endpoint<I> {
         match row {
             None => session_conn,
             Some((StaticState::Live, old, exempt)) => {
-                debug_assert!(!exempt, "no KEM row carries ruling 37's exemption");
+                debug_assert!(!exempt, "no KEM row carries the guard exemption");
                 let _retired = self.statics.remove(peer_static);
                 // The old connection's key-holder pin, as
                 // `Retired` would release it; the new one is taken after.
@@ -379,7 +379,7 @@ impl<I: Identity> Endpoint<I> {
                 session_conn
             }
             Some((StaticState::Pending, dial, exempt)) => {
-                debug_assert!(!exempt, "no KEM row carries ruling 37's exemption");
+                debug_assert!(!exempt, "no KEM row carries the guard exemption");
                 match route {
                     AnswerRoute::Staged => {
                         self.cancel_pending_losing_tiebreak(now, dial);

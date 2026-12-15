@@ -247,11 +247,11 @@ impl<I: Identity> Endpoint<I> {
                 claimed,
                 mid: Box::new(mid),
             },
-            // KEM arm, built by slice SG2; unreached since slice S7.
-            // A KEM message 1 meets §6.5's hint check and its eager read in
+            // KEM arm, built by slice SG2.
+            // A KEM message 1 meets the hint check and its eager read in
             // `kem_tiebreak.rs`, and a KEM chain is never `Proven`, so
             // `accept`'s walk never reads one here. A KEM claim may be used
-            // only to refuse (ruling 290); it is not carried. Answered as a
+            // only to refuse; it is not carried. Answered as a
             // malformed message 1.
             // Never reached on a DH suite (the sealed family, tied to the
             // curve, makes `KemOnlyOf` uninhabited there).
@@ -382,7 +382,7 @@ impl<I: Identity> Endpoint<I> {
         let ChainState::Claimed { mid, claimed } = state else {
             debug_assert!(
                 false,
-                "§6.5 step 4 runs on the chain `read_identity` has just driven to `Claimed`"
+                "the eager completion runs on the chain `read_identity` has just driven to `Claimed`"
             );
             return;
         };
@@ -391,7 +391,7 @@ impl<I: Identity> Endpoint<I> {
         // the caller's `was_parked` test excluded.
         debug_assert!(
             guard_record.is_none(),
-            "§17.1: a chain intercepted at stage 1 has no provisional record"
+            "a chain intercepted at stage 1 has no provisional record"
         );
 
         // The anchor and the msg2 destination are the **msg1 source**,
@@ -460,7 +460,7 @@ impl<I: Identity> Endpoint<I> {
             let Some(pending) = self.pendings.get(&conn) else {
                 debug_assert!(
                     false,
-                    "§6.5's probed set answers only for statics whose row is \
+                    "the probed set answers only for statics whose row is \
                      `Pending`, and `mint_pending` writes that row and the \
                      pending together"
                 );
@@ -473,7 +473,7 @@ impl<I: Identity> Endpoint<I> {
                     target: "slither::policy",
                     event = "tiebreak_no_pending",
                     %src,
-                    "§6.6 found no pending for the dial its probed set named"
+                    "the simultaneous-dial check found no pending for the dial it named"
                 );
                 return;
             };
@@ -502,9 +502,10 @@ impl<I: Identity> Endpoint<I> {
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
-            // KEM arm, built by slice SG2; unreached since slice S7, whose
-            // KEM route is dispatched at this function's entry.
-            // A KEM payload is still a claim (ruling 291): a
+            // KEM arm, built by slice SG2.
+            // Unreached: the KEM route is dispatched at this function's
+            // entry.
+            // A KEM payload is still a claim: a
             // silent drop, the pending untouched. Never reached on a DH
             // suite (the sealed family, tied to the curve, makes
             // `KemOnlyOf` uninhabited there).
@@ -566,9 +567,10 @@ impl<I: Identity> Endpoint<I> {
         };
         let transport = match <I::Suite as Handshake>::end_by_family(transport) {
             ByFamily::Dh(transport, _) => transport,
-            // KEM arm, built by slice SG2; unreached since slice S7, whose
-            // KEM route is dispatched at this function's entry.
-            // A KEM responder ends unconfirmed (ruling 292): a
+            // KEM arm, built by slice SG2.
+            // Unreached: the KEM route is dispatched at this function's
+            // entry.
+            // A KEM responder ends unconfirmed: a
             // silent drop before anything is committed, the pending
             // untouched. Never reached on a DH suite (the sealed family,
             // tied to the curve, makes `KemOnlyOf` uninhabited there).

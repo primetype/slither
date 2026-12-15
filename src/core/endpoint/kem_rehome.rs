@@ -269,7 +269,7 @@ impl<I: Identity> Endpoint<I> {
                 target: "slither::policy",
                 event = "guard_replay",
                 id = ?x,
-                "a claimed initiation failed §17.1's timestamp guard"
+                "a claimed initiation failed the timestamp guard"
             );
             self.discard_chain(now, x);
             return KemCandidate::Passed;

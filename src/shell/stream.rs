@@ -992,7 +992,7 @@ impl<S: SessionKeys> BiStream<S> {
     /// save a move on a path taken only after a caller's mistake.
     #[expect(
         clippy::result_large_err,
-        reason = "ruling 120 fixes this signature; the `Err` is the returned pair itself"
+        reason = "the `Err` is the returned pair itself"
     )]
     pub fn join(
         send: SendStream<S>,
@@ -1028,7 +1028,7 @@ impl<S: SessionKeys> std::fmt::Debug for BiStream<S> {
 fn no_core() -> ConnectionLost {
     debug_assert!(
         false,
-        "a connection cell held neither a core nor a close reason (§16.3)"
+        "a connection cell held neither a core nor a close reason"
     );
     ConnectionLost::EndpointDropped
 }

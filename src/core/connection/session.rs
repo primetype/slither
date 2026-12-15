@@ -492,7 +492,7 @@ impl<C: SessionKeys> Session<C> {
     ) -> Result<Sealed, SealFailed> {
         debug_assert!(
             plaintext.len() <= constants::MAX_PLAINTEXT,
-            "§8.6: a slither seal is at most MAX_PLAINTEXT + AEAD_TAG_LEN"
+            "a slither seal is at most MAX_PLAINTEXT + AEAD_TAG_LEN"
         );
 
         // ── plan ────────────────────────────────────────────────────────
@@ -537,7 +537,7 @@ impl<C: SessionKeys> Session<C> {
         };
         debug_assert_eq!(
             sealed_at, counter,
-            "§3.4: the counter in the AD must be the one the seal used"
+            "the counter in the AD must be the one the seal used"
         );
         datagram.truncate(header.len() + written);
 

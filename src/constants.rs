@@ -755,8 +755,8 @@ const SHELL_LATENESS_BOUND_MS: u64 = 250;
 
 // ── Identity and versioning ────────────────────────────────────────────
 const _: () = assert!(PROLOGUE.len() == 8);
-const _: () = assert!(PROLOGUE[7] == VERSION); // §5.1 pins the tail
-const _: () = assert!(MAC1_LABEL.len() == 12); // §4.1
+const _: () = assert!(PROLOGUE[7] == VERSION); // the last byte is the version
+const _: () = assert!(MAC1_LABEL.len() == 12);
 
 // ── Suite-derived sizes ───────────────────────────────────────────────
 // The one assertion that reaches outside slither: it pins slither's
@@ -805,7 +805,7 @@ const _: () = assert!(REPLAY_WINDOW.is_multiple_of(64)); // whole u64 words
 const _: () = assert!(MAX_EPOCH_JUMP == hiss::noise::datagram::MAX_EPOCH_JUMP);
 
 // ── Recovery and congestion ───────────────────────────────────────────
-const _: () = assert!(PTO_BACKOFF_CAP == 1 << 3); // the spec writes 2³ [ruling 254]
+const _: () = assert!(PTO_BACKOFF_CAP == 1 << 3); // the specification writes 2³
 const _: () = assert!(INITIAL_WINDOW == 10 * MAX_DATAGRAM as u64); // RFC 9002
 const _: () = assert!(MINIMUM_WINDOW == 2 * MAX_DATAGRAM as u64); // RFC 9002
 const _: () = assert!(MINIMUM_WINDOW < INITIAL_WINDOW);
@@ -824,7 +824,7 @@ const _: () = assert!(K_GRANULARITY_MS <= MAX_ACK_DELAY_MS);
 // else catches: for `PTO_BACKOFF_CAP`, `1u32 << 8` is a legal 256, a
 // multiplier eight times too large on a timer whose only symptom is a
 // probe train that thins.
-const _: () = assert!(REKEY_EPOCH_MSGS == 1 << 16); // §7.7 "65 536 (2¹⁶)"
+const _: () = assert!(REKEY_EPOCH_MSGS == 1 << 16); // 65 536
 
 // A close reply may not be rate-limited more slowly than the linger it
 // runs inside, or the linger would expire with replies still owed.
@@ -852,7 +852,7 @@ const _: () = assert!(
 const _: () = assert!(RETRANSMIT_BASE_MS + RETRANSMIT_JITTER_MAX_MS < HANDSHAKE_GIVEUP_MS);
 const _: () = assert!(INTRO_TTL_MS < HANDSHAKE_GIVEUP_MS);
 const _: () = assert!(PERSISTENT_KEEPALIVE_MIN_MS <= PERSISTENT_KEEPALIVE_DEFAULT_MS);
-const _: () = assert!(PERSISTENT_KEEPALIVE_DEFAULT_MS < DEAD_TIMEOUT_MS); // ruling 40's ceiling
+const _: () = assert!(PERSISTENT_KEEPALIVE_DEFAULT_MS < DEAD_TIMEOUT_MS); // the ceiling is exclusive
 // The valve sits at or above the trigger, or coalescing never happens:
 // `since_ack` reaches both thresholds on the same packet and the pending
 // state is unreachable — silently, and invisibly to everything but a

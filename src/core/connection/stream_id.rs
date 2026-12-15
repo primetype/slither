@@ -99,7 +99,7 @@ impl StreamId {
     pub(crate) fn new(index: u64, dir: Dir, opener: Opener) -> Self {
         debug_assert!(
             index <= INDEX_MAX,
-            "§9.1: the index is 60 bits and §10.4's limit is what bounds it"
+            "the index is 60 bits; the stream limit is what bounds it"
         );
         let dir_bit = match dir {
             Dir::Bi => 0,

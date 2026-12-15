@@ -584,10 +584,10 @@ impl<I: Identity> Endpoint<I> {
         remote_static: PublicKeyOf<I>,
         psk: crate::identity::PskOf<I>,
     ) -> Result<(ConnectionId, Connection<I::Suite>), ConnectError> {
-        // KEM arm, built by slice S6 (the KEM initiator dial). A KEM
-        // message 1 does not fit one datagram (ruling 288) and is sent as
-        // fragments on ruling 297's schedule: the whole dial is
-        // `kem_dial.rs`'s, reached from here before any state is touched.
+        // KEM arm, built by slice S6.
+        // A KEM message 1 does not fit one datagram and is sent as
+        // fragments on its own schedule: the whole dial is `kem_dial.rs`'s,
+        // reached from here before any state is touched.
         if <<I::Suite as crate::packet::Channel>::Family as crate::packet::FamilyKind>::IS_KEM {
             return self.mint_kem_pending(now, remote, remote_static, psk);
         }
@@ -1345,7 +1345,7 @@ impl<I: Identity> Endpoint<I> {
         self.release_chain_guard_state(now, record, pin);
         debug_assert!(
             entry.guard_settled(),
-            "contract G2: a removed chain's provisional record is committed or reverted"
+            "a removed chain's provisional record is committed or reverted"
         );
     }
 

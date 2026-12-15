@@ -902,11 +902,11 @@ macro_rules! __channel_impl {
         //    this equality would fail.
         const _: () = assert!(
             <$name as $crate::packet::Channel>::MSG1_LEN == $mach::MSG1_SIZE,
-            "slither's §2.3 MSG1_LEN disagrees with hiss's computed MSG1_SIZE"
+            "slither's MSG1_LEN disagrees with hiss's computed MSG1_SIZE"
         );
         const _: () = assert!(
             <$name as $crate::packet::Channel>::MSG2_LEN == $mach::MSG2_SIZE,
-            "slither's §2.3 MSG2_LEN disagrees with hiss's computed MSG2_SIZE"
+            "slither's MSG2_LEN disagrees with hiss's computed MSG2_SIZE"
         );
 
         // Neither DH handshake packet may exceed one datagram (the KEM

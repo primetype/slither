@@ -220,7 +220,7 @@ impl Recovery {
         let previous = self.sent.insert(counter, packet);
         debug_assert!(
             previous.is_none(),
-            "§7.1: a counter is sealed once, so the map cannot collide at {counter}"
+            "a counter is sealed once, so the map cannot collide at {counter}"
         );
         self.debug_check_in_flight();
     }
@@ -661,7 +661,7 @@ impl Recovery {
         debug_assert_eq!(
             self.bytes_in_flight,
             self.sent.values().map(|p| p.size).sum::<u64>(),
-            "§14.5: bytes_in_flight is the sum of the map's sizes"
+            "bytes_in_flight is the sum of the map's sizes"
         );
     }
 }

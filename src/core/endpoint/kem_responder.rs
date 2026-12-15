@@ -380,7 +380,7 @@ impl<I: Identity> Endpoint<I> {
                 target: "slither::policy",
                 event = "guard_replay",
                 ?id,
-                "a claimed initiation failed §17.1's timestamp guard"
+                "a claimed initiation failed the timestamp guard"
             );
             // Nothing was written, so nothing is reverted; the Claimed pin
             // is released with the chain.

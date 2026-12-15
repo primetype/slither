@@ -328,10 +328,10 @@ macro_rules! __kem_channel_impl {
             // below instead, which is how a KEM endpoint compiles without
             // evaluating these two.
             const INIT_PACKET_LEN: usize = ::core::panic!(
-                "OPEN (ruling 307): Channel::INIT_PACKET_LEN has no meaning ruled for a KEM suite"
+                "Channel::INIT_PACKET_LEN has no value on a KEM suite: its handshake messages are fragmented"
             );
             const RESP_PACKET_LEN: usize = ::core::panic!(
-                "OPEN (ruling 307): Channel::RESP_PACKET_LEN has no meaning ruled for a KEM suite"
+                "Channel::RESP_PACKET_LEN has no value on a KEM suite: its handshake messages are fragmented"
             );
             // A KEM suite has no classical single-datagram Init or Resp
             // packet; `None` makes the gate drop a 0x01 / 0x02 on a KEM
@@ -361,11 +361,11 @@ macro_rules! __kem_channel_impl {
         // no bytes on the wire" on a `kem_channel_psk!` suite.
         const _: () = assert!(
             <$name as $crate::packet::Channel>::MSG1_LEN == $mach::MSG1_SIZE,
-            "ruling 288's KEM MSG1_LEN disagrees with hiss's computed MSG1_SIZE"
+            "slither's KEM MSG1_LEN disagrees with hiss's computed MSG1_SIZE"
         );
         const _: () = assert!(
             <$name as $crate::packet::Channel>::MSG2_LEN == $mach::MSG2_SIZE,
-            "ruling 288's KEM MSG2_LEN disagrees with hiss's computed MSG2_SIZE"
+            "slither's KEM MSG2_LEN disagrees with hiss's computed MSG2_SIZE"
         );
         // The KEM analogue of `constants.rs`'s classical
         // `AMPLIFICATION_FACTOR × INIT_PACKET_LEN >= RESP_PACKET_LEN`, over
@@ -386,7 +386,7 @@ macro_rules! __kem_channel_impl {
                     + <$name as $crate::packet::KemChannel>::RESP_FRAG_COUNT
                         * $crate::constants::RESP_FRAG_OVERHEAD
                     + $crate::constants::MAX_DATAGRAM,
-            "ruling 301: the KEM arming admits the ACK and the challenge after message 2"
+            "the KEM arming admits the ACK and the challenge after message 2"
         );
         // The tag is 16 bytes on every suite of both families.
         const _: () = assert!(

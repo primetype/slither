@@ -390,7 +390,7 @@ pub enum ConfigError {
     /// A flow-control window below its default. The windows can only be raised:
     /// the memory bound, the message size bound, and the initial window a peer
     /// assumes before any credit frame all rest on the defaults.
-    #[error("a flow-control window below §10.2's ratified initial value")]
+    #[error("a flow-control window below its default")]
     WindowTooSmall,
     /// A flow-control window above `2^62 - 1`, the largest value a varint
     /// carries.

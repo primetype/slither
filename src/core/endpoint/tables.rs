@@ -152,7 +152,7 @@ impl StaticMap {
     pub(crate) fn insert(&mut self, key: Vec<u8>, entry: StaticEntry) {
         debug_assert!(
             !self.entries.contains_key(&key),
-            "§16.1: one session per peer static"
+            "one session per peer static"
         );
         self.entries.insert(key, entry);
     }

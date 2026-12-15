@@ -118,7 +118,7 @@ impl<C: SessionKeys> Connection<C> {
         }
         if self.installed {
             // A new attempt's message 2 implies the old attempt was
-            // abandoned (RD3), whatever order the abandon signal and this
+            // abandoned, whatever order the abandon signal and this
             // install were delivered in.
             self.reset_kem_core();
         }
