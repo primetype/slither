@@ -484,6 +484,10 @@ required-features = ["test-util", "first-contact"]
 name = "first_contact_generic_and_outcomes"
 required-features = ["test-util", "first-contact"]
 
+[[test]]
+name = "first_contact_check_after_message_3"
+required-features = ["test-util", "first-contact"]
+
 # Both first-contact roles on localhost, then an ordinary dial to the
 # learned key (docs/spec/16-first-contact.md).
 [[example]]

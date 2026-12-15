@@ -1642,3 +1642,6 @@ impl<F: SessionKeys> fmt::Debug for Dialling<F> {
         f.debug_struct("Dialling").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod key_check_tests;
