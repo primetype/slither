@@ -695,7 +695,9 @@ Arrivals after the gate, by state:
    is the last at which it runs before that, and an application that
    makes no comparison there marks the secret when the dial starts and
    clears the mark only on "no answer" (with no comparison, "refused"
-   cannot occur).
+   cannot occur). An application that marks the secret at the key check
+   likewise clears the mark only on an outcome reached before any message
+   3 was sent ("no answer" or "refused").
 9. Unless the responder's key passed a key check at message 2
    ([FX-8](#fx-8)(6)), the initiator's application MUST NOT treat the
    responder's static key as the intended peer's before an out-of-band

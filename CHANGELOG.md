@@ -21,12 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `secret`, `context`, `rng_seed`), started by `listen(open_for)`,
   `dial(to, within)` or `dial_checked(to, within, check)`, which checks the
   responder's claimed key before message 3; window and dial at most 120 s.
+  `secret` takes a `Psk` or a `Box<Psk>`. The key check is dropped, with what
+  it captured, once message 3 has been sent or the dial has ended.
+- `first_contact::FirstContactIdentity<F>`: the one bound code generic over the
+  identity writes; met by every identity whose static key is of `F`'s ML-KEM
+  parameter set, and by an `Rc` of one. Sealed.
 - `first_contact::{Listening, Dialling}`: futures resolving to the
   `Connection`; `Listening::close`, `Dialling::cancel` (returns the
   `DialError`).
 - `first_contact::{SetupError, ListenError, DialError}`: `ListenError::{Expired,
-  Unconfirmed}`; `DialError::{NoAnswer { local }, Refused, NoProof { local },
-  Unconfirmed { local }}` and `DialError::secret_spent()`.
+  Unconfirmed}` and `ListenError::window_spent()`; `DialError::{NoAnswer {
+  local }, Refused, NoProof { local }, Unconfirmed { local }}` and
+  `DialError::secret_spent()`, which decides whether a mark made in the key
+  check is kept: "no answer" sent no message 3, whatever the check answered.
 - `impl Identity for Rc<I>` (with the feature): one static ML-KEM key serves an
   ordinary KEM endpoint and a first-contact endpoint at once.
 - `examples/first_contact.rs`: both roles on localhost, then an ordinary dial to

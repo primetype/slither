@@ -78,6 +78,8 @@ An `Rc` of an identity is an identity: wrap yours in an `Rc` and give a
 clone to each builder. Both endpoints then use one static key, and nothing
 copies the private key. A first-contact endpoint takes a wire of its own:
 give it its own socket. The address the initiator dials is that socket's.
+The identity's suite may also be a `kem_channel_psk!` suite on the same
+parameter set: a `SoftwareKemIdentity` of one serves either role.
 
 **Three things carried out of band**, responder to initiator:
 
@@ -97,7 +99,9 @@ not contain the secret.
 
 **The runtime.** As for any slither endpoint: a current-thread runtime and
 a `LocalSet` ([INT-1](integrating.md#int-1)); `slither::prelude::block_on`
-builds both. `listen` and `dial` panic outside a `LocalSet`.
+builds both. `listen` and `dial` panic outside a `LocalSet`. Your
+identity's key operations run on the thread that runs that `LocalSet`
+([FXG-7](#fxg-7) item 6).
 
 The examples below share these definitions (with the two suites above):
 
@@ -144,6 +148,42 @@ impl Ticket {
         context.extend_from_slice(&self.key_hash);
         context
     }
+}
+```
+
+**Generic code.** Code generic over the suite, the identity or the wire
+bounds the suite on `SessionKeys`, the identity on
+`FirstContactIdentity<Suite>` and the wire on `Wire`. Every identity whose
+static key is of the suite's parameter set meets that bound, and so does
+an `Rc` of one, with no further bound. The key check receives
+`&F::RemoteStatic`; a closure written in the call infers it, and one
+stored in a variable before the call annotates its parameter. A key check
+written in generic code that reads the claimed key's encoding adds
+`SessionKeys<RemoteStatic: AsRef<[u8]>>` on the suite. A generic function
+that returns the dial names it `slither::first_contact::Dialling<F>`.
+
+```rust
+use slither::first_contact::{FirstContactIdentity, Listening, SetupError};
+use slither::packet::SessionKeys;
+
+/// Open a two-minute window on any suite, identity and wire.
+fn open_window<F, J, W>(
+    identity: &Rc<J>,
+    wire: W,
+    secret: Psk,
+    context: &[u8],
+) -> Result<Listening<F>, SetupError>
+where
+    F: SessionKeys + 'static,
+    J: FirstContactIdentity<F> + 'static,
+    W: Wire + 'static,
+{
+    FirstContact::<F, Rc<J>, W>::builder()
+        .identity(Rc::clone(identity))
+        .wire(wire)
+        .secret(secret)
+        .context(context)
+        .listen(Duration::from_secs(120))
 }
 ```
 
@@ -194,6 +234,10 @@ async fn respond(
 
 - `listen` checks the setup first and returns a `SetupError` without
   sending anything ([FXG-6](#fxg-6)).
+- `secret` takes a `Psk` or a `Box<Psk>`. The builder keeps the secret in
+  one box, which the endpoint takes over; a `Psk` given by value is moved
+  into a new box there, so a caller that keeps its secret boxed hands it
+  over without a copy on the stack. Dropping the builder erases it.
 - The `Listening` future resolves to the `Connection` once an initiator
   holding the secret has completed the handshake and confirmed it
   ([FX-7](spec/16-first-contact.md#fx-7)(8)), or to a `ListenError`
@@ -312,6 +356,12 @@ then proves that the responder holds the key that passed
   starts a fresh attempt, whose claimed key is checked again
   ([FX-8](spec/16-first-contact.md#fx-8)(16)). A panic in the closure ends
   the dial as a cancel would, with `local` set.
+- **Decide from the claimed key alone.** Since it can run more than once
+  in one dial, the check never reads a mark it may have written: it
+  compares the key, and if it marks the secret (below), it writes the mark
+  when it is about to return `true`, where writing it again is harmless.
+  Whether the secret is already used is asked before the dial starts
+  ([FXG-7](#fxg-7)).
 - **It must not wait on a person.** Message 3 has to reach the responder
   within 4 000 ms of the responder's latest send of message 2, and before
   the window's deadline, or it is dropped there and the dial ends "no
@@ -322,7 +372,40 @@ then proves that the responder holds the key that passed
 - **Where to mark the secret.** The check is the last point before
   message 3: an application that keeps the secret across a restart marks
   it used, durably, inside the closure before returning `true`
-  ([FX-9](spec/16-first-contact.md#fx-9)(8)).
+  ([FX-9](spec/16-first-contact.md#fx-9)(8)). That mark is there for a
+  crash between the check and the outcome; it is not the outcome. `true`
+  does not mean message 3 was sent: the dial's deadline may have passed by
+  the time the check answers, or writing message 3 may fail locally with
+  no later attempt reaching it, and the dial then ends without a message 3
+  ("no answer", or "refused" if the check refuses a later attempt's key)
+  ([FX-8](spec/16-first-contact.md#fx-8)(11), (16)). Once the dial reports
+  an outcome, the outcome decides ([FXG-7](#fxg-7) item 3).
+- **What it captures.** The closure is dropped, with everything it
+  captured, once message 3 has been sent or the dial has ended, before the
+  `Dialling` resolves; after `cancel()` or a dropped `Dialling`, when the
+  endpoint's task stops. It does not live as long as the connection. Still
+  capture only what the comparison needs: the expected hash, not the
+  secret.
+- **A refusal carries no reason.** `DialError::Refused` is your own
+  check's answer. To know why it refused, record the reason from inside
+  the check, through a shared cell:
+
+  ```rust
+  // `builder`: FirstContact::<fx::Fx, _, _>::builder() with the identity,
+  // wire, secret and context set, as in FXG-4.
+  let reason = Rc::new(std::cell::Cell::new(None));
+  let report = Rc::clone(&reason);
+  let dialling = builder.dial_checked(ticket.address, Duration::from_secs(60), move |claimed| {
+      let accept = key_hash(claimed.as_ref()) == expected;
+      if !accept {
+          report.set(Some("the claimed key's hash is not the one carried"));
+      }
+      accept
+  })?;
+  if let Err(DialError::Refused) = dialling.await {
+      println!("refused: {}", reason.take().unwrap_or("no reason recorded"));
+  }
+  ```
 - **What it buys.** A check that passed makes the responder's key the
   intended peer's on the initiator, without a session-identifier
   comparison ([FX-9](spec/16-first-contact.md#fx-9)(7)). It does not
@@ -342,16 +425,29 @@ that one window whatever the outcome; a second window needs a new secret
 | `Expired` | The window ended with nothing spent: its deadline passed, or the endpoint's task stopped (its `LocalSet` dropped) before message 4. A window whose only initiator refused its key also ends this way. | Open a new window with a new secret and carry it again. |
 | `Unconfirmed` | Message 4 was sent and no confirmation came within 4 000 ms, or the task stopped then. Your static key reached a holder of the secret that did not confirm. | Report it apart from `Expired`. Open a new window with a new secret. |
 
+`ListenError::window_spent()` tells the two apart: `true` for
+`Unconfirmed` (a holder of the secret completed message 3 and was sent
+message 4), `false` for `Expired`. A wildcard arm can ask it, as
+`secret_spent()` serves the `DialError` arms below. Whatever it answers,
+the responder's secret is never given to another window.
+
 The initiator's dial ends "established" (`Ok`), or with a `DialError`
 ([FX-8](spec/16-first-contact.md#fx-8)(12)). `secret_spent()` answers
-the last column.
+the "Secret spent" column.
 
 | `DialError` | Meaning | `local: true` means | Secret spent | What to do next |
 |---|---|---|---|---|
-| `NoAnswer { local }` | No message 3 was sent: the dial's deadline passed, a failure used up its last attempt (a message 2 that did not open, or a local failure), or a cancel came first. A dial that gets no message 2 at all (a different secret, context or suite, or no responder) resends until `within` ends. | The failure that used up the last attempt was your own identity, key store or random generator (logged, [FXG-9](#fxg-9)), or the endpoint's task stopped before message 3 (its `LocalSet` dropped, or the key check panicked). | no | Dial again with the same secret, from a new builder, while the responder's window may still be open; fix a local failure first. |
+| `NoAnswer { local }` | No message 3 was sent: the dial's deadline passed, a failure used up its last attempt (a message 2 that did not open, or a local failure), or a cancel came first. This holds even after a key check that answered `true`. A dial that gets no message 2 at all (a different secret, context or suite, or no responder) resends until `within` ends. | The failure that used up the last attempt was your own identity, key store or random generator (logged, [FXG-9](#fxg-9)), or the endpoint's task stopped before message 3 (its `LocalSet` dropped, or the key check panicked). | no | Dial again with the same secret, from a new builder, while the responder's window may still be open; fix a local failure first. |
 | `Refused` | Your key check refused the claimed key. Someone other than the responder holds the secret, or the value compared is wrong ([FX-13](spec/16-first-contact.md#fx-13)(3)). | (no flag) | no | Check the carried hash. Another dial is allowed, but someone else may hold the secret: a new window, a new secret and a better channel are the safer course. |
 | `NoProof { local }` | Message 3 was sent and the responder was not proven: no valid message 4 within 2 000 ms, or a cancel after message 3. | Your identity or key store failed after message 3, or the task stopped then. | yes | Never use this secret again. The responder must open a new window with a new secret. |
 | `Unconfirmed { local }` | Message 4 was read and the session was not confirmed within 6 000 ms, or a cancel came then. Also any cancel after establishment: a connection not yet collected is closed, a collected one is left open. | The task stopped abnormally (the only local cause in this version). | yes | Never use this secret again. The responder may have ended "connected": its connection then dies by liveness ([FX-7](spec/16-first-contact.md#fx-7)(14)). |
+
+A key check that answered `true` does not mean message 3 was sent. When
+the dial then ends "no answer", the deadline had passed by the time the
+check answered, or writing message 3 failed locally and no later attempt
+reached it ([FX-8](spec/16-first-contact.md#fx-8)(11), (16)): the secret
+is not spent. `secret_spent()` is the outcome, and it decides over a mark
+your application made in the check ([FXG-7](#fxg-7) item 3).
 
 All three enums are `#[non_exhaustive]`: keep a wildcard arm. One arm per
 outcome:
@@ -411,11 +507,20 @@ for you.
    figures of [FXG-11](#fxg-11) rest on it: one message 3 per secret and
    one message 4 per window give an attacker one target and one bounded
    budget ([FX-13](spec/16-first-contact.md#fx-13)(3)).
+   slither cannot see two dials with one secret: each dial is an endpoint
+   of its own. Keep the set of secrets with a dial in flight as well as
+   the set of spent ones, and start no dial whose secret is in either. A
+   scanner that reads one code twice, and dials for each read, is the
+   ordinary way to break this rule.
 3. **Mark the secret used, durably, before message 3** when you keep it
    across a restart, so that a crash cannot lead to a second use. With
    `dial_checked`, mark it inside the check before returning `true`. With
-   `dial`, mark it when the dial starts and clear the mark only on
-   `NoAnswer` ([FX-9](spec/16-first-contact.md#fx-9)(8)).
+   `dial`, mark it when the dial starts. The mark is a precaution against
+   a crash; once the dial reports an outcome, the outcome decides: clear
+   the mark when `secret_spent()` is `false` ("no answer" or "refused": no
+   message 3 was sent, whatever the check answered), keep it otherwise,
+   and keep it when the dial ended with no outcome reported (a crash, a
+   dropped `Dialling`) ([FX-9](spec/16-first-contact.md#fx-9)(8)).
 4. **Compare the session identifier out of band** before treating the
    peer's key as the intended peer's: `Connection::session_id()` must match
    on both sides ([FX-9](spec/16-first-contact.md#fx-9)(9)). A holder of
@@ -442,10 +547,76 @@ for you.
    ([FX-8](spec/16-first-contact.md#fx-8)(6)).
 6. **Use no static key whose use waits on a person**, such as a key that
    asks its owner to approve each operation. Its operations fall inside the
-   peer's timers ([FX-10](spec/16-first-contact.md#fx-10)(2)).
+   peer's timers ([FX-10](spec/16-first-contact.md#fx-10)(2)). They run on
+   the endpoint's task, on the thread that runs its `LocalSet`: opening the
+   key, and each encapsulation and decapsulation, is a synchronous call
+   there, and the endpoint receives nothing and fires no timer until it
+   returns. A key store whose operations block, blocks that thread: run
+   the `LocalSet` on a thread that may block, not on one that must stay
+   responsive.
 7. **Check keys exchanged inside the session** against the peer's proven
    static key, `Connection::remote_static()`
    ([FX-13](spec/16-first-contact.md#fx-13)(7)).
+
+Items 2 and 3 for a dial with a key check, with a stand-in for your
+store:
+
+```rust
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+/// Your record of secrets, by a hash of each (never the secret itself).
+/// `spent` must survive a restart: keep it in durable storage. `in_flight`
+/// need not: no dial outlives the process.
+#[derive(Default)]
+struct Ledger {
+    spent: RefCell<HashSet<[u8; 32]>>,
+    in_flight: RefCell<HashSet<[u8; 32]>>,
+}
+
+async fn initiate_once(
+    identity: Rc<MyIdentity>,
+    ticket: Ticket,
+    ledger: Rc<Ledger>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
+    let id = key_hash(&ticket.secret);
+    // Asked before the dial starts, never inside the check.
+    if ledger.spent.borrow().contains(&id) || !ledger.in_flight.borrow_mut().insert(id) {
+        return Err("this secret is spent, or a dial with it is running".into());
+    }
+    let expected = ticket.key_hash;
+    let marks = Rc::clone(&ledger);
+    let started = FirstContact::<fx::Fx, _, _>::builder()
+        .identity(identity)
+        .wire(socket)
+        .secret(Psk::from_bytes(ticket.secret))
+        .context(&ticket.context())
+        .dial_checked(ticket.address, Duration::from_secs(60), move |claimed| {
+            // Decided from the claimed key alone: the mark is written, never read.
+            let accept = key_hash(claimed.as_ref()) == expected;
+            if accept {
+                marks.spent.borrow_mut().insert(id); // durably; writing it twice is harmless
+            }
+            accept
+        });
+    let outcome = match started {
+        Ok(dialling) => dialling.await,
+        Err(setup) => {
+            ledger.in_flight.borrow_mut().remove(&id);
+            return Err(setup.into());
+        }
+    };
+    // The outcome decides: "no answer" or "refused" sent no message 3,
+    // whatever the check answered.
+    if matches!(&outcome, Err(error) if !error.secret_spent()) {
+        ledger.spent.borrow_mut().remove(&id);
+    }
+    ledger.in_flight.borrow_mut().remove(&id);
+    let _connection = outcome?; // compare the session identifier, store the key
+    Ok(())
+}
+```
 
 <a id="fxg-8"></a>
 
@@ -481,6 +652,15 @@ What this means for a pairing flow:
   A window resolves at most about 4 s after its deadline.
 - Two full dials (4 message 1s each) fit in one window's 8 answered
   attempts.
+
+**In tests.** These timers cannot be shortened, in a test either. Run the
+test on tokio's paused clock (`#[tokio::test(start_paused = true)]`, with
+tokio's `test-util`, `rt` and `macros` features) over the in-memory network of
+`slither::testutil` (slither's `test-util` feature): `Network::wire_with`
+returns a wire to give the builder, and every timer resolves in virtual
+time, so a 120 s window that nobody dials ends `Expired` after a few
+milliseconds of wall time. The endpoint still runs inside a `LocalSet`.
+`Listening::close()` ends a window at once.
 
 Sizes, from [FX-3](spec/16-first-contact.md#fx-3)(4) and
 [FX-5](spec/16-first-contact.md#fx-5)(1), (4). Every datagram is at most
@@ -539,6 +719,18 @@ pending on the other side, such as `acked()` or a receive, can end with a
 "closed by the peer" error, code `NO_ERROR` (0). That is not a failed
 pairing. Take what you need (`remote_static()`, `session_id()`) before you
 drop it.
+
+A last message before the close needs `acked()` between the two.
+`send_message` resolves once the message has entered send state, not on
+delivery; `close()` resolves once its CLOSE is sealed, and does not wait
+for data not yet delivered. Without `acked()`, a send then close loses the
+message whenever the path loses it, and the peer sees the close instead:
+
+```rust
+connection.send_message(b"paired").await?;
+connection.acked().await?; // the peer's transport has it
+connection.close(slither::constants::NO_ERROR, b"done").await;
+```
 
 From then on the peers meet on their ordinary KEM endpoints, which use the
 same identity. The side that dials passes the stored key to `connect`:
@@ -612,6 +804,9 @@ cargo run --example first_contact --features first-contact
 - **No hiding of the responder from a holder of the secret.** The
   responder's static key reaches anyone holding the secret who sends
   message 1 ([FX-13](spec/16-first-contact.md#fx-13)(6)).
+- **No word of a refusal.** The responder cannot learn that an
+  initiator's key check refused its key: every refusal is silent
+  ([FX-8](spec/16-first-contact.md#fx-8)(6), (14)).
 
 The full list, including what the profile does give (forward secrecy, both
 keys encrypted in transit): [FX-13](spec/16-first-contact.md#fx-13).
