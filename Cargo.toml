@@ -477,6 +477,13 @@ required-features = ["test-util", "first-contact"]
 name = "first_contact_then_dial"
 required-features = ["test-util", "first-contact"]
 
+# The first-contact surface for code generic over the identity, the life of
+# the key check, the window's outcome and the boxed secret
+# (docs/spec/16-first-contact.md FX-7 to FX-9).
+[[test]]
+name = "first_contact_generic_and_outcomes"
+required-features = ["test-util", "first-contact"]
+
 # Both first-contact roles on localhost, then an ordinary dial to the
 # learned key (docs/spec/16-first-contact.md).
 [[example]]
