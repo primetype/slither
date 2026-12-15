@@ -11,8 +11,11 @@
 //! with the cell still empty, and the identity's provider fills the cell
 //! just before message 2 is written.
 //!
-//! Not public API. It is `pub`, hidden, only because the first-contact
-//! endpoint's public bound names it.
+//! Not public API. It is `pub`, hidden, because the step bound of a
+//! first-contact suite over an identity's provider,
+//! `FirstContactSteps<DeferredProvider<_>>`, names it; the endpoint's
+//! public bound is [`FirstContactIdentity`](super::FirstContactIdentity),
+//! which names neither.
 
 use std::cell::RefCell;
 use std::fmt;

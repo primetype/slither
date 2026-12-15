@@ -24,11 +24,16 @@
 //!
 //! * [`FirstContact::listen`]: the responder's window, a [`Listening`]
 //!   future that resolves to a [`Connection`](crate::shell::Connection) or
-//!   to a [`ListenError`] ("expired" or "unconfirmed", FX-7(14));
+//!   to a [`ListenError`] ("expired" or "unconfirmed", FX-7(14);
+//!   [`ListenError::window_spent`] tells them apart);
 //! * [`FirstContact::dial`] or [`FirstContact::dial_checked`]: the
 //!   initiator's dial, a [`Dialling`] future that resolves to a
 //!   `Connection` or to a [`DialError`] ("no answer", "refused", "no proof"
 //!   or "unconfirmed", FX-8(12)).
+//!
+//! Code generic over the identity bounds it on [`FirstContactIdentity`]:
+//! an identity whose static key is of the suite's parameter set, an `Rc`
+//! of one included.
 //!
 //! A mistake in the setup is a [`SetupError`], answered before anything is
 //! spawned or sent. Like an ordinary endpoint, the endpoint is one `!Send`
@@ -63,7 +68,12 @@
 //!   across a restart. With [`FirstContact::dial_checked`], the key check
 //!   is the last point before message 3: mark it there, before returning
 //!   `true`. With [`FirstContact::dial`], mark it when the dial starts and
-//!   clear the mark only on [`DialError::NoAnswer`] (FX-9(8)).
+//!   clear the mark only on [`DialError::NoAnswer`] (FX-9(8)). The mark is
+//!   a precaution against a crash; once the dial reports an outcome, the
+//!   outcome decides: clear the mark when [`DialError::secret_spent`] is
+//!   `false` ("no answer" means no message 3 was sent, whatever the check
+//!   answered), keep it otherwise, and keep it when no outcome was
+//!   reported. Consult the mark before a dial starts, not inside the check.
 //! * **Compare the session identifier out of band** before treating the
 //!   peer's static key as the intended peer's:
 //!   [`Connection::session_id`](crate::shell::Connection::session_id) on
@@ -196,7 +206,8 @@
 //! secret used inside the check before returning `true` (FX-9(8)). The
 //! check is called once per message 2 read, before that attempt's message
 //! 3, so a dial that starts a fresh attempt after a local failure checks
-//! the key again.
+//! the key again. It is dropped, with what it captured, once message 3 has
+//! been sent or the dial has ended, before the [`Dialling`] resolves.
 //!
 //! # What is logged
 //!
@@ -223,9 +234,12 @@
 //!
 //! This module is behind the `first-contact` feature, off by default.
 
+pub(crate) mod bound;
 mod deferred;
 mod identity;
 mod suite;
+
+pub use self::bound::FirstContactIdentity;
 
 #[doc(hidden)]
 pub use self::deferred::{DeferredError, DeferredProvider};

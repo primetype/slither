@@ -260,11 +260,10 @@ where
     J::Provider: KemProvider<F::Kem>,
     F: FirstContactSteps<DeferredProvider<J::Provider>>,
 {
-    /// Open a window at `now` with deadline `D = now + open_for` (FX-7).
-    ///
-    /// The caller guarantees `open_for` is at most `FX_WINDOW_MAX_S` (120 s)
-    /// (FX-11(3)) and that `context` was checked against `secret`
-    /// (FX-2(3)). The mac1 key is derived here (FX-6).
+    /// [`new_boxed`](Self::new_boxed) over a secret given by value, for the
+    /// tests only: everything else opens a window with `new_boxed`, so a
+    /// secret never leaves the box it arrived in.
+    #[cfg(test)]
     pub(crate) fn new(
         now: Instant,
         identity: J,
@@ -274,11 +273,38 @@ where
         config: &Config,
         seed: [u8; 32],
     ) -> Self {
+        Self::new_boxed(
+            now,
+            identity,
+            Box::new(secret),
+            context,
+            open_for,
+            config,
+            seed,
+        )
+    }
+
+    /// Open a window at `now` with deadline `D = now + open_for` (FX-7).
+    ///
+    /// The caller guarantees `open_for` is at most `FX_WINDOW_MAX_S` (120 s)
+    /// (FX-11(3)) and that `context` was checked against `secret`
+    /// (FX-2(3)). The mac1 key is derived here (FX-6).
+    ///
+    /// The secret arrives in its box: the window keeps that box, and the
+    /// secret's bytes are not moved again.
+    pub(crate) fn new_boxed(
+        now: Instant,
+        identity: J,
+        secret: Box<Psk>,
+        context: FxContext,
+        open_for: Duration,
+        config: &Config,
+        seed: [u8; 32],
+    ) -> Self {
         debug_assert!(
             open_for <= Duration::from_secs(fx::FX_WINDOW_MAX_S),
             "FX-11(3): a window's deadline is at most FX_WINDOW_MAX_S after its opening"
         );
-        let secret = Box::new(secret);
         let mac1_key = Box::new(FxMac1Key::derive(&secret));
         let msg1_count = table_count(FxKind::Fx1, F::MSG1_LEN);
         Self {

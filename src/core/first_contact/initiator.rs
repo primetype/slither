@@ -254,6 +254,33 @@ where
     J::Provider: KemProvider<F::Kem>,
     F: FirstContactSteps<DeferredProvider<J::Provider>>,
 {
+    /// [`new_boxed`](Self::new_boxed) over a secret given by value, for the
+    /// tests only: everything else starts a dial with `new_boxed`, so a
+    /// secret never leaves the box it arrived in.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        now: Instant,
+        identity: J,
+        secret: Psk,
+        context: FxContext,
+        peer: SocketAddr,
+        within: Duration,
+        config: &Config,
+        seed: [u8; 32],
+    ) -> Self {
+        Self::new_boxed(
+            now,
+            identity,
+            Box::new(secret),
+            context,
+            peer,
+            within,
+            config,
+            seed,
+        )
+    }
+
     /// Start a dial to `peer` at `now` (FX-8): `D` is `now + within`, at
     /// most `FX_WINDOW_MAX_S` (120 s) (FX-11(3)), and the first attempt
     /// starts at once (FX-8(1)).
@@ -262,11 +289,14 @@ where
     /// configured dead timeout is at least `FX_CONFIRM_WAIT_MS` (6 000 ms),
     /// so that the installed connection outlives the confirmation wait
     /// (FX-8(13)). A `within` above the maximum is cut to it.
+    ///
+    /// The secret arrives in its box: the dial keeps that box, and the
+    /// secret's bytes are not moved again.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub(crate) fn new_boxed(
         now: Instant,
         identity: J,
-        secret: Psk,
+        secret: Box<Psk>,
         context: FxContext,
         peer: SocketAddr,
         within: Duration,
@@ -279,7 +309,6 @@ where
             config.timing_profile().dead_timeout() >= Duration::from_millis(fx::FX_CONFIRM_WAIT_MS),
             "the dead timeout is at least FX_CONFIRM_WAIT_MS"
         );
-        let secret = Box::new(secret);
         let mac1_key = Box::new(FxMac1Key::derive(&secret));
         let mut core = Self {
             identity,

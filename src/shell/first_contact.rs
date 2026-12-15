@@ -49,7 +49,6 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use hiss::curve::Curve;
 use hiss::provider::KemProvider;
 use hiss::psk::Psk;
 use tokio::sync::mpsc;
@@ -61,7 +60,8 @@ use crate::core::first_contact::{
 };
 use crate::core::{ConnOutput, Connection as CoreConnection, ConnectionId, Transmit};
 use crate::error::ConnectionLost;
-use crate::first_contact::{DeferredProvider, FirstContactSteps};
+use crate::first_contact::bound::sealed::{CoreBox, Fits, Start};
+use crate::first_contact::{DeferredProvider, FirstContactIdentity, FirstContactSteps};
 use crate::identity::Identity;
 use crate::packet::first_contact::{ContextError, FxContext};
 use crate::packet::{Channel, Inbound, SessionKeys, classify_data};
@@ -85,7 +85,7 @@ const CONN_ID: ConnectionId = ConnectionId::from_raw(1);
 
 /// The sans-io calls the driver makes on a first-contact core, for either
 /// role. Object-safe, so the handles need not name the identity type.
-trait FxCore<F: SessionKeys> {
+pub(crate) trait FxCore<F: SessionKeys> {
     /// A datagram from `src`.
     fn handle_datagram(&mut self, now: Instant, src: SocketAddr, dgram: &[u8]);
     /// The clock reached `now`.
@@ -307,6 +307,20 @@ impl ShellLink for FxLink {
 /// The application's key check, as `dial_checked` received it.
 type KeyCheck<F> = Box<dyn FnMut(&<F as SessionKeys>::RemoteStatic) -> bool>;
 
+/// The driver's key check, in one of three states. "No check was given"
+/// and "the check was given and is gone" are kept apart on purpose: the
+/// first accepts a claimed key, the second refuses it.
+enum KeyCheckSlot<F: SessionKeys> {
+    /// `listen`, or a plain `dial`: no check was given, and a claimed key
+    /// is accepted (FX-8(6)).
+    Plain,
+    /// The check `dial_checked` was given, until it can no longer be called.
+    Armed(KeyCheck<F>),
+    /// The check was given and has been dropped, with everything it
+    /// captured: message 3 was sent or the dial ended.
+    Retired,
+}
+
 /// What woke the loop.
 enum Event {
     Wake(bool),
@@ -320,8 +334,9 @@ struct FxDriver<F: SessionKeys, W: Wire> {
     shared: Shared<F>,
     wakes: mpsc::UnboundedReceiver<()>,
     link: Rc<FxLink>,
-    /// The key check of `dial_checked`, run on every claimed key.
-    check: Option<KeyCheck<F>>,
+    /// The key check of `dial_checked`, run on every claimed key until it
+    /// can no longer be called.
+    check: KeyCheckSlot<F>,
     /// The connection: the responder's, from the confirmation; the
     /// initiator's installed one, from message 4.
     conn: Option<Rc<RefCell<ConnCell<F>>>>,
@@ -415,17 +430,32 @@ impl<F: SessionKeys + 'static, W: Wire> FxDriver<F, W> {
                 FxOutput::Timeout(_) => return worked,
                 FxOutput::Transmit(transmit) => out.push(transmit),
                 FxOutput::CheckKey { claimed } => {
+                    // A check that can no longer be called is dropped first:
+                    // a dial that has ended is not checked again.
+                    self.retire_check_if_over();
                     // The application's check runs with no borrow held, on
                     // every claimed key: a local failure at message 3 starts
                     // a fresh attempt, whose message 2 is checked again
                     // before its message 3 (FX-8(6), FX-8(16)). A plain dial
                     // accepts the claimed key.
-                    let accept = match self.check.as_mut() {
-                        Some(check) => check(&claimed),
-                        None => true,
+                    let accept = match &mut self.check {
+                        KeyCheckSlot::Plain => true,
+                        KeyCheckSlot::Armed(check) => check(&claimed),
+                        // Cannot happen: the check is retired only once
+                        // message 3 has been sent or the dial has ended, and
+                        // the core asks for no check after either. Should
+                        // one come, the key is refused: a dial whose check
+                        // is gone must never fall back to a plain dial's
+                        // acceptance. On a core that has moved on, the
+                        // answer is ignored.
+                        KeyCheckSlot::Retired => false,
                     };
                     drop(claimed);
                     self.shared.borrow_mut().core.key_checked(now(), accept);
+                    // Message 3 sent, or the dial ended: the check is
+                    // dropped now. A fresh attempt after a local failure
+                    // keeps it, to check its own message 2 (FX-8(16)).
+                    self.retire_check_if_over();
                 }
                 FxOutput::Connected {
                     core,
@@ -560,7 +590,12 @@ impl<F: SessionKeys + 'static, W: Wire> FxDriver<F, W> {
     /// Fill the outcome slot if the handle still waits, and wake it. A
     /// result nobody will collect is dropped outside the borrow: a
     /// connection closes itself.
+    ///
+    /// The dial or the window is over when its outcome is published, so the
+    /// key check is dropped first: the handle never resolves while the
+    /// check, or anything it captured, is still held.
     fn resolve(&mut self, result: Result<Connection<F>, EndReport>) {
+        self.retire_check();
         let (unwanted, waker) = {
             let mut state = self.shared.borrow_mut();
             if matches!(state.outcome, Outcome::Waiting) {
@@ -693,6 +728,30 @@ impl<F: SessionKeys + 'static, W: Wire> FxDriver<F, W> {
 }
 
 impl<F: SessionKeys, W: Wire> FxDriver<F, W> {
+    /// Drop the key check if message 3 has been sent or the dial has
+    /// ended: it can no longer be called. Never under a borrow, since the
+    /// closure's captures are the application's and their `Drop` runs here.
+    fn retire_check_if_over(&mut self) {
+        if !matches!(self.check, KeyCheckSlot::Armed(_)) {
+            return;
+        }
+        let over = {
+            let state = self.shared.borrow();
+            state.core.spent() || state.core.is_ended()
+        };
+        if over {
+            self.retire_check();
+        }
+    }
+
+    /// Drop the key check, if one is armed; no borrow may be held.
+    fn retire_check(&mut self) {
+        if matches!(self.check, KeyCheckSlot::Armed(_)) {
+            let retired = std::mem::replace(&mut self.check, KeyCheckSlot::Retired);
+            drop(retired);
+        }
+    }
+
     /// The driver has stopped, on the ordinary exit or on an unwind.
     ///
     /// The connection, if one lives, is latched `EndpointDropped` and its
@@ -703,6 +762,8 @@ impl<F: SessionKeys, W: Wire> FxDriver<F, W> {
     /// reached a holder of the secret (FX-7(14)).
     fn stop(&mut self) {
         self.wakes.close();
+        // Before any outcome is published below.
+        self.retire_check();
         if let Some(cell) = self.conn.take() {
             conn_events::latch(&cell, ConnectionLost::EndpointDropped);
             let core = cell.borrow_mut().core.take();
@@ -771,7 +832,7 @@ async fn sleep_until(deadline: Option<Instant>) {
 fn spawn<F: SessionKeys + 'static, W: Wire + 'static>(
     core: Box<dyn FxCore<F>>,
     wire: W,
-    check: Option<KeyCheck<F>>,
+    check: KeyCheckSlot<F>,
 ) -> (Shared<F>, mpsc::UnboundedSender<()>) {
     let (wake, wakes) = mpsc::unbounded_channel();
     let shared = Rc::new(RefCell::new(FxShared {
@@ -826,7 +887,9 @@ fn spawn<F: SessionKeys + 'static, W: Wire + 'static>(
 /// endpoint's identity, whose static key belongs to the same ML-KEM
 /// parameter set as `F` (FX-10(1)), usually an `Rc` around the identity an
 /// ordinary KEM endpoint also uses; `W` is the [`Wire`]. Name the suite at
-/// the call: `FirstContact::<MyFx, _, _>::builder()`.
+/// the call: `FirstContact::<MyFx, _, _>::builder()`. Code generic over
+/// them bounds `F` on [`SessionKeys`], `J` on
+/// [`FirstContactIdentity<F>`](FirstContactIdentity) and `W` on [`Wire`].
 ///
 /// [`identity`](Self::identity), [`wire`](Self::wire) and
 /// [`secret`](Self::secret) are required, and so is a
@@ -838,9 +901,10 @@ fn spawn<F: SessionKeys + 'static, W: Wire + 'static>(
 /// [`SetupError`] before anything is spawned or sent. The endpoint serves
 /// that one window or dial and is then finished (FX-1(5)).
 ///
-/// The builder holds the secret until `listen` or `dial` hands it to the
-/// endpoint; dropping the builder erases it. The builder is not `Clone`, and
-/// its `Debug` output shows which parts are set, never their bytes.
+/// The builder holds the secret, in one box, until `listen` or `dial`
+/// hands that box to the endpoint; dropping the builder erases it. The
+/// builder is not `Clone`, and its `Debug` output shows which parts are
+/// set, never their bytes.
 ///
 /// See the [module documentation](crate::first_contact) for the
 /// application's duties.
@@ -848,7 +912,7 @@ pub struct FirstContact<F, J, W> {
     identity: Option<J>,
     wire: Option<W>,
     config: Config,
-    secret: Option<Psk>,
+    secret: Option<Box<Psk>>,
     context: Option<Vec<u8>>,
     rng_seed: Option<[u8; 32]>,
     suite: PhantomData<fn() -> F>,
@@ -861,21 +925,18 @@ enum Role {
     Initiator,
 }
 
-/// What `listen` and `dial` need, once checked.
+/// What `listen` and `dial` need, once checked: the identity, the wire,
+/// and what the core starts from.
 struct Setup<J, W> {
     identity: J,
     wire: W,
-    config: Config,
-    secret: Psk,
-    context: FxContext,
-    seed: [u8; 32],
+    start: Start,
 }
 
 impl<F, J, W> FirstContact<F, J, W>
 where
-    J: Identity<Suite: Channel<Curve = F::Kem>>,
-    J::Provider: KemProvider<F::Kem>,
-    F: FirstContactSteps<DeferredProvider<J::Provider>>,
+    F: SessionKeys,
+    J: FirstContactIdentity<F>,
     W: Wire,
 {
     /// A builder with nothing set and the default [`Config`].
@@ -938,9 +999,15 @@ where
     /// A secret serves one responder window, and one dial at a time; once a
     /// dial with it may have sent message 3, it is spent (FX-9(8)): see
     /// [`DialError::secret_spent`].
+    ///
+    /// Takes a [`Psk`] or a `Box<Psk>`. The builder keeps the secret in one
+    /// box, and the endpoint takes that box over: from this call on, slither
+    /// does not move the secret's bytes again. A `Psk` given by value is
+    /// moved into a new box here, so a caller that keeps its secret in a box
+    /// already hands it over without a copy on the stack.
     #[must_use]
-    pub fn secret(mut self, secret: Psk) -> Self {
-        self.secret = Some(secret);
+    pub fn secret(mut self, secret: impl Into<Box<Psk>>) -> Self {
+        self.secret = Some(secret.into());
         self
     }
 
@@ -1000,16 +1067,9 @@ where
         W: 'static,
     {
         let setup = self.setup(open_for, Role::Responder)?;
-        let core = FxResponder::<F, J>::new(
-            now(),
-            setup.identity,
-            setup.secret,
-            setup.context,
-            open_for,
-            &setup.config,
-            setup.seed,
-        );
-        let (shared, wake) = spawn::<F, W>(Box::new(core), setup.wire, None);
+        let CoreBox(core) =
+            <J::Provider as Fits<F, J::Suite>>::responder(setup.identity, setup.start);
+        let (shared, wake) = spawn::<F, W>(core, setup.wire, KeyCheckSlot::Plain);
         Ok(Listening {
             shared,
             wake,
@@ -1073,6 +1133,25 @@ where
     /// the secret across a restart marks it used, durably, inside `check`
     /// before returning `true` (FX-9(8)).
     ///
+    /// That mark is a precaution against a crash, not the outcome: `true`
+    /// does not mean message 3 was sent. The deadline can pass before it is,
+    /// or writing it can fail locally and no later attempt reach it; the
+    /// dial then ends without a message 3, whatever `check` answered: with
+    /// [`DialError::NoAnswer`], or with [`DialError::Refused`] if `check`
+    /// refuses a later attempt's key (FX-8(11), FX-8(16)). So, once the dial
+    /// reports an outcome, the outcome decides: clear the mark when
+    /// [`DialError::secret_spent`] is `false`, and keep it when it is `true`
+    /// or when the dial ended with a connection. Keep it too when no outcome
+    /// was reported (a crash, a dropped [`Dialling`]): the dial may have
+    /// sent message 3 (FX-9(8)). Consult the mark before a dial starts, never
+    /// inside `check`: `check` may run again in the same dial, for a fresh
+    /// attempt, after the mark was made.
+    ///
+    /// `check` is dropped, with everything it captured, once message 3 has
+    /// been sent or the dial has ended, and before the returned
+    /// [`Dialling`] resolves. After [`Dialling::cancel`] or a dropped
+    /// `Dialling`, it is dropped when the endpoint's task stops.
+    ///
     /// # Errors
     ///
     /// As [`dial`](Self::dial).
@@ -1084,7 +1163,7 @@ where
         self,
         to: SocketAddr,
         within: Duration,
-        check: impl FnMut(&<F::Kem as Curve>::PublicKey) -> bool + 'static,
+        check: impl FnMut(&F::RemoteStatic) -> bool + 'static,
     ) -> Result<Dialling<F>, SetupError>
     where
         F: 'static,
@@ -1107,17 +1186,13 @@ where
         W: 'static,
     {
         let setup = self.setup(within, Role::Initiator)?;
-        let core = FxInitiator::<F, J>::new(
-            now(),
-            setup.identity,
-            setup.secret,
-            setup.context,
-            to,
-            within,
-            &setup.config,
-            setup.seed,
-        );
-        let (shared, wake) = spawn::<F, W>(Box::new(core), setup.wire, check);
+        let CoreBox(core) =
+            <J::Provider as Fits<F, J::Suite>>::initiator(setup.identity, setup.start, to);
+        let check = match check {
+            Some(check) => KeyCheckSlot::Armed(check),
+            None => KeyCheckSlot::Plain,
+        };
+        let (shared, wake) = spawn::<F, W>(core, setup.wire, check);
         Ok(Dialling {
             shared,
             wake,
@@ -1162,10 +1237,14 @@ where
         Ok(Setup {
             identity,
             wire,
-            config: self.config,
-            secret,
-            context,
-            seed,
+            start: Start {
+                now: now(),
+                secret,
+                context,
+                window,
+                config: self.config,
+                seed,
+            },
         })
     }
 }
@@ -1252,6 +1331,23 @@ pub enum ListenError {
     Unconfirmed,
 }
 
+impl ListenError {
+    /// Whether the window was spent: `true` for
+    /// [`Unconfirmed`](Self::Unconfirmed), `false` for
+    /// [`Expired`](Self::Expired) (FX-7(14)).
+    ///
+    /// A spent window is one in which a holder of the secret completed
+    /// message 3 and message 4 was sent: your static key reached that
+    /// party, and the session was not confirmed. Whatever this answers, the
+    /// secret is never given to another window, a window reopened after a
+    /// restart included (FX-9(8)): to try again, open a new window with a
+    /// new secret.
+    #[must_use]
+    pub fn window_spent(&self) -> bool {
+        matches!(self, ListenError::Unconfirmed)
+    }
+}
+
 impl fmt::Display for ListenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -1276,6 +1372,12 @@ pub enum DialError {
     /// deadline passed, a failure used up its last attempt (a message 2
     /// that did not open, or a local failure), or it was cancelled then
     /// (FX-8(11), FX-8(15)). The secret is not spent.
+    ///
+    /// This holds whatever the key check of
+    /// [`FirstContact::dial_checked`] answered: after a check that returned
+    /// `true`, the deadline can pass before message 3 is sent, or writing
+    /// message 3 can fail locally and no later attempt reach it (FX-8(11),
+    /// FX-8(16)). Clear a mark made inside the check then.
     NoAnswer {
         /// Whether the failure that used up the last attempt was our own
         /// identity, key store or random generator (FX-8(16)), or the
@@ -1321,13 +1423,22 @@ impl DialError {
     /// A spent secret must never be used again, for any dial or window
     /// (FX-9(8)). After a dial that ended unspent, the application may dial
     /// again with the same secret, with a new endpoint, while the
-    /// responder's window may still be open (FX-1(5)).
+    /// responder's window may still be open (FX-1(5), FX-8(12)).
+    ///
+    /// This answer is the outcome, and it decides over a mark the
+    /// application made inside the key check of
+    /// [`FirstContact::dial_checked`]: clear the mark when this is `false`,
+    /// keep it when it is `true`. A dial that reported no outcome (a crash,
+    /// a dropped [`Dialling`]) may have sent message 3: keep the mark then
+    /// (FX-9(8)).
     #[must_use]
     pub fn secret_spent(&self) -> bool {
-        matches!(
-            self,
-            DialError::NoProof { .. } | DialError::Unconfirmed { .. }
-        )
+        // Every variant is named: one added later must be placed on a side
+        // here before the crate compiles, never counted unspent by default.
+        match self {
+            DialError::NoAnswer { .. } | DialError::Refused => false,
+            DialError::NoProof { .. } | DialError::Unconfirmed { .. } => true,
+        }
     }
 }
 
