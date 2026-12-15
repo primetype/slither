@@ -44,7 +44,7 @@ a `LocalSet` panics ([INT-1](integrating.md#int-1)).
 ## QS-3 · Declare a suite
 
 A suite fixes the pattern, curve (or ML-KEM set), cipher and hash; slither
-declares none. One per module, as `channel! { pub Name<Curve, Cipher, Hash>; }`:
+declares none for you. One per module, as `channel! { pub Name<Curve, Cipher, Hash>; }`:
 `channel!` is IK, `channel_psk!` IKpsk1, `kem_channel!` pqIK and
 `kem_channel_psk!` pqIKpsk1. A fifth, `first_contact_channel!`
 (pqXXpsk1, feature `first-contact`), pairs two peers that know no key of

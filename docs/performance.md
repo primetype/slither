@@ -31,15 +31,14 @@ cargo run --release --example audit_udp   # 64 B round trip, p50 38 to 42 us
 ## PERF-3 · Results
 
 **Conditions.** Apple M4 Max, arm64, 16 cores, macOS; Rust and cargo 1.100.0;
-commit e64b012 (0.4.0), release profile; 127.0.0.1, no network. Suite: the
-reference suite Noise_IK_P256_ChaChaPoly_BLAKE2b unless stated; the other is
+commit e64b012 (0.5.0 in development), release profile; 127.0.0.1, no network.
+Suite: the reference suite Noise_IK_P256_ChaChaPoly_BLAKE2b unless stated; the other is
 Noise_IK_P256_AESGCM_BLAKE2b. Three runs per command; cells are the median
 with the lowest and highest run in parentheses (for `throughput`, each run's
 median sample).
 
 The figures were taken on a machine doing other work (load average 4 to 5 on
-16 cores) and are indicative; they will be re-measured on a quiet machine
-before release.
+16 cores) and are indicative: run the commands above on your own hardware.
 
 ### `throughput`, one stream, 4 MiB samples, MiB/s
 
@@ -78,7 +77,8 @@ The 100 ms large-window cell is noisy.
 <a id="perf-4"></a>
 ## PERF-4 · Handshake cost by suite
 
-`inmem/handshake`: one full handshake (four P-256 DH operations), no kernel.
+`inmem/handshake`: one full handshake (four P-256 DH operations on each
+side, both sides on one thread), no kernel.
 
 | Suite | ms per connection | conn/s |
 |---|---|---|
@@ -104,6 +104,8 @@ a 16 B tag (30 B): 2.5 % of a full 1 200 B datagram.
 
 - ML-KEM handshake time and KEM-suite throughput: no benchmark or example
   measures them; only byte counts are given (PERF-5).
-- Handshakes on P-384, P-521, X25519 and X448.
+- Handshakes on other curves have no benchmark here. Timed once against P-256,
+  they cost about 3.3x on P-384, 2.8x on P-521 and 1.7x on X448; X25519 was not
+  timed.
 - Any real network path (loss, reordering, congestion, NAT), two-process or
   two-machine throughput, memory use, and many concurrent connections.

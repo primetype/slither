@@ -194,6 +194,7 @@ configurable defaults; the unconfirmed-session bound follows from them.
 | FRAG_TABLE_CAP | 256 | message-1 partials | LOCAL | [HK-3](05-handshake-kem.md#hk-3) |
 | FRAG_PARTIALS_PER_SOURCE | 2 | message-1 partials | LOCAL | [HK-3](05-handshake-kem.md#hk-3) |
 | RESP_PARTIALS_PER_ATTEMPT | 2 | message-2 partials | LOCAL | [HK-3](05-handshake-kem.md#hk-3) |
+| FX_PARTIALS_CAP | 16 | first-contact message-1 partials; message-3 partials per attempt | LOCAL | [FX-7](16-first-contact.md#fx-7) |
 | DECAP_ATTEMPTS | 3 | decapsulations per parked message 1 | LOCAL | [HK-5](05-handshake-kem.md#hk-5) |
 | DATAGRAM_SEND_QUEUE / DATAGRAM_RECV_QUEUE | 64 / 64 | datagrams | LOCAL | [DG-3](11-datagrams.md#dg-3) |
 | ACK_COALESCE_MAX | 32 | packets | LOCAL | [RC-3](12-recovery.md#rc-3) |

@@ -7,8 +7,8 @@ The library compiles for `wasm32-wasip1`, `test-util`'s in-memory
 `Network`/`FlakyWire` fabric included, and that is what makes this
 possible.
 
-**Nothing here is part of the published crate.** `/demo` is in slither's
-`exclude`, the runner is not a workspace member, and no release gate runs
+**Nothing here is part of the published crate.** `/demo` is not in
+slither's `include` list, the runner is not a workspace member, and no release gate runs
 against it.
 
 ## What is real, and what is not

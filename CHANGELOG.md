@@ -17,14 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `first_contact_channel!`: the application declares its first-contact suite,
   ML-KEM-768 or ML-KEM-1024, either cipher, any of the five hashes (20 suites
   named like `Noise_pqXXpsk1_MLKEM768_ChaChaPoly_BLAKE2s`), none pre-declared.
+  With the feature on, this name and the hidden `__first_contact_impl!` are
+  crate-root macros, and can shadow or be shadowed as `channel!` can.
 - `first_contact::FirstContact`, the builder (`identity`, `wire`, `config`,
-  `secret`, `context`, `rng_seed`), started by `listen(open_for)`,
+  `secret`, `context`, and `rng_seed` for tests), started by `listen(open_for)`,
   `dial(to, within)` or `dial_checked(to, within, check)`, which checks the
   responder's claimed key before message 3; window and dial at most 120 s.
   `secret` takes a `Psk` or a `Box<Psk>`. The key check is dropped, with what
   it captured, once message 3 has been sent or the dial has ended.
-- `first_contact::FirstContactIdentity<F>`: the one bound code generic over the
-  identity writes; met by every identity whose static key is of `F`'s ML-KEM
+- `first_contact::FirstContactIdentity<F>`: the bound to write in code generic
+  over the identity; met by every identity whose static key is of `F`'s ML-KEM
   parameter set, and by an `Rc` of one. Sealed.
 - `first_contact::{Listening, Dialling}`: futures resolving to the
   `Connection`; `Listening::close`, `Dialling::cancel` (returns the
@@ -32,12 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `first_contact::{SetupError, ListenError, DialError}`: `ListenError::{Expired,
   Unconfirmed}` and `ListenError::window_spent()`; `DialError::{NoAnswer {
   local }, Refused, NoProof { local }, Unconfirmed { local }}` and
-  `DialError::secret_spent()`, which decides whether a mark made in the key
-  check is kept: "no answer" sent no message 3, whatever the check answered.
-  The enums are `#[non_exhaustive]`, and so are the `DialError` variants that
-  carry `local`: match them with `..`.
+  `DialError::secret_spent()`: whether the secret must never be dialled again.
+  It is false for "no answer" and "refused", even after a key check that
+  accepted: no message 3 was sent. The enums are `#[non_exhaustive]`, and so are
+  the `DialError` variants that carry `local`: match them with `..`.
 - `impl Identity for Rc<I>` (with the feature): one static ML-KEM key serves an
   ordinary KEM endpoint and a first-contact endpoint at once.
+- Log events, with the feature: WARN `first_contact_msg1_rejected` on
+  `slither::policy`, at most once per window, and WARN
+  `first_contact_local_failure` on `slither::io`
+  ([what is logged](docs/first-contact.md#fxg-9)).
 - `examples/first_contact.rs`: both roles on localhost, then an ordinary dial to
   the learned key (`cargo run --example first_contact --features
   first-contact`).
@@ -56,10 +62,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Nothing for an existing user with the feature off: the wire of the DH and KEM
-  families, their constants and the public API are unchanged. Packet types 0x08
-  to 0x0b, reserved until now, belong to first contact; a DH or KEM endpoint
-  still never sends them and drops them at the gate.
+- With the feature off, the wire of the DH and KEM families, their constants and
+  the public API are unchanged. Packet types 0x08 to 0x0b, reserved until now,
+  belong to first contact; a DH or KEM endpoint still never sends them and drops
+  them at the gate.
+- Some error, log and panic messages are reworded; log event names, fields,
+  levels and targets are unchanged.
 
 ## [0.5.0] - 2026-12-12
 
@@ -133,17 +141,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Breaking: `Intro::read_identity` returns `shell::ReadIdentityError`, which
   hands the `Intro` back (`into_retry()`) after a fault of our own provider;
   decapsulation faults are retried at most three times per message.
-- `ReadIdentityError::error()` / `into_error()` give the `IntroError`; the
-  `Intro` comes back only while its entry is parked; a retry reads its newest
-  bytes (after the last allowed decapsulation fault, only a newer message 1);
-  provider faults before decapsulation are not counted.
+- `ReadIdentityError::error()` / `into_error()` give the `IntroError`;
+  `into_retry()` gives the `Intro` while it is still parked: call
+  `read_identity()` on it again to retry.
 - Breaking: `Seal`, `Open`, `next_counter`, `session_id`, `seal`, `open` move to
   the new `packet::SessionKeys`; the seven handshake steps to the new
   `packet::HandshakeSteps<P>`.
 - Breaking: new bounds on `Identity::Suite`, `Identity::Provider`,
   `Channel::Curve` (now `hiss::curve::Curve`), `Proven`, `authenticate`,
   `authenticate_with` and `SoftwareIdentity` (see Migrating).
-- The per-family items `Handshake` and `Channel` now carry, and
+- The per-family items that `Handshake` and `Channel` now carry, and
   `SoftwareCurve`'s hidden items, are `#[doc(hidden)]` and not public API.
 - Breaking: `SoftwareIdentityError<E = hiss::curve::p256::Error>`; its message
   no longer says "secp256r1".
@@ -160,8 +167,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DecryptionFailed` (was `NonceOverflow`).
 - A build that also names an older `eccoxide` minor now holds two copies of it.
 - The published crate contains `src/`, `README.md`, the two licence files and
-  `Cargo.toml`; the changelog, the specification and the guide are read in the
-  repository.
+  the Cargo files; the changelog, the specification and the guide are read in
+  the repository.
 
 ### Removed
 
@@ -195,8 +202,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Staged `accept()` answers the peer's newest message 1 from the same source,
   not a retired one; an older handle returns `Stale` once a newer `Intro` was
   read; junk and a NAT neighbour's message 1 no longer change the result; a
-  refused handle keeps a newer one's replay record; at most 10 DH. Still
-  `Stale`: an `accept()` later than a parked introduction's 15 s.
+  refused handle keeps a newer one's replay record; one call costs at most
+  10 DH. Still `Stale`: an `accept()` later than a parked introduction's 15 s.
 - Anti-amplification uses the suite's own handshake lengths (X25519, X448).
 - `testutil::Capture` no longer misses an event another thread reached first.
 

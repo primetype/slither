@@ -46,7 +46,7 @@ their ordinary KEM endpoints, dialling the key they learned.
 by default. Add it to the slither line of [QS-1](quickstart.md#qs-1):
 
 ```toml
-slither = { version = "0.5.0", features = ["first-contact"] }
+slither = { version = "0.6.0", features = ["first-contact"] }
 hiss = "0.5.4"        # the suite macros expand to ::hiss paths
 ```
 
