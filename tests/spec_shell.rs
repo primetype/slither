@@ -68,7 +68,7 @@
 //! | Test | Pins |
 //! |---|---|
 //! | `a_close_sealed_while_the_wire_is_suspended_still_reaches_its_peer` | the drain contract across a wire that returns `Pending` |
-//! | `accept_vs_connect_race_reaches_6_4s_pending_branch` | the PENDING branch of `accept`, reached through the shell |
+//! | `accept_vs_connect_race_reaches_the_pending_branch` | the PENDING branch of `accept`, reached through the shell |
 //! | `a_panicking_driver_resolves_every_waiter_instead_of_parking_it` | a driver fault resolves every waiter rather than freezing the endpoint |
 //!
 //! `testutil::FlakyWire` models everything a *network* does — loss, delay,
@@ -1181,7 +1181,7 @@ async fn a_close_sealed_while_the_wire_is_suspended_still_reaches_its_peer() {
 ///   phase. Driver death itself is pinned by
 ///   `a_panicking_driver_resolves_every_waiter_instead_of_parking_it` below.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn accept_vs_connect_race_reaches_6_4s_pending_branch() {
+async fn accept_vs_connect_race_reaches_the_pending_branch() {
     let net = Network::new();
     let local = tokio::task::LocalSet::new();
     local

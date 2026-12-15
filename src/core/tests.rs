@@ -1119,7 +1119,7 @@ fn the_dedup_key_is_the_full_socket_addr_not_the_source_ip() {
 /// struct and the 196-byte literal; `IntroEntry` itself measures 264 B at
 /// this commit. The literal and the figures are left as first written.
 #[test]
-fn a_stage_zero_slot_costs_ruling_272s_figure_not_the_superseded_220_bytes() {
+fn a_stage_zero_slot_stays_inside_its_memory_band() {
     const MSG1_HEAP: usize = 196;
     assert_eq!(
         MSG1_HEAP, INIT_PACKET_LEN,

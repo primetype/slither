@@ -223,7 +223,7 @@ mod tests {
 
     /// The declaration order **is** the evaluation order, and `Ord` is it.
     #[test]
-    fn declaration_order_is_ruling_76s_order() {
+    fn declaration_order_is_the_evaluation_order() {
         assert!(TimerKind::Liveness < TimerKind::CloseLinger);
         assert!(TimerKind::CloseLinger < TimerKind::Contested);
         assert!(TimerKind::Contested < TimerKind::Loss);
@@ -241,7 +241,7 @@ mod tests {
     /// Two timers on **one instant** come out in the declared order, which a
     /// single-timer test cannot assert.
     #[test]
-    fn equal_deadlines_resolve_in_ruling_76s_order() {
+    fn equal_deadlines_resolve_in_declaration_order() {
         let now = t0();
         let mut timers = Timers::new();
         // Armed in the reverse of the priority order, so an implementation

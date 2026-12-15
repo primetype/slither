@@ -1673,7 +1673,7 @@ mod codec {
     /// PING is "the type byte alone". It is ack-eliciting, so it owes an ACK and
     /// nothing else.
     #[test]
-    fn a_ping_is_accepted_and_answered_with_nothing_in_slice_3a() {
+    fn a_ping_is_accepted_and_harmless() {
         assert_harmless(&ping(), "a PING");
     }
 
@@ -2871,7 +2871,7 @@ mod timer_table {
     /// declaration order, or in `Option`-comparison order. This core arms
     /// one timer, so nothing else in this file can see any of it.
     #[test]
-    fn the_ratified_equal_deadline_order_is_a_total_order() {
+    fn the_equal_deadline_order_is_a_total_order() {
         let t = t0();
         let mut timers = armed(&[
             (TimerKind::Liveness, t),

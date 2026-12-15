@@ -31,7 +31,7 @@
 //!
 //! # What must *not* move
 //!
-//! [`the_defaults_are_the_ratified_constants`] is the mirror image: a
+//! [`the_defaults_are_the_specified_constants`] is the mirror image: a
 //! `Config` nobody configured must still park at exactly the two protocol
 //! constants. And [`the_message_bound_does_not_move_with_the_window`] pins
 //! the design's one subtle corner: `MESSAGE_RECV_MAX` is a *cross-peer*
@@ -135,7 +135,7 @@ fn raised() -> Config {
 /// * A build that emits a **spurious** initial MAX_STREAM_DATA. The park
 ///   would land above 262 144 and the byte count is `assert_eq!`.
 #[tokio::test(start_paused = true)]
-async fn the_defaults_are_the_ratified_constants() {
+async fn the_defaults_are_the_specified_constants() {
     local(async {
         let pair = Pair::seeded(0x5259_0001);
         let (ca, _cb) = pair.establish().await;

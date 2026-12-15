@@ -434,7 +434,7 @@ fn write_table() -> Vec<(WriteError, io::ErrorKind)> {
 /// `DEAD_TIMEOUT` death is what it names; collapsing it makes every death
 /// look alike to a consumer whose only view is `io::Error`.
 #[test]
-fn read_error_kinds_match_the_ratified_table() {
+fn read_error_kinds_match_the_mapping_table() {
     for (err, want) in read_table() {
         let got = io::Error::from(err.clone());
         assert_eq!(
@@ -456,7 +456,7 @@ fn read_error_kinds_match_the_ratified_table() {
 /// finish — the archetypal broken pipe — stops being recognisable to any
 /// consumer whose only view is `io::Error`.
 #[test]
-fn write_error_kinds_match_the_ratified_table() {
+fn write_error_kinds_match_the_mapping_table() {
     for (err, want) in write_table() {
         let got = io::Error::from(err.clone());
         assert_eq!(

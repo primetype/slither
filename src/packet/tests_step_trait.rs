@@ -1032,7 +1032,7 @@ fn the_witnesses_are_declared_on_the_family_alone() {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// The sentence every doc-hidden seam item's doc carries.
-const NOT_PUBLIC_API: &str = "Not public API: may change until the KEM publication slice.";
+const NOT_PUBLIC_API: &str = "Not public API: it may change in any release.";
 
 /// The attribute and doc lines directly above the one line of `src` whose
 /// trimmed text starts with `anchor`, nearest first.

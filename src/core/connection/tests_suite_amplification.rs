@@ -515,7 +515,7 @@ fn reference_tie_break_loser_never_sends_more_than_3x_the_initiation() {
 /// typo in a literal above is caught by something other than the subject
 /// under test.
 #[test]
-fn the_literal_table_is_section_2_3_arithmetic() {
+fn the_literal_table_is_the_length_formula_arithmetic() {
     for (pk, e) in [
         (32u64, &X25519_EXPECT),
         (56, &X448_EXPECT),

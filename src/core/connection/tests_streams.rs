@@ -2776,10 +2776,11 @@ mod packing {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The slice boundary, asserted rather than assumed
+// The remaining rules: the end of a send half, output order, the reserved
+// STOP_SENDING type
 // ═══════════════════════════════════════════════════════════════════════
 
-mod slice_boundary {
+mod remaining_rules {
     use super::*;
 
     /// `StreamFinished` fires **once the peer's ACK arrives**, on the sending

@@ -215,8 +215,8 @@ async fn round_trip(from: &TestConnection, to: &TestConnection, payload: &[u8], 
 #[tokio::test(start_paused = true)]
 #[cfg_attr(
     debug_assertions,
-    ignore = "13.4 s in debug against 1.0 s in release: Appendix B's \"in the \
-              release run if debug-slow\" (ruling 251). `cargo test --release \
+    ignore = "13.4 s in debug against 1.0 s in release, so it \
+              runs in the release tests. `cargo test --release \
               --all-features` runs it; in debug, `-- --ignored` does."
 )]
 async fn s23_a_long_lived_connection_rekeys_itself_without_the_user_noticing() {

@@ -6,8 +6,8 @@
 //! | **byte stream** | a slither stream *is* a byte stream: `tokio::io::copy` into a `BiStream` behind a `BufWriter`, `shutdown()`, the peer reads identical bytes and observes EOF; errors arrive as `io::Error`; a reset is `ConnectionReset`, not a silent truncation; `poll_shutdown` is `finish()` **and then** `acked()`; `flush()` is not delivery. |
 //! | **adapter convention** | every `Result`-carrying `Stream` adapter **never ends** — `Some(Err(ConnectionLost))` for ever, never `None`. |
 //!
-//! Test names starting `s31_` cover the byte-stream row; names starting
-//! `r226_` cover the adapter convention.
+//! Test names starting `s31_` cover the byte-stream row; the tests with
+//! `adapters` in their name cover the adapter convention.
 //!
 //! # Every test names the build it separates
 //!
@@ -895,9 +895,9 @@ macro_rules! assert_never_ends {
 ///   value the connection actually died of.
 /// * **An adapter that never yields anything** — would pass a never-`None`
 ///   assertion for free; caught by
-///   [`r226_adapters_park_rather_than_answer_while_the_connection_lives`].
+///   [`adapters_park_rather_than_answer_while_the_connection_lives`].
 #[tokio::test(start_paused = true)]
-async fn r226_result_carrying_adapters_never_end_after_the_connection_dies() {
+async fn result_carrying_adapters_never_end_after_the_connection_dies() {
     local(async {
         let pair = Pair::seeded(0x2260_0001);
         let (ca, cb) = pair.establish().await;
@@ -939,7 +939,7 @@ async fn r226_result_carrying_adapters_never_end_after_the_connection_dies() {
 ///   it answers `Ready` here where a correct one parks. (The stronger pin on
 ///   this is in `tests/story_codec.rs`.)
 #[tokio::test(start_paused = true)]
-async fn r226_adapters_park_rather_than_answer_while_the_connection_lives() {
+async fn adapters_park_rather_than_answer_while_the_connection_lives() {
     local(async {
         let pair = Pair::seeded(0x2260_0002);
         let (ca, cb) = pair.establish().await;

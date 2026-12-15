@@ -537,7 +537,7 @@ fn kem_suites_declare_outside_the_crate_with_their_names_and_sizes() {
 /// Broken: a renumbering that keeps the KEM codes distinct but moves a DH
 /// one.
 #[test]
-fn kem_wire_constants_have_their_ratified_values() {
+fn kem_wire_constants_have_their_specified_values() {
     assert_eq!(PKT_INIT_FRAG, 0x06);
     assert_eq!(PKT_RESP_FRAG, 0x07);
     assert_eq!(INIT_FRAG_HEADER_LEN, 7);

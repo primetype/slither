@@ -247,7 +247,7 @@ impl<I: Identity> Endpoint<I> {
                 claimed,
                 mid: Box::new(mid),
             },
-            // KEM arm, built by slice SG2.
+            // KEM arm.
             // A KEM message 1 meets the hint check and its eager read in
             // `kem_tiebreak.rs`, and a KEM chain is never `Proven`, so
             // `accept`'s walk never reads one here. A KEM claim may be used
@@ -502,7 +502,7 @@ impl<I: Identity> Endpoint<I> {
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
-            // KEM arm, built by slice SG2.
+            // KEM arm.
             // Unreached: the KEM route is dispatched at this function's
             // entry.
             // A KEM payload is still a claim: a
@@ -567,7 +567,7 @@ impl<I: Identity> Endpoint<I> {
         };
         let transport = match <I::Suite as Handshake>::end_by_family(transport) {
             ByFamily::Dh(transport, _) => transport,
-            // KEM arm, built by slice SG2.
+            // KEM arm.
             // Unreached: the KEM route is dispatched at this function's
             // entry.
             // A KEM responder ends unconfirmed: a

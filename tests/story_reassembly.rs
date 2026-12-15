@@ -439,7 +439,7 @@ async fn the_property_holds_at_a_second_raised_window() {
 /// is the cheapest guard against a regression that would only ever be seen
 /// by default-window users.
 #[tokio::test(start_paused = true)]
-async fn the_ratified_default_completes_the_same_burst() {
+async fn the_default_windows_complete_the_same_burst() {
     local(async {
         let o = burst(INITIAL_MAX_STREAM_DATA, INITIAL_MAX_DATA).await;
         assert_survives(&o, "the default windows");

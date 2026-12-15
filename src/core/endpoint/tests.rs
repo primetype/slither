@@ -670,7 +670,7 @@ fn a_demoted_intro_returns_its_cached_claim_at_zero_incremental_dh() {
 /// protocol's price list; overcharging by one DH per demoted packet is a
 /// denial-of-service amplifier that no functional test would notice.
 #[test]
-fn a_demoted_intro_keeps_section_6_1s_cumulative_ladder() {
+fn a_demoted_intro_keeps_the_cumulative_dh_ladder() {
     let now = t0();
     let (mut local, peer) = tie_pair(now);
     let mut other = third_party(now);
@@ -944,7 +944,7 @@ fn a_second_read_identity_after_the_static_became_pending_does_not_intercept() {
 /// it recomputes the same answer — and only `local.dh() == 0` separates it.
 /// Neither half catches both, which is why both are asserted: the DH ladder
 /// is cumulative, so a verb that silently recharges is the same class of
-/// defect as `a_demoted_intro_keeps_section_6_1s_cumulative_ladder`
+/// defect as `a_demoted_intro_keeps_the_cumulative_dh_ladder`
 /// above.
 #[test]
 fn a_second_authenticate_is_idempotent_at_zero_incremental_dh() {

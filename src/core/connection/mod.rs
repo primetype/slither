@@ -282,7 +282,7 @@ impl AnchorCredit {
     /// with zero credit.
     pub(crate) fn dh<C: crate::packet::Channel>() -> Self {
         if <C::Family as crate::packet::FamilyKind>::IS_KEM {
-            // KEM arm, built by slice S5.
+            // KEM arm.
             // A KEM connection is armed by its own constructor, never here.
             return Self { init: 0, resp: 0 };
         }

@@ -885,7 +885,7 @@ fn path_frame_codes_collide_with_no_existing_frame_type() {
 }
 
 #[test]
-fn no_existing_frame_code_moved_for_ruling_208() {
+fn no_existing_frame_code_moved_for_the_path_frames() {
     // Adding the path frames must keep every golden vector byte-identical.
     // The per-constant tests above each pin one code; this pins the *set*, so
     // a build that renumbered the table to "make room" for 0x1a/0x1b fails

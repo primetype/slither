@@ -659,13 +659,13 @@ fn no_trace_label_names_the_step_trait() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// B8: every KEM arm names its slice, and none panics
+// B8: every KEM arm is labelled, and none panics
 // ═══════════════════════════════════════════════════════════════════════
 
 /// B8. Broken: a KEM arm written as `todo!()` or `unreachable!()`.
 #[test]
-fn every_kem_arm_names_its_slice_and_none_panics() {
-    let label = "// KEM arm, built by slice S";
+fn every_kem_arm_is_labelled_and_none_panics() {
+    let label = "// KEM arm.";
     let files = [
         (
             "src/packet/mod.rs",

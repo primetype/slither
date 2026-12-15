@@ -27,7 +27,7 @@
 //! `fixture:` at the start of an assertion message marks a precondition of
 //! the scenario, not a property of the code. A test whose **central**
 //! assertion pins a default that the specification does not require ends its
-//! name in `_provisional_q…`: a different answer would edit those lines and
+//! name in `_by_choice`: a different answer would edit those lines and
 //! nothing else. Where an outcome is a documented "Ok but dead" result, the
 //! message says so, so that changing it is a deliberate act.
 //!
@@ -586,7 +586,7 @@ fn assert_inside_ttl(fed: Instant, what: &str) {
 /// Broken builds it separates: a mis-built forgery (wrong mac1 → never
 /// parks → no Intro; wrong byte flipped → a claim, or no `es`).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn fixture_the_forged_initiations_behave_as_the_stories_assume() {
+async fn fixture_the_forged_initiations_behave_as_the_tests_assume() {
     local(async {
         let w = World::new(SEEDS[0]);
         let _dial = dial(&w.a, &w.b);
@@ -1163,7 +1163,7 @@ async fn r9_a_nat_neighbour_does_not_change_a_fast_accept() {
 /// removed C's Intro (it reads Expired); a build that caches the
 /// walk's `es` on C (the read costs 0).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn r9_the_neighbours_intro_survives_the_walk_provisional_q4b() {
+async fn r9_the_neighbours_intro_survives_the_walk_by_choice() {
     local(async {
         for seed in SEEDS {
             let mut r = r9_scenario(seed).await;
@@ -1198,7 +1198,7 @@ async fn r9_the_neighbours_intro_survives_the_walk_provisional_q4b() {
 /// Broken builds it separates: a build without the walk (2: no walk — it
 /// fails here by design); a build that runs `ss` on the other static (4).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn r9_the_neighbour_costs_one_dh_in_the_accept_provisional_q9b() {
+async fn r9_the_neighbour_costs_one_dh_in_the_accept_by_choice() {
     local(async {
         for seed in SEEDS {
             let r = r9_scenario(seed).await;
@@ -1303,7 +1303,7 @@ async fn r10_one_spoofed_rubbish_datagram_does_not_deny_the_accept() {
 /// still reads `Malformed`: no walk — it fails here by design); a walk that
 /// leaves a malformed candidate parked (Malformed, not Expired).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn r10_the_rubbish_costs_one_es_and_is_removed_provisional_q4() {
+async fn r10_the_rubbish_costs_one_es_and_is_removed_by_choice() {
     local(async {
         for seed in SEEDS {
             for refresh in [false, true] {
@@ -1589,7 +1589,7 @@ async fn r13_scenario(seed: u64) -> R13 {
 /// READ keyless claim deny the accept (Stale with 0 DH, A's chain destroyed
 /// — a regression from the build without the walk).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn r13_a_read_keyless_claim_of_the_peer_does_not_deny_the_accept_provisional_q13a() {
+async fn r13_a_read_keyless_claim_of_the_peer_does_not_deny_the_accept_by_choice() {
     local(async {
         for seed in SEEDS {
             let r = r13_scenario(seed).await;
@@ -1618,7 +1618,7 @@ async fn r13_a_read_keyless_claim_of_the_peer_does_not_deny_the_accept_provision
 /// by design, the verification's price); an unverified count (Stale, DH 0 — also
 /// caught by the outcome test).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn r13_the_verification_costs_two_dh_provisional_q13a() {
+async fn r13_the_verification_costs_two_dh_by_choice() {
     local(async {
         for seed in SEEDS {
             let r = r13_scenario(seed).await;

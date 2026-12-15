@@ -1428,7 +1428,7 @@ fn t12<S: Fx>() {
 }
 
 #[test]
-fn walk_faults_count_in_ruling_293s_row_and_its_bound_holds() {
+fn walk_faults_count_against_the_fault_bound_and_it_holds() {
     both!(t12);
 }
 

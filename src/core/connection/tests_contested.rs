@@ -1433,7 +1433,7 @@ fn a_room_that_admits_the_bare_probe_but_not_the_coalesced_one_sends_the_probe_a
 /// separates it (on that build the list is `[Ping]`), and the same list
 /// separates a build that merges the frames but reverses them.
 #[test]
-fn both_owed_path_frames_ride_the_probe_in_one_packet_in_spec_8_5_order() {
+fn both_owed_path_frames_ride_the_probe_in_one_packet_in_packing_order() {
     let t = t0();
     let mut s = responder_at_the_cap(t);
     let t1 = t + Duration::from_secs(1);

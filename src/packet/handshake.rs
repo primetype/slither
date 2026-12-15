@@ -258,7 +258,7 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// end, hiss's `PendingTransport`. [`Never`] on a DH
     /// suite, so no DH value can ever be one.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     type Pending;
 
@@ -266,20 +266,20 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// public key itself (`complete` proves it); on a KEM suite hiss's
     /// `Claimed<PublicKey>`.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     type ClaimedStatic: Clone;
     /// Message 1's payload as `complete` returns it. On a DH suite
     /// `[u8; 12]`; on a KEM suite hiss's `Claimed<[u8; 12]>`.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     type ClaimedPayload;
     /// What `write_msg2` leaves the responder with. On a DH suite
     /// [`Transport`](Self::Transport); on a KEM suite the
     /// unconfirmed [`Pending`](Self::Pending).
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     type ResponderEnd;
 
@@ -287,22 +287,22 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// before confirmation a KEM claim may be used only to refuse, and
     /// nothing lasting is written on it.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     fn static_view(claimed: &Self::ClaimedStatic) -> &PublicKeyFor<Self>;
     /// Classify the claimed static by family.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     fn static_by_family(claimed: Self::ClaimedStatic) -> ClaimedStaticByFamily<Self>;
     /// Classify message 1's payload by family.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     fn payload_by_family(payload: Self::ClaimedPayload) -> ClaimedPayloadByFamily<Self>;
     /// Classify the responder's end by family.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     fn end_by_family(end: Self::ResponderEnd) -> ResponderEndByFamily<Self>;
 
@@ -321,7 +321,7 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
     /// [`Pending`](Self::Pending) is uninhabited and the body is
     /// `match pending {}`.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     fn into_unverified_halves(
         pending: Self::Pending,
@@ -332,7 +332,7 @@ pub trait Handshake: Channel + SessionKeys<RemoteStatic = PublicKeyFor<Self>> {
 /// The uninhabited type. A suite's witness for the family it is not, as
 /// its [`FamilyKind`](crate::packet::FamilyKind) sets it.
 ///
-/// Not public API: may change until the KEM publication slice.
+/// Not public API: it may change in any release.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Never {}
@@ -350,7 +350,7 @@ pub enum Never {}
 /// endpoint core is generic over its identity and fixes no family, so it
 /// writes both arms.
 ///
-/// Not public API: may change until the KEM publication slice.
+/// Not public API: it may change in any release.
 #[doc(hidden)]
 pub enum ByFamily<S: Handshake + ?Sized, D, K> {
     /// A DH suite's value.
@@ -372,7 +372,7 @@ impl<S: Handshake + ?Sized, T> ByFamily<S, T, ::hiss::noise::Claimed<T>> {
     /// The value for a refusal-only read: a DH value as is, a KEM claim
     /// through hiss's `Claimed::unverified`.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     pub fn unverified(&self) -> &T {
         match self {
@@ -384,13 +384,13 @@ impl<S: Handshake + ?Sized, T> ByFamily<S, T, ::hiss::noise::Claimed<T>> {
 
 /// The claimed static, by family.
 ///
-/// Not public API: may change until the KEM publication slice.
+/// Not public API: it may change in any release.
 #[doc(hidden)]
 pub type ClaimedStaticByFamily<S> =
     ByFamily<S, PublicKeyFor<S>, ::hiss::noise::Claimed<PublicKeyFor<S>>>;
 /// Message 1's payload, by family.
 ///
-/// Not public API: may change until the KEM publication slice.
+/// Not public API: it may change in any release.
 #[doc(hidden)]
 pub type ClaimedPayloadByFamily<S> = ByFamily<
     S,
@@ -399,7 +399,7 @@ pub type ClaimedPayloadByFamily<S> = ByFamily<
 >;
 /// The responder's end, by family.
 ///
-/// Not public API: may change until the KEM publication slice.
+/// Not public API: it may change in any release.
 #[doc(hidden)]
 pub type ResponderEndByFamily<S> =
     ByFamily<S, <S as Handshake>::Transport, <S as Handshake>::Pending>;

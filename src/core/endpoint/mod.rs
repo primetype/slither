@@ -584,7 +584,7 @@ impl<I: Identity> Endpoint<I> {
         remote_static: PublicKeyOf<I>,
         psk: crate::identity::PskOf<I>,
     ) -> Result<(ConnectionId, Connection<I::Suite>), ConnectError> {
-        // KEM arm, built by slice S6.
+        // KEM arm.
         // A KEM message 1 does not fit one datagram and is sent as
         // fragments on its own schedule: the whole dial is `kem_dial.rs`'s,
         // reached from here before any state is touched.

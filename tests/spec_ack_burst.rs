@@ -400,8 +400,8 @@ async fn transfer(seed: u64, burst: usize, one_way: Duration) -> Run {
 #[tokio::test(start_paused = true)]
 #[cfg_attr(
     debug_assertions,
-    ignore = "9.1 s in debug against 0.3 s in release, for identical numbers: \
-              Appendix B's \"in the release run if debug-slow\" (ruling 251). \
+    ignore = "9.1 s in debug against 0.3 s in release, for identical numbers, \
+              so it runs in the release tests. \
               `cargo test --release --all-features` runs it; in debug, \
               `-- --ignored` does."
 )]

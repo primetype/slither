@@ -10,7 +10,8 @@
 //! letters group the cases: F fast path, W walk, N neighbours, S rubbish, L
 //! limits, R read entries, P and D park order and reordering, B admission
 //! arms, G guard, ST the guard after each Stale path, K our own provider
-//! failing, PSK a pre-shared-key suite, O ordering.
+//! failing, PSK a pre-shared-key suite, O ordering. A name that ends in
+//! `_by_choice` pins a default that the specification does not require.
 //!
 //! The accept runs four steps. In comments, "c" is the chain being accepted
 //! and `#0`, `#1`, ... are the messages of one peer's retransmit train,
@@ -897,7 +898,7 @@ fn c_w2_a_candidate_at_the_chains_own_socket_addr_is_walked() {
 /// Broken: a candidate set of unconsumed entries only (fall-back answers #0,
 /// DH 2); a build that sets the READ bit at demotion (same).
 #[test]
-fn c_w3_an_unread_eager_demoted_candidate_is_walked_provisional_q2r() {
+fn c_w3_an_unread_eager_demoted_candidate_is_walked_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let d_peer = RefEp::new(t, 13, 0x44, v4(9, 2), Config::default());
@@ -943,7 +944,7 @@ fn c_w3_an_unread_eager_demoted_candidate_is_walked_provisional_q2r() {
 /// too (DH 4); a build that caches the walk's es on Q (`read_identity(Q)`
 /// then costs 0).
 #[test]
-fn c_n1_a_neighbours_initiation_is_skipped_and_left_parked_provisional_q4b_q9b() {
+fn c_n1_a_neighbours_initiation_is_skipped_and_left_parked_by_choice() {
     let t = t0();
     let mut a = RefEp::new(t, 7, 0x11, v4(1, 1), frozen_clock_config(T_BASE_SECS));
     let mut q = RefEp::new(
@@ -991,7 +992,7 @@ fn c_n1_a_neighbours_initiation_is_skipped_and_left_parked_provisional_q4b_q9b()
 /// Broken: a walk that also examines older entries (walks it: DH 3, and it
 /// would be consumed or cached).
 #[test]
-fn c_n2_a_neighbour_older_than_the_chain_is_never_walked_provisional_p_order() {
+fn c_n2_a_neighbour_older_than_the_chain_is_never_walked_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let mut q = RefEp::new(t, 11, 0x55, v4(5, 5), Config::default());
@@ -1126,7 +1127,7 @@ fn c_s3_garbage_refreshed_in_place_is_still_one_candidate() {
 /// Broken: a walk bounded by the per-source cap instead: it admits #1,
 /// Transmit to v4(9,2), DH 12.
 #[test]
-fn c_l1_the_walk_examines_four_entries_even_at_a_raised_cap_provisional_q10b() {
+fn c_l1_the_walk_examines_four_entries_even_at_a_raised_cap_by_choice() {
     let t = t0();
     let mut a = RefEp::new(t, 7, 0x11, v4(1, 1), Config::default());
     let mut b = RefEp::new(
@@ -1275,7 +1276,7 @@ fn c_r1_a_newer_read_proven_entry_makes_the_older_handle_stale() {
 /// verification that consumes #1's mid-state (authenticate(#1) fails or
 /// costs 2); an unverified count (DH 0).
 #[test]
-fn c_r2_a_newer_read_claimed_genuine_entry_is_verified_then_denies_provisional_q13a() {
+fn c_r2_a_newer_read_claimed_genuine_entry_is_verified_then_denies_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -1314,7 +1315,7 @@ fn c_r2_a_newer_read_claimed_genuine_entry_is_verified_then_denies_provisional_q
 /// one rubbish packet denies the accept); a build with no walk gives Ok
 /// with DH 2 (separated by the DH figure only: the verification's price).
 #[test]
-fn c_r2b_a_newer_read_claimed_rubbish_entry_cannot_deny_provisional_q13a() {
+fn c_r2b_a_newer_read_claimed_rubbish_entry_cannot_deny_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -1351,7 +1352,7 @@ fn c_r2b_a_newer_read_claimed_rubbish_entry_cannot_deny_provisional_q13a() {
 /// **C-R3** — a newer READ Proven entry from ANOTHER source key counts.
 /// Broken: a source-restricted check (fall-back answers #0: dead).
 #[test]
-fn c_r3_a_newer_read_entry_from_another_source_key_counts_provisional_q13c() {
+fn c_r3_a_newer_read_entry_from_another_source_key_counts_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -1373,7 +1374,7 @@ fn c_r3_a_newer_read_entry_from_another_source_key_counts_provisional_q13c() {
 /// **C-R4** — the read check runs BEFORE the walk.
 /// Broken: running the walk before the read check (Ok on #2, DH 4).
 #[test]
-fn c_r4_the_read_check_runs_before_the_walk_provisional_q13b() {
+fn c_r4_the_read_check_runs_before_the_walk_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 3);
@@ -1471,7 +1472,7 @@ fn c_p1_no_candidate_older_than_a_read_same_static_entry_is_admitted() {
 /// Broken: a park-order-only check (Ok answering #1, superseded by #2:
 /// dead).
 #[test]
-fn c_p2_a_read_proven_entry_with_a_greater_timestamp_counts_provisional_q13d() {
+fn c_p2_a_read_proven_entry_with_a_greater_timestamp_counts_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 3);
@@ -1537,7 +1538,7 @@ fn c_d1_a_same_socket_addr_reorder_answers_the_overwritten_bytes_residual() {
 /// **C-D2** — cross-address reorder: the newest PARKED candidate is
 /// admitted first. Admitting the greatest timestamp instead would answer #2.
 #[test]
-fn c_d2_a_cross_address_reorder_admits_the_newest_parked_provisional_q15() {
+fn c_d2_a_cross_address_reorder_admits_the_newest_parked_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 3);
@@ -1569,7 +1570,7 @@ fn c_d2_a_cross_address_reorder_admits_the_newest_parked_provisional_q15() {
 /// admitted first and wins. This pins that limit: a change to it is a
 /// deliberate decision.
 #[test]
-fn c_d3_a_passive_copier_parked_newest_is_admitted_provisional_q15() {
+fn c_d3_a_passive_copier_parked_newest_is_admitted_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -1816,7 +1817,7 @@ fn c_b2d_pending_win_after_a_rehome_commits_the_candidates_record() {
 /// FIRST reject: it wipes t2); a conditional revert (Some(t1) after the
 /// second in the forward order).
 #[test]
-fn c_g1_reject_of_one_of_two_chains_keeps_the_others_record_provisional_q12a() {
+fn c_g1_reject_of_one_of_two_chains_keeps_the_others_record_by_choice() {
     for forward in [true, false] {
         let t = t0();
         let (mut a, mut b) = pair(t);
@@ -1853,7 +1854,7 @@ fn c_g1_reject_of_one_of_two_chains_keeps_the_others_record_provisional_q12a() {
 /// the first: t2 erased; Some(t1) after the second: an orphan of a rejected
 /// chain); a conditional revert (Some(t1) after the second).
 #[test]
-fn c_g1b_with_a_live_pin_a_rejected_chains_record_is_never_restored_provisional_q12a() {
+fn c_g1b_with_a_live_pin_a_rejected_chains_record_is_never_restored_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 3);
@@ -1888,7 +1889,7 @@ fn c_g1b_with_a_live_pin_a_rejected_chains_record_is_never_restored_provisional_
 /// connection; the replay authenticates); a build with no walk (accept C1 is
 /// Ok and answers C1).
 #[test]
-fn c_g2_the_a7_flow_keeps_the_newer_record_through_stale_and_retire_provisional_q12a() {
+fn c_g2_the_newer_record_survives_stale_then_retire_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -1938,7 +1939,7 @@ fn c_g2_the_a7_flow_keeps_the_newer_record_through_stale_and_retire_provisional_
 /// to revert c on the walk-install branch. After a PENDING-winner
 /// refusal on X: t_X survives the pending's completion; nothing outstanding.
 #[test]
-fn c_g3_commit_sites_leave_no_outstanding_record_provisional_q12a() {
+fn c_g3_commit_sites_leave_no_outstanding_record_by_choice() {
     // (1) Walk install on X.
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2277,7 +2278,7 @@ fn st_w9_pending_win() -> StRow {
 /// row is wiped to None, the `write_msg2` failure is Ok); a Stale that
 /// wipes the guard record (the newer-read rows go to None).
 #[test]
-fn c_st_the_guard_after_every_stale_path_provisional_q12a() {
+fn c_st_the_guard_after_every_stale_path_by_choice() {
     let rows = [
         st_w1_absent(),
         st_w1_not_proven(),
@@ -2318,7 +2319,7 @@ fn c_st_the_guard_after_every_stale_path_provisional_q12a() {
 /// Broken: a walk that falls back to c on our fault (Ok); a build that
 /// discards the candidate on our fault (misattributing it to the peer).
 #[test]
-fn c_k1_our_provider_failing_in_the_walk_is_stale_and_keeps_the_candidate_provisional_q7a() {
+fn c_k1_our_provider_failing_in_the_walk_is_stale_and_keeps_the_candidate_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -2361,7 +2362,7 @@ fn c_k1_our_provider_failing_in_the_walk_is_stale_and_keeps_the_candidate_provis
 /// is removed, and the fall-back answers #0); a walk that is Stale on PSK
 /// suites.
 #[test]
-fn c_psk1_the_walk_uses_the_chains_own_psk_provisional_q8a() {
+fn c_psk1_the_walk_uses_the_chains_own_psk_by_choice() {
     let t = t0();
     let mut a = Ep::<WalkPskSuite>::new(t, 7, 0x11, v4(1, 1), Config::default());
     let mut b = Ep::<WalkPskSuite>::new(t, 9, 0x22, v4(2, 2), Config::default());
@@ -2390,7 +2391,7 @@ fn c_psk1_the_walk_uses_the_chains_own_psk_provisional_q8a() {
 /// newer (park order is the arrival of the bytes the entry holds).
 /// Broken: IntroId ordering (fast path; RESP answers c's index).
 #[test]
-fn c_o1_an_entry_refreshed_after_the_chain_is_newer_provisional_q11a() {
+fn c_o1_an_entry_refreshed_after_the_chain_is_newer_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -2425,7 +2426,7 @@ fn c_o1_an_entry_refreshed_after_the_chain_is_newer_provisional_q11a() {
 /// Broken: a build that sets parked_seq at consume (#0 becomes newer than
 /// #1, there is no candidate, the fast path answers #0: dead).
 #[test]
-fn c_o2_park_order_is_not_restamped_at_consume_provisional_q11a() {
+fn c_o2_park_order_is_not_restamped_at_consume_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -2465,7 +2466,7 @@ fn c_o2_park_order_is_not_restamped_at_consume_provisional_q11a() {
 /// Broken: a walk that does not subtract the verifications: all three
 /// candidates walked, DH 12, the oldest removed.
 #[test]
-fn c_l3_w2_verifications_count_against_the_walk_limit_provisional_q10b() {
+fn c_l3_newer_read_verifications_count_against_the_walk_limit_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -2559,7 +2560,7 @@ fn c_r6_a_read_rubbish_claim_in_the_chains_own_source_key_is_never_walked() {
 /// Broken: a Stale that COMMITS c's record instead: a permanent committed
 /// `t_c` for a refused chain, `greatest` = `Some(t_c)`.
 #[test]
-fn c_g4_a_w2_stale_reverts_cs_record_provisional_q12a() {
+fn c_g4_a_newer_read_stale_reverts_cs_record_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);
@@ -2582,7 +2583,7 @@ fn c_g4_a_w2_stale_reverts_cs_record_provisional_q12a() {
 /// fails its tail, is not counted, and the fall-back answers #0 — Ok but
 /// dead (DH 4).
 #[test]
-fn c_psk2_w2_verifies_under_the_chains_own_psk_provisional_q13a() {
+fn c_psk2_the_newer_read_check_uses_the_chains_own_psk_by_choice() {
     let t = t0();
     let mut a = Ep::<WalkPskSuite>::new(t, 7, 0x11, v4(1, 1), Config::default());
     let mut b = Ep::<WalkPskSuite>::new(t, 9, 0x22, v4(2, 2), Config::default());
@@ -2617,7 +2618,7 @@ fn c_psk2_w2_verifies_under_the_chains_own_psk_provisional_q13a() {
 /// The Ok on c is the fall-back's: the committed `t_D > t_c` is not
 /// re-tested there.
 #[test]
-fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_provisional_q20() {
+fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_by_choice() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let train = msg1_train(&mut a, t, &b, 2);

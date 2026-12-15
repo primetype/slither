@@ -133,7 +133,7 @@ use crate::constants;
 /// also fixes which of the two a suite is: a DH curve's suite is a DH
 /// suite.
 ///
-/// Not public API: may change until the KEM publication slice.
+/// Not public API: it may change in any release.
 #[doc(hidden)]
 pub trait FamilyKind: family_kind_sealed::Sealed {
     /// `true` on [`Kem`](hiss::curve::Kem), `false` on
@@ -143,14 +143,14 @@ pub trait FamilyKind: family_kind_sealed::Sealed {
     /// [`Dh`](hiss::curve::Dh), [`Never`](crate::packet::Never) on
     /// [`Kem`](hiss::curve::Kem).
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     type DhOnly: Copy;
     /// The witness of [`ByFamily::Kem`](crate::packet::ByFamily::Kem):
     /// [`Never`](crate::packet::Never) on [`Dh`](hiss::curve::Dh), `()` on
     /// [`Kem`](hiss::curve::Kem).
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     type KemOnly: Copy;
 }
@@ -172,7 +172,7 @@ impl FamilyKind for hiss::curve::Kem {
 /// [`Never`](crate::packet::Never) on a KEM suite. Read off the suite's
 /// sealed family.
 ///
-/// Not public API: may change until the KEM publication slice.
+/// Not public API: it may change in any release.
 #[doc(hidden)]
 pub type DhOnlyOf<S> = <<S as Channel>::Family as FamilyKind>::DhOnly;
 
@@ -180,7 +180,7 @@ pub type DhOnlyOf<S> = <<S as Channel>::Family as FamilyKind>::DhOnly;
 /// [`ByFamily`](crate::packet::ByFamily): [`Never`](crate::packet::Never) on
 /// a DH suite, `()` on a KEM suite. Read off the suite's sealed family.
 ///
-/// Not public API: may change until the KEM publication slice.
+/// Not public API: it may change in any release.
 #[doc(hidden)]
 pub type KemOnlyOf<S> = <<S as Channel>::Family as FamilyKind>::KemOnly;
 
@@ -215,7 +215,7 @@ pub trait Channel {
     /// credit read it, and so does [`ByFamily`](crate::packet::ByFamily):
     /// its two witnesses are [`FamilyKind`]'s.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     type Family: FamilyKind;
 
@@ -296,7 +296,7 @@ pub trait Channel {
     /// classical packet on a KEM suite without evaluating
     /// `INIT_PACKET_LEN`.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     const INIT_DATAGRAM_LEN: Option<usize> = Some(Self::INIT_PACKET_LEN);
 
@@ -309,7 +309,7 @@ pub trait Channel {
     /// in place of `RESP_PACKET_LEN`, so `None` there drops every
     /// classical Resp and credits an accepted initiation nothing.
     ///
-    /// Not public API: may change until the KEM publication slice.
+    /// Not public API: it may change in any release.
     #[doc(hidden)]
     const RESP_DATAGRAM_LEN: Option<usize> = Some(Self::RESP_PACKET_LEN);
 }

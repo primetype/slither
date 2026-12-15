@@ -515,7 +515,7 @@ impl<I: Identity> Endpoint<I> {
                 }
                 Ok(claimed)
             }
-            // KEM arm, built by slice SG2.
+            // KEM arm.
             // A KEM suite's read dispatches to `read_kem_claim` above,
             // before this `match`, so a KEM claim never arrives here.
             // Kept as the fail-closed refusal: were it reached, the entry
@@ -1173,7 +1173,7 @@ impl<I: Identity> Endpoint<I> {
         };
         let payload = match <I::Suite as Handshake>::payload_by_family(payload) {
             ByFamily::Dh(payload, _) => payload,
-            // KEM arm, built by slice SG2.
+            // KEM arm.
             // A KEM suite's `authenticate` dispatches to `authenticate_kem`
             // at its entry, so `prove` never runs on one. Kept as the
             // fail-closed refusal: a KEM payload is still the claimed
@@ -1365,7 +1365,7 @@ impl<I: Identity> Endpoint<I> {
         };
         let transport = match <I::Suite as Handshake>::end_by_family(transport) {
             ByFamily::Dh(transport, _) => transport,
-            // KEM arm, built by slice SG2.
+            // KEM arm.
             // A KEM chain is never `Proven` (its final verb is
             // `answer_kem`, and `accept` answers `Stale` on it), so this
             // arm is not reached; no test reaches it. Kept as the

@@ -208,7 +208,7 @@ pub(crate) fn classify<C: Channel>(dgram: &[u8]) -> Option<Inbound<'_>> {
     //    types, a range for Data.
     match packet_type {
         constants::PKT_HANDSHAKE_INIT => {
-            // KEM arm, built by slice S4. A KEM suite has no classical
+            // KEM arm. A KEM suite has no classical
             // initiation packet, so the family check is the drop: the gate
             // never reads a KEM suite's placeholder `INIT_PACKET_LEN`.
             if <C::Family as FamilyKind>::IS_KEM {
@@ -231,7 +231,7 @@ pub(crate) fn classify<C: Channel>(dgram: &[u8]) -> Option<Inbound<'_>> {
         }
 
         constants::PKT_HANDSHAKE_RESP => {
-            // KEM arm, built by slice S6. A KEM suite has no classical
+            // KEM arm. A KEM suite has no classical
             // response packet, so the family check is the drop: the gate
             // never reads a KEM suite's placeholder `RESP_PACKET_LEN`.
             if <C::Family as FamilyKind>::IS_KEM {

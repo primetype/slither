@@ -648,7 +648,7 @@ mod tests {
     /// The window knob's premise: the protocol constants stay the
     /// defaults. A `Config` nobody configured advertises those two values.
     #[test]
-    fn the_default_windows_are_the_ratified_constants() {
+    fn the_default_windows_are_the_specified_constants() {
         let config = Config::new();
         assert_eq!(config.stream_window(), constants::INITIAL_MAX_STREAM_DATA);
         assert_eq!(config.connection_window(), constants::INITIAL_MAX_DATA);
@@ -675,7 +675,7 @@ mod tests {
     /// and at the boundary the defaults themselves are accepted (a no-op
     /// raise), so the refusal is `< default`, not `<= default`.
     #[test]
-    fn a_window_below_its_ratified_default_is_refused() {
+    fn a_window_below_its_default_is_refused() {
         assert_eq!(
             Config::new()
                 .with_flow_windows(
