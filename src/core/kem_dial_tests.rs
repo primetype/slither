@@ -1,11 +1,10 @@
-//! Acceptance tests of the KEM initiator dial (rulings 289, 293, 294, 297,
-//! 299 and 300): fresh whole-message attempts on the doubling schedule,
-//! reassembly of message 2 keyed on both indices, install at message 2 with
-//! one bare PING, resolution only on a record that opens under the
-//! attempt's keys, and two KEM core endpoints completing end to end.
+//! Acceptance tests of the KEM initiator dial: fresh whole-message attempts
+//! on the doubling schedule, reassembly of message 2 keyed on both indices,
+//! install at message 2 with one bare PING, resolution only on a record
+//! that opens under the attempt's keys, and two KEM core endpoints
+//! completing end to end.
 //!
-//! Written from the slice's acceptance contract, blind to the
-//! implementation. Every test runs on both parameter sets: ML-KEM-768 with
+//! Every test runs on both parameter sets: ML-KEM-768 with
 //! ChaCha20-Poly1305 and BLAKE2b (no PSK), and ML-KEM-1024 with AES-256-GCM
 //! and SHA-512 (a PSK). Expected values are literals, recomputed by hand
 //! where they are sums:
@@ -23,6 +22,9 @@
 //! * An unanswered PING is resent at install + 0.250, 0.750, 1.750 and
 //!   3.750 s, then every 2 s to 23.750 s (docs/spec/05-handshake-kem.md
 //!   HK-4), and the attempt's session ends silently at install + 25 s.
+//!
+//! The banners in the file number its tests T1, T2, ... in order, each
+//! followed by the test's name; a mention of `T1` elsewhere means that test.
 //!
 //! The cores are driven by hand: `t0` is read once per test and every later
 //! instant is `t0` plus an explicit `Duration`, or a deadline a core
@@ -263,7 +265,8 @@ fn lens(frames: &[Vec<u8>]) -> Vec<usize> {
     frames.iter().map(Vec::len).collect()
 }
 
-/// The dial: ruling 90's two halves, then the drain (the first burst).
+/// The dial: mint the pending connection and start the attempt, then drain
+/// (the first burst).
 fn dial<S: Fx>(p: &mut Pair<S>, now: Instant) -> (ConnectionId, Conn<S>, Drained<S>) {
     let (conn, c) =
         p.a.mint_kem_pending(now, addr(1), p.b_pk.clone(), S::psk())
@@ -1884,13 +1887,12 @@ fn a_latch_forwarded_at_once_beats_the_retry() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Further pins: each names the rule it holds the code to.
+// Further pins.
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Ruling 297 item 1: only a record that opens under the attempt's session
-/// keys acknowledges it. B's genuine reply with its last byte flipped
-/// reaches the connection and acknowledges nothing; the genuine reply then
-/// does.
+/// Only a record that opens under the attempt's session keys acknowledges
+/// it. B's genuine reply with its last byte flipped reaches the connection
+/// and acknowledges nothing; the genuine reply then does.
 fn forged_record_acknowledges_nothing<S: Fx>() {
     let mut p = pair::<S>(A_RNG);
     let t0 = p.t0;
@@ -1925,10 +1927,10 @@ fn a_record_that_does_not_open_acknowledges_nothing() {
     forged_record_acknowledges_nothing::<k1024p::Suite>();
 }
 
-/// Ruling 297 RD3, with the abandon signal delivered late: attempt 1
-/// installs, the retry abandons it, attempt 2 installs, and only then does
-/// attempt 1's `Abandon` reach the connection. It names attempt 1, so it
-/// drops nothing of attempt 2.
+/// With the abandon signal delivered late: attempt 1 installs, the retry
+/// abandons it, attempt 2 installs, and only then does attempt 1's
+/// `Abandon` reach the connection. It names attempt 1, so it drops nothing
+/// of attempt 2.
 fn late_abandon_keeps_the_next_attempt<S: Fx>() {
     let mut p = pair::<S>(A_RNG);
     let t0 = p.t0;
@@ -1960,9 +1962,8 @@ fn a_late_abandon_drops_nothing_of_the_next_attempt() {
 }
 
 /// The message-2 table counts a fragment once and keeps its first copy, as
-/// the responder's table does under ruling 289's responder item 4: a
-/// `RESP_FRAG` the network duplicated counts once, so the genuine message
-/// 2 still completes and installs.
+/// the responder's table does: a `RESP_FRAG` the network duplicated counts
+/// once, so the genuine message 2 still completes and installs.
 fn duplicated_resp_frag<S: Fx>() {
     let (mut p, _conn, mut aconn, _ai, msg2) = answered::<S>();
     let t = p.t0 + ms(80);
@@ -2005,8 +2006,8 @@ fn the_first_copy_of_a_resp_frag_wins() {
     first_copy_wins::<k1024p::Suite>();
 }
 
-/// Ruling 297 item 6: after acknowledgement the connection is an ordinary
-/// connection under §7.4. With B silent from then on, A's connection dies
+/// After acknowledgement the connection is an ordinary connection with the
+/// usual death clock. With B silent from then on, A's connection dies
 /// loudly at its death clock: `Closed`, and one `Retired` for the endpoint.
 fn acknowledged_session_dies_loudly<S: Fx>() {
     let mut e = e2e(pair::<S>(A_RNG), true);
@@ -2034,9 +2035,9 @@ fn an_acknowledged_kem_session_dies_loudly() {
     acknowledged_session_dies_loudly::<k1024p::Suite>();
 }
 
-/// Ruling 299 item 2 with ruling 293: a forged complete message 2 spends
-/// the attempt and installs nothing, so the endpoint routes nothing to the
-/// connection on its index, and the retry has no session to abandon.
+/// A forged complete message 2 spends the attempt and installs nothing, so
+/// the endpoint routes nothing to the connection on its index, and the
+/// retry has no session to abandon.
 fn forged_msg2_installs_nothing<S: Fx>() {
     let mut p = pair::<S>(A_RNG);
     let t0 = p.t0;
@@ -2081,10 +2082,9 @@ fn a_forged_msg2_leaves_no_route_and_nothing_to_abandon() {
     forged_msg2_installs_nothing::<k1024p::Suite>();
 }
 
-/// Ruling 297 item 1 (a): the acknowledgement ends the dial. Its PENDING
-/// row, which hints the dialled address, is promoted to LIVE and hints
-/// nothing (the classical completion's `promote`), and the dial's state
-/// is released.
+/// The acknowledgement ends the dial. Its PENDING row, which hints the
+/// dialled address, is promoted to LIVE and hints nothing (the classical
+/// completion's `promote`), and the dial's state is released.
 fn acknowledgement_ends_the_dial<S: Fx>() {
     let mut p = pair::<S>(A_RNG);
     let t0 = p.t0;
@@ -2114,13 +2114,13 @@ fn the_acknowledgement_promotes_the_row_and_releases_the_dial() {
     acknowledgement_ends_the_dial::<k1024p::Suite>();
 }
 
-/// Ruling 297 item 3's schedule to the nanosecond, on T1's seed: each
-/// attempt is its nominal instant plus the jitter drawn for every interval
-/// before it, and the give-up falls exactly where an eighth attempt would.
-/// T1 pins the same instants to the millisecond; this pins that no instant
-/// is off by a nanosecond either way, and the draw's span: §5.5's
-/// `U[0, RETRANSMIT_JITTER_MAX]` includes its maximum, so a draw is taken
-/// modulo `RETRANSMIT_JITTER_MAX + 1 ns`.
+/// The retry schedule to the nanosecond, on T1's seed: each attempt is its
+/// nominal instant plus the jitter drawn for every interval before it, and
+/// the give-up falls exactly where an eighth attempt would. T1 pins the
+/// same instants to the millisecond; this pins that no instant is off by a
+/// nanosecond either way, and the draw's span: the jitter `U[0,
+/// RETRANSMIT_JITTER_MAX]` includes its maximum, so a draw is taken modulo
+/// `RETRANSMIT_JITTER_MAX + 1 ns`.
 fn schedule_instants<S: Fx>() -> Vec<String> {
     let mut p = pair::<S>(A_RNG_T1);
     let t0 = p.t0;
@@ -2154,10 +2154,9 @@ fn the_schedule_to_the_nanosecond() {
     );
 }
 
-/// Ruling 72's `ConnectError::Local` (the failure is ours, not the peer's)
-/// on the KEM dial: a dial none of whose seven attempts reached the wire,
-/// because our provider's every encapsulation fails, ends `Local`, not
-/// `TimedOut`.
+/// `ConnectError::Local` (the failure is ours, not the peer's) on the KEM
+/// dial: a dial none of whose seven attempts reached the wire, because our
+/// provider's every encapsulation fails, ends `Local`, not `TimedOut`.
 fn never_on_the_wire_ends_local<S: Fx>() {
     let t0 = Instant::now();
     let ia = Id::<S>::seeded(A_SEED);

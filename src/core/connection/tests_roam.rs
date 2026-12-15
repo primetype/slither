@@ -1,12 +1,11 @@
-//! Slice 7's **implementer** tests: §7.3's roaming and budget, §7.5's
-//! keepalives and contested probe, driven by arithmetic on an `Instant`.
+//! Roaming and keepalives: the address-move predicate and the amplification
+//! budget, the keepalive timers, and the contested-address probe, driven by
+//! arithmetic on an `Instant`.
 //!
-//! Not the slice's acceptance criteria — those are two blind authors',
-//! written from `SPEC.md` and `CONTRACT-7.md` against a tree they never see
-//! (working rule 6). What these are for is the seams that have no other
-//! in-file exercise: the roam predicate's conjuncts, the two `path_gen`
-//! fences, the budget's hold-and-release, and the contested state's three
-//! states with their two unstated exits.
+//! These cover the seams that have no other in-file exercise: the roam
+//! predicate's conjuncts, the two `path_gen` fences, the budget's
+//! hold-and-release, and the contested state's three states with their two
+//! unstated exits.
 
 use std::net::SocketAddr;
 use std::sync::OnceLock;
@@ -39,7 +38,7 @@ fn c_addr() -> SocketAddr {
     v4(9, 41_000)
 }
 
-/// §8.4's ACK, as bytes. One block only — every use here acknowledges a
+/// An ACK frame, as bytes. One block only — every use here acknowledges a
 /// single counter, and a wider frame would assert nothing extra.
 fn ack_frame(largest: u64) -> Vec<u8> {
     let mut out = Vec::new();
@@ -51,14 +50,14 @@ fn ack_frame(largest: u64) -> Vec<u8> {
     out
 }
 
-/// §8.4's ACK over a **contiguous run** — `largest` and the `first_range`
+/// An ACK frame over a **contiguous run** — `largest` and the `first_range`
 /// counters below it.
 ///
-/// **[R41-T item 1]** Needed beside [`ack_frame`] because a single-counter
-/// ACK for a multi-packet burst is also a **loss** report: §13.2's packet
-/// threshold declares everything at least `K_PACKET_THRESHOLD` counters
-/// behind `largest` lost, and the congestion event that follows halves the
-/// very window the test is trying to observe being reset.
+/// Needed beside [`ack_frame`] because a single-counter ACK for a
+/// multi-packet burst is also a **loss** report: the packet threshold
+/// declares everything at least `K_PACKET_THRESHOLD` counters behind
+/// `largest` lost, and the congestion event that follows halves the very
+/// window the test is trying to observe being reset.
 fn ack_range_frame(largest: u64, first_range: u64) -> Vec<u8> {
     let mut out = Vec::new();
     put(&mut out, constants::FRAME_ACK);
@@ -82,14 +81,12 @@ fn count_cleared(d: &crate::core::connection::testfix::Drained) -> usize {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.5 — the persistent-keepalive band (rulings 40, 42, 44, 63)
+// The persistent-keepalive band
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Both boundaries, both directions. App. B names the two regressions this
-/// exists to catch: *"a test that pins the old floor at `DEAD_TIMEOUT` is
-/// the regression this obligation exists to catch, and a test asserting
-/// that 1 s is rejected is the mirror regression."* Neither is written
-/// here; both are asserted against.
+/// Both boundaries, both directions. Two regressions are guarded against: a
+/// floor pinned at `DEAD_TIMEOUT`, and a build that rejects 1 s. Neither is
+/// asserted for; both are asserted against.
 #[test]
 fn the_beacon_band_is_one_second_inclusive_to_dead_timeout_exclusive() {
     let mut solo = Solo::installed_at(origin());
@@ -112,7 +109,7 @@ fn the_beacon_band_is_one_second_inclusive_to_dead_timeout_exclusive() {
         solo.conn
             .set_persistent_keepalive(now, Some(constants::PERSISTENT_KEEPALIVE_MIN)),
         Ok(()),
-        "the floor is INCLUSIVE (ruling 42)"
+        "the floor is INCLUSIVE"
     );
     assert_eq!(
         solo.conn.persistent_keepalive(),
@@ -139,7 +136,7 @@ fn the_beacon_band_is_one_second_inclusive_to_dead_timeout_exclusive() {
         assert_eq!(
             solo.conn.set_persistent_keepalive(now, Some(rejected_high)),
             Err(ConfigError::KeepaliveTooLong),
-            "{rejected_high:?} is at or above DEAD_TIMEOUT (ruling 40)"
+            "{rejected_high:?} is at or above DEAD_TIMEOUT"
         );
     }
 
@@ -147,9 +144,8 @@ fn the_beacon_band_is_one_second_inclusive_to_dead_timeout_exclusive() {
     assert_eq!(solo.conn.persistent_keepalive(), None);
 }
 
-/// Ruling 44: a rejected call leaves the interval **unchanged** — no clamp.
-/// A clamping build passes every "returns `Err`" assertion above and fails
-/// this one.
+/// A rejected call leaves the interval **unchanged** — no clamp. A clamping
+/// build passes every "returns `Err`" assertion above and fails this one.
 #[test]
 fn a_rejected_interval_leaves_the_previous_one_untouched() {
     let mut solo = Solo::installed_at(origin());
@@ -183,11 +179,11 @@ fn a_rejected_interval_leaves_the_previous_one_untouched() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.5 — the passive dance and the beacon
+// The passive keepalive and the beacon
 // ═══════════════════════════════════════════════════════════════════════
 
-/// §7.5's passive rule: `Keepalive` arms **iff `R > S`**. A connection with
-/// no authenticated receive since install has `S == R` at the install, so it
+/// The passive rule: `Keepalive` arms **iff `R > S`**. A connection with no
+/// authenticated receive since install has `S == R` at the install, so it
 /// arms nothing and emits nothing.
 #[test]
 fn the_passive_keepalive_arms_only_after_a_receive() {
@@ -207,8 +203,8 @@ fn the_passive_keepalive_arms_only_after_a_receive() {
     );
 }
 
-/// The passive keepalive goes out at `S + KEEPALIVE_TIMEOUT` as §3.4's
-/// empty plaintext, and the send disarms it — `R > S` no longer holds.
+/// The passive keepalive goes out at `S + KEEPALIVE_TIMEOUT` as an empty
+/// plaintext, and the send disarms it — `R > S` no longer holds.
 #[test]
 fn the_passive_keepalive_sends_the_empty_plaintext_and_then_disarms() {
     let mut solo = Solo::installed_at(origin());
@@ -223,7 +219,7 @@ fn the_passive_keepalive_sends_the_empty_plaintext_and_then_disarms() {
     assert_eq!(
         transmits[0].data.len(),
         constants::DATA_HEADER_LEN + constants::AEAD_TAG_LEN,
-        "§3.4's empty plaintext is a 30-byte datagram"
+        "an empty plaintext is a 30-byte datagram"
     );
     assert_eq!(
         solo.conn.timer(TimerKind::Keepalive),
@@ -232,11 +228,11 @@ fn the_passive_keepalive_sends_the_empty_plaintext_and_then_disarms() {
     );
 }
 
-/// **[ruling 182]** `S` counts **marking** sends only. A `seal_quiet` send —
-/// here the ACK that the received PING owes — must neither advance `S` nor
-/// suppress the keepalive.
+/// `S` counts **marking** sends only. A `seal_quiet` send — here the ACK
+/// that the received PING owes — must neither advance `S` nor suppress the
+/// keepalive.
 ///
-/// The separating shape: a build reading §7.5's prose *"has not sent"* moves
+/// The separating shape: a build that reads the rule as "has not sent" moves
 /// `S` on the quiet ACK, and the keepalive deadline slides with it.
 #[test]
 fn a_quiet_send_neither_advances_s_nor_suppresses_the_keepalive() {
@@ -245,7 +241,7 @@ fn a_quiet_send_neither_advances_s_nor_suppresses_the_keepalive() {
     let d = solo.deliver(recv_at, &[constants::FRAME_PING as u8]);
     assert!(
         !d.transmits().is_empty(),
-        "the PING owes an ACK, and §12.4 sends it"
+        "the PING owes an ACK, and the ACK is sent"
     );
     assert_eq!(
         solo.conn.timer(TimerKind::Keepalive),
@@ -282,9 +278,9 @@ fn the_beacon_fires_without_a_receive_and_re_arms_itself() {
     );
 }
 
-/// Ruling 40: the beacon is a **marking** send, so it arms the death clock
-/// rather than deferring it. A connection whose entire output is beacons
-/// still dies at `R + DEAD_TIMEOUT`.
+/// The beacon is a **marking** send, so it arms the death clock rather than
+/// deferring it. A connection whose entire output is beacons still dies at
+/// `R + DEAD_TIMEOUT`.
 #[test]
 fn a_beacon_only_connection_still_dies_at_the_dead_timeout() {
     let mut solo = Solo::installed_at(origin());
@@ -309,12 +305,12 @@ fn a_beacon_only_connection_still_dies_at_the_dead_timeout() {
     assert_eq!(
         death,
         Some((origin() + constants::DEAD_TIMEOUT, ConnectionLost::TimedOut)),
-        "arming enables death, never defers it (ruling 40)"
+        "arming enables death, never defers it"
     );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.3 — the roam predicate
+// The roam predicate
 // ═══════════════════════════════════════════════════════════════════════
 
 /// All four conjuncts hold: an authenticated, window-fresh Data packet from
@@ -350,9 +346,9 @@ fn an_authenticated_fresh_packet_from_a_new_source_roams() {
     );
 }
 
-/// §3.4's keepalive is the smallest packet in the protocol and carries no
-/// frames — S18's *"the mover must send, and the keepalive is what does
-/// it"*. It must still roam, and its `AddressMoved` must reach the drain.
+/// A keepalive is the smallest packet in the protocol and carries no
+/// frames; when the peer is the one that moved, the keepalive is what it
+/// sends. It must still roam, and its `AddressMoved` must reach the drain.
 ///
 /// The separating shape: an `apply_live` that returns early for the empty
 /// plaintext without draining leaves the event queued for ever.
@@ -371,7 +367,7 @@ fn a_keepalive_from_a_new_source_roams_and_its_event_reaches_the_drain() {
     );
 }
 
-/// The two negatives §7.3 names, each failing its own conjunct.
+/// The two negatives, a forgery and a replay, each failing its own conjunct.
 #[test]
 fn neither_a_forgery_nor_a_replay_ever_moves_the_anchor() {
     let mut solo = Solo::installed_at(origin());
@@ -398,14 +394,14 @@ fn neither_a_forgery_nor_a_replay_ever_moves_the_anchor() {
     assert_eq!(
         solo.conn.remote_address(),
         Some(a_addr()),
-        "§7.2: no replayed packet ever moves the endpoint"
+        "no replayed packet ever moves the endpoint"
     );
     assert_eq!(solo.conn.path_generation(), 0);
     assert_eq!(count_moved(&d), 0);
 }
 
-/// §15.2: a closing connection *"does not roam; never to the triggering
-/// packet's source"*.
+/// A closing connection does not roam: its reply never goes to the
+/// triggering packet's source.
 #[test]
 fn a_closing_connection_does_not_roam() {
     let mut solo = Solo::installed_at(origin());
@@ -428,12 +424,12 @@ fn a_closing_connection_does_not_roam() {
     assert_eq!(count_moved(&d), 0);
     assert!(
         d.transmits().iter().all(|t| t.to == a_addr()),
-        "§15.2's reply goes to the anchor, never to the triggering source"
+        "the reply goes to the anchor, never to the triggering source"
     );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.3 — the anti-amplification budget
+// The anti-amplification budget
 // ═══════════════════════════════════════════════════════════════════════
 
 /// A `connect()`-created connection starts **validated**; a roam arms the
@@ -465,8 +461,8 @@ fn a_dialled_connection_starts_validated_and_a_roam_arms_the_budget() {
     );
 }
 
-/// An **accepted** connection is armed from its msg1 anchor (§5.6), which
-/// is the second and last arming event.
+/// An **accepted** connection is armed from its msg1 anchor, which is the
+/// second and last arming event.
 #[test]
 fn an_accepted_connection_is_armed_from_its_msg1_anchor() {
     let (_, sa, sb) = Solo::connecting();
@@ -478,10 +474,10 @@ fn an_accepted_connection_is_armed_from_its_msg1_anchor() {
     );
     let solo = Solo::around(conn, sa);
 
-    // **[A2]** `sent` is `RESP_PACKET_LEN`, not 0: the endpoint's msg2 went
-    // to this unvalidated anchor before this connection existed, and §7.3
-    // caps *total bytes sent*. Leaving those 107 uncounted measured 3.55×
-    // against a normative MUST of 3.
+    // `sent` is `RESP_PACKET_LEN`, not 0: the endpoint's msg2 went to this
+    // unvalidated anchor before this connection existed, and the limit caps
+    // *total bytes sent*. Leaving those 107 uncounted measured 3.55×
+    // against a limit of 3.
     assert_eq!(
         solo.conn.amplification_budget(),
         Some((
@@ -490,8 +486,8 @@ fn an_accepted_connection_is_armed_from_its_msg1_anchor() {
         )),
         "the msg1 credits the budget and the msg2 it provoked is charged to it"
     );
-    // **[ruling 208]** The floor is gone; what the arming records is the
-    // eight-byte challenge this address must echo.
+    // What the arming records is the eight-byte challenge this address must
+    // echo.
     assert!(
         solo.conn.outstanding_challenge().is_some(),
         "an armed budget owes a challenge to the address it is armed against"
@@ -523,9 +519,9 @@ fn the_budget_holds_output_and_a_receive_releases_it() {
     // A credited receive from the new anchor raises the ceiling.
     let before = solo.conn.amplification_budget().expect("still unvalidated");
     let _ = solo.deliver_from(now, c_addr(), &[constants::FRAME_PADDING as u8; 200]);
-    // `None` here is not a miss: a packet carrying an ACK above the floor
-    // validates the address outright (ruling 168), which is the strictly
-    // stronger outcome and admits everything.
+    // A padding-only packet validates nothing (only a matching
+    // `PATH_RESPONSE` does), so the budget is expected to stay armed; the
+    // check below is conditional on that.
     if let Some((_, credited)) = solo.conn.amplification_budget() {
         assert!(
             credited > before.1,
@@ -534,9 +530,9 @@ fn the_budget_holds_output_and_a_receive_releases_it() {
     }
 }
 
-/// **[ruling 169]** A **replayed** packet authenticates and must still fund
-/// nothing. The separating shape: crediting on `open` success alone rather
-/// than on the window mark.
+/// A **replayed** packet authenticates and must still fund nothing. The
+/// separating shape: crediting on `open` success alone rather than on the
+/// window mark.
 #[test]
 fn a_replayed_packet_funds_no_budget() {
     let mut solo = Solo::installed_at(origin());
@@ -562,12 +558,12 @@ fn a_replayed_packet_funds_no_budget() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.5 — the contested state
+// The contested state
 // ═══════════════════════════════════════════════════════════════════════
 
 /// On a **validated** address the mark and the transmission are one
 /// instant: the PING goes out, the deadline arms and `Contested` is emitted
-/// together, and the `Transmit` precedes the `Event` (§8.1).
+/// together, and the `Transmit` precedes the `Event`.
 #[test]
 fn a_mark_on_a_validated_address_transmits_at_once() {
     let mut solo = Solo::installed_at(origin());
@@ -597,16 +593,16 @@ fn a_mark_on_a_validated_address_transmits_at_once() {
     let event = d
         .position(|o| matches!(o, ConnOutput::Event(ConnEvent::Contested)))
         .expect("the event");
-    assert!(transmit < event, "§8.1: the Transmit, then the Event");
+    assert!(transmit < event, "the Transmit, then the Event");
     assert!(
         solo.conn.bytes_in_flight() > 0,
-        "ruling 43: the probe is in the sent map and in bytes_in_flight"
+        "the probe is in the sent map and in bytes_in_flight"
     );
 }
 
-/// The collapse (ruling 41), and its **load-bearing** assertion: the death
-/// instant does not move. A build that suppresses the second PING but
-/// re-arms the deadline passes "no second PING" and fails this.
+/// The collapse, and its **load-bearing** assertion: the death instant does
+/// not move. A build that suppresses the second PING but re-arms the
+/// deadline passes "no second PING" and fails this.
 #[test]
 fn a_second_mark_is_a_total_no_op_and_the_deadline_does_not_move() {
     let mut solo = Solo::installed_at(origin());
@@ -630,7 +626,7 @@ fn a_second_mark_is_a_total_no_op_and_the_deadline_does_not_move() {
     }
 }
 
-/// Ruling 179: a mark against a closing connection is a **total no-op**.
+/// A mark against a closing connection is a **total no-op**.
 #[test]
 fn a_mark_on_a_closing_connection_does_nothing() {
     let mut solo = Solo::installed_at(origin());
@@ -659,7 +655,7 @@ fn an_unanswered_probe_times_the_connection_out_and_sends_nothing() {
     solo.conn.handle_timeout(verdict);
     let d = drain(&mut solo.conn);
     assert_eq!(d.closed(), Some(ConnectionLost::TimedOut));
-    assert_eq!(d.transmits().len(), 0, "§15.4: nothing at the verdict");
+    assert_eq!(d.transmits().len(), 0, "nothing at the verdict");
     assert_eq!(count_contested(&d), 0);
     assert_eq!(
         count_cleared(&d),
@@ -668,7 +664,7 @@ fn an_unanswered_probe_times_the_connection_out_and_sends_nothing() {
     );
 }
 
-/// The verdict lands **before** §7.4's own 25 s deadline, which is the
+/// The verdict lands **before** the 25 s liveness deadline, which is the
 /// whole point of the probe: a connection whose peer has restarted is
 /// reclaimed in `KEEPALIVE_TIMEOUT` rather than `DEAD_TIMEOUT`.
 #[test]
@@ -686,9 +682,9 @@ fn the_contested_verdict_precedes_the_liveness_deadline() {
     );
 }
 
-/// Ruling 41's high-water mark: **any** ACK covering **any** counter at or
-/// above the floor clears the mark — not the probe's own packet. Here the
-/// probe itself is dropped and an ordinary Data packet's ACK does it.
+/// The high-water mark: **any** ACK covering **any** counter at or above
+/// the floor clears the mark — not the probe's own packet. Here the probe
+/// itself is dropped and an ordinary Data packet's ACK does it.
 #[test]
 fn any_ack_covering_the_floor_clears_the_mark() {
     let mut pair = Pair::installed_at(origin());
@@ -714,9 +710,9 @@ fn any_ack_covering_the_floor_clears_the_mark() {
     assert_eq!(count_cleared(&d), 1, "one ContestCleared: {:?}", d.outs);
 }
 
-/// **[ruling 175]** No cooldown, and every re-mark records a **fresh**
-/// floor. The separating shape: ruling 43's superseded "one probe per
-/// `KEEPALIVE_TIMEOUT`" refuses the second mark outright.
+/// No cooldown, and every re-mark records a **fresh** floor. The separating
+/// shape: a "one probe per `KEEPALIVE_TIMEOUT`" rule refuses the second
+/// mark outright.
 #[test]
 fn a_re_mark_after_a_clear_records_a_strictly_greater_floor() {
     let mut pair = Pair::installed_at(origin());
@@ -737,7 +733,7 @@ fn a_re_mark_after_a_clear_records_a_strictly_greater_floor() {
     let second = pair.a.contested().floor().expect("marked a second time");
     assert!(
         second > first,
-        "a fresh floor: {second} must exceed {first} (ruling 175)"
+        "a fresh floor: {second} must exceed {first}"
     );
     assert_eq!(
         count_contested(&d),
@@ -747,40 +743,37 @@ fn a_re_mark_after_a_clear_records_a_strictly_greater_floor() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §13.6 / §14.6 — the roam fences
+// The roam fences
 // ═══════════════════════════════════════════════════════════════════════
 
 /// A roam resets the controller and **keeps** the sent map and
-/// `bytes_in_flight` — §13.6's list, on both sides.
+/// `bytes_in_flight`, on both sides.
 ///
-/// # **[R41-T item 1]** This test used to assert nothing about the reset
+/// # Why the fixture runs a real ACK cycle first
 ///
-/// It wrote 800 bytes, roamed, and asserted `cwnd == INITIAL_WINDOW`. But
-/// `Controller::on_ack` is the **only** path that moves `cwnd` upward and
-/// the fixture never delivered an ACK, so `cwnd` had never left
-/// `INITIAL_WINDOW` and the assertion was satisfied by a `NewReno::reset`
-/// with an **empty body** — working rule 9's "a bound the collapsed
-/// implementation satisfies for free", measured. The same was true of the
-/// `min_rtt` assertion below: with no ACK there is no RTT sample, so
-/// `min_rtt` was already `None` before the roam.
+/// `Controller::on_ack` is the **only** path that moves `cwnd` upward. With
+/// no ACK delivered, `cwnd` never leaves `INITIAL_WINDOW` and the `cwnd ==
+/// INITIAL_WINDOW` assertion would be satisfied by a `NewReno::reset` with
+/// an **empty body**. The same holds for `min_rtt`: with no ACK there is no
+/// RTT sample, so `min_rtt` would already be `None` before the roam.
 ///
-/// The fixture now drives a real ACK cycle first, so both are preconditions
+/// So the fixture drives a real ACK cycle first, and both are preconditions
 /// that a no-op reset violates. Two details of that cycle are load-bearing:
 ///
-/// * **The burst must be more than one packet.** §14.5's `app_limited` is
-///   stamped at seal time on the packet that empties the send queue while
-///   headroom remains, and `on_ack` returns without growing on an
-///   app-limited packet. A single-packet write grows `cwnd` by nothing.
-/// * **The ACK must cover the whole burst.** §13.2's packet threshold
-///   declares everything three or more counters behind `largest` lost, and
-///   the resulting congestion event would *halve* `cwnd` — which is why
+/// * **The burst must be more than one packet.** `app_limited` is stamped
+///   at seal time on the packet that empties the send queue while headroom
+///   remains, and `on_ack` returns without growing on an app-limited
+///   packet. A single-packet write grows `cwnd` by nothing.
+/// * **The ACK must cover the whole burst.** The packet threshold declares
+///   everything three or more counters behind `largest` lost, and the
+///   resulting congestion event would *halve* `cwnd` — which is why
 ///   `ack_range_frame` exists beside `ack_frame`.
 ///
 /// Mutation caught: `NewReno::reset`'s body emptied — `cwnd` stays at its
 /// grown value and `min_rtt` keeps the old path's floor. The companion
 /// [`a_roam_lifts_the_slow_start_threshold_back_to_u64_max`] covers the
-/// other half of §14.6's initial state, which a `reset` that assigns only
-/// `cwnd` still passes here.
+/// other half of the controller's initial state, which a `reset` that
+/// assigns only `cwnd` still passes here.
 #[test]
 fn a_roam_resets_the_controller_and_keeps_the_flight() {
     let mut solo = Solo::installed_at(origin());
@@ -788,7 +781,7 @@ fn a_roam_resets_the_controller_and_keeps_the_flight() {
 
     // A burst of several packets: every one but the last is sealed while
     // the send queue is non-empty, so every one but the last is **not**
-    // app-limited and its acknowledgement grows the window (§14.5).
+    // app-limited and its acknowledgement grows the window.
     let r = solo.conn.open(crate::core::Dir::Uni).expect("a uni stream");
     let _ = write_all(&mut solo.conn, now, r, &[7u8; 4096]);
     let d = drain(&mut solo.conn);
@@ -796,7 +789,7 @@ fn a_roam_resets_the_controller_and_keeps_the_flight() {
     assert!(
         burst >= 2,
         "premise: more than one packet, so at least one is not app-limited \
-         and §14.2's slow start has something to grow on (burst {burst})",
+         and slow start has something to grow on (burst {burst})",
     );
     let sealed = solo.conn.next_counter().expect("established") - 1;
 
@@ -811,8 +804,8 @@ fn a_roam_resets_the_controller_and_keeps_the_flight() {
          behind to be declared lost and halve the window",
     );
 
-    // A second burst, so §13.6's *"the sent map is kept"* has something to
-    // be true of at the roam.
+    // A second burst, so "the sent map is kept" has something to be true of
+    // at the roam.
     let resend_at = ack_at + Duration::from_millis(10);
     let _ = write_all(&mut solo.conn, resend_at, r, &[7u8; 2048]);
     let _ = drain(&mut solo.conn);
@@ -842,32 +835,31 @@ fn a_roam_resets_the_controller_and_keeps_the_flight() {
     assert_eq!(
         solo.conn.congestion_window(),
         constants::INITIAL_WINDOW,
-        "§14.6: cwnd resets to INITIAL_WINDOW"
+        "cwnd resets to INITIAL_WINDOW"
     );
     assert_eq!(
         solo.conn.bytes_in_flight(),
         in_flight,
-        "§13.6: the sent map is kept and bytes_in_flight is not reset"
+        "the sent map is kept and bytes_in_flight is not reset"
     );
     assert_eq!(solo.conn.path_generation(), 1);
     assert_eq!(
         solo.conn.recovery().rtt().min_rtt(),
         None,
-        "§13.1: min_rtt is re-seeded so it may rise"
+        "min_rtt is re-seeded so it may rise"
     );
 }
 
-/// §14.6's other half: the roam puts `ssthresh` **back at `u64::MAX`**, so
-/// the new path starts in slow start rather than inheriting the old path's
-/// congestion-avoidance threshold.
+/// The other half of the reset: the roam puts `ssthresh` **back at
+/// `u64::MAX`**, so the new path starts in slow start rather than
+/// inheriting the old path's congestion-avoidance threshold.
 ///
-/// **[R41-T item 1]** `cwnd` and `ssthresh` are separate assignments in
-/// `NewReno::reset`, and the sibling test above is passed by a `reset` that
-/// makes only the first. §13.6's roam table names both in one row —
-/// *"**reset** to `INITIAL_WINDOW` / `ssthresh = u64::MAX`"* — so both are
-/// asserted, and the precondition here is what makes the second one a test:
-/// `ssthresh` starts at `u64::MAX`, so without a loss episode first the
-/// assertion holds for a `reset` that never touches it.
+/// `cwnd` and `ssthresh` are separate assignments in `NewReno::reset`, and
+/// the sibling test above is passed by a `reset` that makes only the first.
+/// The roam resets to `INITIAL_WINDOW` with `ssthresh = u64::MAX`, so both
+/// are asserted, and the precondition here is what makes the second one a
+/// test: `ssthresh` starts at `u64::MAX`, so without a loss episode first
+/// the assertion holds for a `reset` that never touches it.
 ///
 /// Mutation caught: the `self.ssthresh = u64::MAX;` line dropped from
 /// `NewReno::reset`. That build carries the old path's threshold across,
@@ -886,14 +878,14 @@ fn a_roam_lifts_the_slow_start_threshold_back_to_u64_max() {
     assert_eq!(
         solo.conn.congestion.ssthresh(),
         u64::MAX,
-        "§14.2: ssthresh starts at u64::MAX, which is why a loss episode \
+        "ssthresh starts at u64::MAX, which is why a loss episode \
          has to come before the roam for this test to assert anything",
     );
 
-    // A long burst, acknowledged **only at its head**: §13.2's packet
-    // threshold (K_PACKET_THRESHOLD) then declares everything three or more
-    // counters behind `largest` lost, and §14.3 turns the whole scan into
-    // one congestion event.
+    // A long burst, acknowledged **only at its head**: the packet threshold
+    // (K_PACKET_THRESHOLD) then declares everything three or more counters
+    // behind `largest` lost, and the whole scan becomes one congestion
+    // event.
     let r = solo.conn.open(crate::core::Dir::Uni).expect("a uni stream");
     let _ = write_all(&mut solo.conn, now, r, &[7u8; 8192]);
     let d = drain(&mut solo.conn);
@@ -912,7 +904,7 @@ fn a_roam_lifts_the_slow_start_threshold_back_to_u64_max() {
     let cut = solo.conn.congestion.ssthresh();
     assert!(
         cut < u64::MAX,
-        "**precondition, and it guards this test's own validity**: §14.3's \
+        "**precondition, and it guards this test's own validity**: the \
          congestion event cut ssthresh to the halved window ({cut}). \
          Without it the assertion below is satisfied by a `reset` that \
          never assigns ssthresh at all.",
@@ -925,7 +917,7 @@ fn a_roam_lifts_the_slow_start_threshold_back_to_u64_max() {
     assert_eq!(
         solo.conn.congestion.ssthresh(),
         u64::MAX,
-        "§14.6 / §13.6: the controller resets to **initial state** on the \
+        "the controller resets to **initial state** on the \
          roam seam, and ssthresh = u64::MAX is half of that state — a new \
          path carries no continuity evidence, including no threshold",
     );
@@ -1015,26 +1007,26 @@ fn _addresses_are_distinct() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §16.5 — the two relations ruling 174 added
+// Timer-evaluation order
 // ═══════════════════════════════════════════════════════════════════════
 
-/// **[ruling 174]** *"Loss/PTO/`AckDelay` precede keepalive evaluation."*
+/// Loss, PTO and `AckDelay` timers are evaluated before the keepalive.
 ///
-/// This one does **not** follow from §16.5's governing principle — it is
-/// `AckDelay` before `Keepalive`, which is emission-before-emission — so it
-/// is stated rather than derived, and it has to be pinned rather than
-/// argued.
+/// This does **not** follow from the general timer-ordering principle (see
+/// `timers.rs`) — it is `AckDelay` before `Keepalive`, which is
+/// emission-before-emission — so it is stated rather than derived, and it
+/// has to be pinned rather than argued.
 ///
 /// The separating shape is a build that seals the keepalive inside its own
-/// timer arm: the keepalive is §3.4's empty plaintext and carries **no
+/// timer arm: the keepalive is an empty plaintext and carries **no
 /// frames**, so it cannot carry the owed ACK itself, and the ACK's own
 /// packet would then follow it onto the wire.
 #[test]
 fn an_owed_ack_is_emitted_before_the_keepalive_at_one_instant() {
     let mut solo = Solo::installed_at(origin());
 
-    // One in-order packet arms `AckDelay` rather than acking at once
-    // (§12.4), and the receive puts `R > S`, which arms `Keepalive` at
+    // One in-order packet arms `AckDelay` rather than acking at once (the
+    // ACK cadence), and the receive puts `R > S`, which arms `Keepalive` at
     // `S + KEEPALIVE_TIMEOUT` — `S` being the install.
     let recv_at = origin() + Duration::from_millis(1);
     let d = solo.deliver(recv_at, &[constants::FRAME_PING as u8]);
@@ -1042,9 +1034,9 @@ fn an_owed_ack_is_emitted_before_the_keepalive_at_one_instant() {
     let keepalive = solo
         .conn
         .timer(TimerKind::Keepalive)
-        .expect("§7.5 armed it");
+        .expect("the receive armed it");
     let Some(ack_delay) = ack_delay else {
-        // §12.4 acked immediately, so the two cannot be collided here and
+        // the ACK went out immediately, so the two cannot be collided here and
         // the relation is not reachable from this shape.
         assert!(!d.transmits().is_empty());
         return;
@@ -1063,13 +1055,13 @@ fn an_owed_ack_is_emitted_before_the_keepalive_at_one_instant() {
     );
     assert!(
         packets[1].is_empty(),
-        "then §3.4's empty plaintext, which carries no frames at all: {packets:?}"
+        "then an empty plaintext, which carries no frames at all: {packets:?}"
     );
 }
 
 /// The companion that keeps the test above a *rule* rather than an
 /// accident: a keepalive that finds a marking send already made at this
-/// instant does not fire redundantly (§16.5, ruling 174's last bullet).
+/// instant does not fire redundantly.
 #[test]
 fn a_marking_send_in_the_same_evaluation_suppresses_the_keepalive() {
     let mut solo = Solo::installed_at(origin());
@@ -1078,7 +1070,7 @@ fn a_marking_send_in_the_same_evaluation_suppresses_the_keepalive() {
     let keepalive = solo
         .conn
         .timer(TimerKind::Keepalive)
-        .expect("§7.5 armed it");
+        .expect("the receive armed it");
 
     // Application data queued for the same instant the keepalive is due.
     // The pump seals it — a marking send — before the keepalive is reached.
@@ -1100,13 +1092,13 @@ fn a_marking_send_in_the_same_evaluation_suppresses_the_keepalive() {
     );
 }
 
-/// §18.2's `slither::roam` row carries *"the challenge drawn and **sent**
-/// at each arming"* — the sent half, which emitted nothing.
+/// The trace under `slither::roam` records the challenge drawn and **sent**
+/// at each arming; this test covers the sent half.
 ///
 /// Emitted **inside** the packing success rather than beside it, so the
-/// event says the frame reached the plaintext: a challenge that did not
-/// fit is not a challenge that was sent. §7.3's budget is exactly the
-/// condition under which it might not fit, which is what makes the
+/// event says the frame reached the plaintext: a challenge that did not fit
+/// is not a challenge that was sent. The amplification budget is exactly
+/// the condition under which it might not fit, which is what makes the
 /// distinction worth having.
 ///
 /// The value is withheld for the reason given on the accept-path arming's
@@ -1156,6 +1148,6 @@ fn a_packed_path_challenge_is_traced_under_roam() {
     assert_eq!(
         sent.len(),
         1,
-        "§18.2: the challenge sent at this arming must be traced, exactly          once — it is packed once and the budget owes one"
+        "the challenge sent at this arming must be traced, exactly once — it is packed once and the budget owes one"
     );
 }

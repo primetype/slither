@@ -1,10 +1,10 @@
-//! Acceptance tests B1-B8 of the family seam in the endpoint core: the
+//! Acceptance tests (B1-B8) of the family seam in the endpoint core: the
 //! KEM refusals a test can reach, the anti-amplification credit per
 //! family, every endpoint verb instantiated on a KEM identity, the trace
 //! labels the step move must not rename, and the labels on every KEM arm.
 //!
-//! Written from the slice contract, blind to the implementation. Every
-//! test names the broken build it exists to turn red.
+//! Every test names the broken build it exists to turn red. Each test's doc
+//! comment begins with its label, B1 to B8.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -138,10 +138,9 @@ fn real_init(now: Instant, to: SocketAddr, to_static: PublicKeyOf<DhId>) -> Vec<
 // B1-B3: the reachable refusals, and the credit
 // ═══════════════════════════════════════════════════════════════════════
 
-/// B1. On a KEM suite `mint_pending` mints a pending (ruling 90's first
-/// half, 0 DH) and, as on a DH suite, emits nothing and writes no
-/// `slither::io` line until its first attempt. Broken: the pre-S6 refusal
-/// kept.
+/// B1. On a KEM suite `mint_pending` mints a pending (no DH performed) and,
+/// as on a DH suite, emits nothing and writes no `slither::io` line until
+/// its first attempt. Broken: a build that still refuses a KEM dial.
 #[test]
 fn a_kem_dial_mints_a_pending_and_emits_nothing_before_its_first_attempt() {
     let now = Instant::now();
@@ -796,8 +795,8 @@ fn a_dh_suite_without_both_datagram_lengths_is_credited_nothing() {
 }
 
 /// A KEM dial writes the PENDING row, so a second dial to the same static
-/// is `AlreadyConnected` (ruling 297 RD2: "a dial is in flight until it
-/// ends under item 1"). Broken: the KEM mint writing no static row.
+/// is `AlreadyConnected`: a dial is in flight until it ends. Broken: the
+/// KEM mint writing no static row.
 #[test]
 fn a_second_kem_dial_to_one_static_is_already_connected() {
     let now = Instant::now();

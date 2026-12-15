@@ -1,32 +1,31 @@
-//! Exhaustiveness fence over SPEC.md §18.1's error taxonomy.
+//! Exhaustiveness fence over the public error taxonomy.
 //!
-//! §18.1 is explicit: "Closed and normative: every variant this
-//! specification names appears here exactly once." For each of the ten
-//! error types this file defines a function that takes a value of that
-//! type and `match`es it with **no wildcard arm**. That absence is the
-//! whole point: a `_` arm would silently keep compiling the day a variant
-//! is added or removed, defeating the fence. If a variant list here ever
-//! stops matching the crate's, this file stops *compiling* — do not "fix"
-//! that by adding a `_` arm; it means either SPEC.md or the crate moved
-//! and the taxonomy needs a ruling, per CLAUDE.md's frozen-spec rule.
+//! The taxonomy is closed: every variant of every error type appears
+//! exactly once. For each of the ten error types this file defines a
+//! function that takes a value of that type and `match`es it with **no
+//! wildcard arm**. That absence is the whole point: a `_` arm would silently
+//! keep compiling the day a variant is added or removed, defeating the
+//! fence. If a variant list here ever stops matching the crate's, this file
+//! stops *compiling*. Do not "fix" that by adding a `_` arm: it means the
+//! error taxonomy changed, and that is a deliberate decision, not a test
+//! edit.
 //!
 //! Each fence function is referenced (as a bare function pointer) from a
-//! `#[test]`, rather than called on a constructed instance — several
+//! `#[test]`, rather than called on a constructed instance: several
 //! variants carry fields (e.g. `ConnectionLost::PeerClosed`'s `reason`)
-//! whose exact Rust type §18.1 does not spell out, and guessing one to
+//! whose exact Rust type is not fixed by the taxonomy, and guessing one to
 //! build a dummy value would risk a false-negative compile failure
 //! unrelated to the taxonomy itself. Taking the function pointer is enough
 //! to force the match to be type-checked (and to keep it from being
-//! flagged dead code under `-D warnings`) without that risk. Where §18.1
-//! *does* give an explicit field type (`WriteError::Reset(u64)`,
+//! flagged dead code under `-D warnings`) without that risk. Where the
+//! taxonomy *does* give an explicit field type (`WriteError::Reset(u64)`,
 //! `ReadError::Reset(u64)`), the match arm below annotates the binding
 //! with that type, so a field-type drift also fails to compile.
 //!
-//! `ConfigError` is the one exception to "from §18.1": per ruling 44
-//! (grep `ConfigError` in SPEC.md), it is a **configuration** error for
-//! `set_persistent_keepalive` and is deliberately kept outside §18.1's
-//! protocol-error taxonomy — no peer, packet, or connection state is
-//! involved. It is checked here against §16.2 instead.
+//! `ConfigError` is the one exception: it is a **configuration** error for
+//! `set_persistent_keepalive` and `Config::with_flow_windows`, and is kept
+//! outside the protocol-error taxonomy, because no peer, packet, or
+//! connection state is involved.
 
 use slither::error::*;
 
@@ -34,12 +33,11 @@ fn requires_clone<T: Clone>() {}
 
 #[test]
 fn connection_lost_is_clone() {
-    // SPEC.md §16.2, ruling 46 ("A connection's death ... [is] awaitable."):
     // `closed()` is a *latched* signal, awaitable concurrently from any
     // number of tasks, and resolves with the `ConnectionLost` that ended
-    // the connection every time it's polled after death — which the spec
-    // says "asks only that `ConnectionLost` be `Clone`, a derive, not a
-    // variant change; §18.1 stays closed."
+    // the connection every time it is polled after death. That needs
+    // `ConnectionLost` to be `Clone`, which is a derive, not a variant
+    // change: the taxonomy stays closed.
     requires_clone::<ConnectionLost>();
 }
 
@@ -104,13 +102,12 @@ fn config_error_is_exhaustively_matched() {
 // The fence functions themselves.
 // =======================================================================
 
-/// SPEC.md §18.1: `ConnectError::{AlreadyConnected, TimedOut, Local}` —
-/// exactly three variants, all unit. `AlreadyConnected` is returned by
-/// `connect()` itself and also as the tie-break-loser resolution of an
-/// in-flight `Connecting` (§6.4's PENDING branch, §6.7); `TimedOut` is
-/// initial-connect give-up at `HANDSHAKE_GIVEUP` (§5.5); `Local`
-/// **[RATIFIED 2026/08/15 — ruling 72]** is *our own* `Identity::open()`
-/// failing — a locked enclave, a hardware fault.
+/// `ConnectError::{AlreadyConnected, TimedOut, Local}`: exactly three
+/// variants, all unit. `AlreadyConnected` is returned by `connect()` itself
+/// and also as the resolution of an in-flight `Connecting` that loses the
+/// simultaneous-dial tie-break; `TimedOut` is the initial-connect give-up at
+/// `HANDSHAKE_GIVEUP`; `Local` is *our own* `Identity::open()` failing, for
+/// example a locked enclave or a hardware fault.
 fn match_connect_error(e: ConnectError) {
     match e {
         ConnectError::AlreadyConnected => {}
@@ -119,24 +116,17 @@ fn match_connect_error(e: ConnectError) {
     }
 }
 
-/// SPEC.md §18.1: `IntroError::{Expired, Evicted, Internal, Malformed,
-/// Local, EndpointDropped}` — exactly **six** variants, all unit.
-/// `Superseded` appears nowhere (§6.3) — it is still not a variant to add
-/// here. `Local` **[RATIFIED 2026/08/15 — ruling 72]** is *our own*
+/// `IntroError::{Expired, Evicted, Internal, Malformed, Local,
+/// EndpointDropped}`: exactly **six** variants, all unit. There is no
+/// `Superseded` variant, and none should be added. `Local` is *our own*
 /// provider failing, and is the opposite of `Malformed` in every way that
 /// matters: the chain is left **parked** and a retry can still succeed,
 /// where a `Malformed` chain is discarded and the verdict is definitive.
 ///
-/// **[RATIFIED 2026/08/18 — ruling 261]** `Evicted` is the sixth. This
-/// doc read *"exactly five variants"* and it was the fence §18.1's closure
-/// is enforced by, so the count is corrected here with the enum. §6.3's two
-/// cap rules displace a parked chain **before** its TTL, and every staged
-/// verb reported that as `Expired` — not a vague message but a false one,
-/// naming a 15 s timeout for a microsecond-scale loss of a race for a slot.
-///
-/// **§18.1 itself still lists five and owes the amendment** — the section
-/// is normative and this file is the fence for it, so until SPEC.md carries
-/// `Evicted` the two disagree by exactly this ruling.
+/// `Evicted` reports a parked chain displaced by one of the two cap rules
+/// before its TTL. It is distinct from `Expired`, which would falsely name
+/// the 15 s timeout for what was a microsecond-scale loss of a race for a
+/// slot.
 fn match_intro_error(e: IntroError) {
     match e {
         IntroError::Expired => {}
@@ -148,12 +138,11 @@ fn match_intro_error(e: IntroError) {
     }
 }
 
-/// SPEC.md §18.1: `AuthError::{Replay, HandshakeFailed, Expired, Local,
-/// EndpointDropped}` — exactly five variants, all unit. `HandshakeFailed`
-/// is called out as "the only variant in the staged taxonomy that is a
-/// security signal"; `Local` **[RATIFIED 2026/08/15 — ruling 78]** exists
-/// so that *our own* provider failing does not fall through to it and
-/// report the peer as an attacker.
+/// `AuthError::{Replay, HandshakeFailed, Expired, Local, EndpointDropped}`:
+/// exactly five variants, all unit. `HandshakeFailed` is the only variant in
+/// the staged taxonomy that is a security signal; `Local` exists so that
+/// *our own* provider failing does not fall through to it and report the
+/// peer as an attacker.
 fn match_auth_error(e: AuthError) {
     match e {
         AuthError::Replay => {}
@@ -164,10 +153,9 @@ fn match_auth_error(e: AuthError) {
     }
 }
 
-/// SPEC.md §18.1: `AcceptError::{Stale, EndpointDropped}` — exactly two
-/// variants, both unit. Explicitly **not** four: `Expired` and
-/// `AlreadyConnected` are both called out by name as absent ("There is no
-/// `Expired` here ... There is no `AlreadyConnected`").
+/// `AcceptError::{Stale, EndpointDropped}`: exactly two variants, both
+/// unit. Explicitly **not** four: there is no `Expired` and no
+/// `AlreadyConnected` here.
 fn match_accept_error(e: AcceptError) {
     match e {
         AcceptError::Stale => {}
@@ -175,21 +163,21 @@ fn match_accept_error(e: AcceptError) {
     }
 }
 
-/// SPEC.md §18.1: `ConnectionLost::{TimedOut, NonceExhausted,
-/// LocallyClosed, PeerClosed { code, reason }, ProtocolViolation { code },
-/// Replaced, EndpointDropped}` — exactly seven variants. `PeerClosed` and
-/// `ProtocolViolation` are the two struct-shaped ones (the shape itself —
-/// field names and arity — is what this match's patterns assert); the
-/// other five are unit.
+/// `ConnectionLost::{TimedOut, NonceExhausted, LocallyClosed,
+/// PeerClosed { code, reason }, ProtocolViolation { code }, Replaced,
+/// EndpointDropped}`: exactly seven variants. `PeerClosed` and
+/// `ProtocolViolation` are the two struct-shaped ones (the shape itself,
+/// field names and arity, is what this match's patterns assert); the other
+/// five are unit.
 fn match_connection_lost(e: ConnectionLost) {
     match e {
         ConnectionLost::TimedOut => {}
         ConnectionLost::NonceExhausted => {}
         ConnectionLost::LocallyClosed => {}
         ConnectionLost::PeerClosed { code, reason } => {
-            // Shape only (§18.1 does not pin the field types beyond
-            // "carries the peer's CLOSE payload"): both fields must exist,
-            // named exactly `code` and `reason`.
+            // Shape only (the field types are not pinned beyond "carries
+            // the peer's CLOSE payload"): both fields must exist, named
+            // exactly `code` and `reason`.
             let _ = code;
             let _ = reason;
         }
@@ -201,19 +189,19 @@ fn match_connection_lost(e: ConnectionLost) {
     }
 }
 
-/// SPEC.md §18.1: `WriteError::{Reset(u64), ConnectionLost(ConnectionLost),
-/// Finished}` — exactly three *documented* variants, but this is the ONE
-/// type in the taxonomy ruling 61 marks `#[non_exhaustive]` (§19 reserves
-/// `Stopped` for the deferred STOP_SENDING round, so this type demonstrably
-/// will gain a variant). `#[non_exhaustive]` has no effect within the
-/// defining crate, but this file is compiled as a separate crate (anything
-/// under `tests/` is), and from outside the defining crate the compiler
-/// *requires* a wildcard arm on a non_exhaustive enum's match — there is no
-/// way to satisfy rustc here without one, unlike every other function in
-/// this file. The `_` below is therefore load-bearing, not a shortcut: it
-/// stays loud by panicking rather than silently doing nothing, so an
-/// actually-new variant is still caught (at test-run time, since a compile
-/// time catch is exactly what `#[non_exhaustive]` forecloses here).
+/// `WriteError::{Reset(u64), ConnectionLost(ConnectionLost), Finished}`:
+/// exactly three *documented* variants, but this is the ONE type in the
+/// taxonomy marked `#[non_exhaustive]`, because a `Stopped` variant is
+/// reserved for a later addition and this type will demonstrably gain a
+/// variant. `#[non_exhaustive]` has no effect within the defining crate,
+/// but this file is compiled as a separate crate (anything under `tests/`
+/// is), and from outside the defining crate the compiler *requires* a
+/// wildcard arm on a non_exhaustive enum's match; there is no way to
+/// satisfy rustc here without one, unlike every other function in this
+/// file. The `_` below is therefore load-bearing, not a shortcut: it stays
+/// loud by panicking rather than silently doing nothing, so an actually-new
+/// variant is still caught (at test-run time, since a compile-time catch is
+/// exactly what `#[non_exhaustive]` forecloses here).
 fn match_write_error(e: WriteError) {
     match e {
         WriteError::Reset(code) => {
@@ -223,11 +211,11 @@ fn match_write_error(e: WriteError) {
             let _: ConnectionLost = inner;
         }
         WriteError::Finished => {}
-        // NOT a fence. `WriteError` is `#[non_exhaustive]` (ruling 61),
-        // and this file is a separate crate, so the compiler REQUIRES this
-        // arm — which means it silently absorbs any variant added later.
-        // Proven by mutation at slice 0: an eleventh variant passed
-        // `cargo build`, `cargo test`, and this very test.
+        // NOT a fence. `WriteError` is `#[non_exhaustive]`, and this file is
+        // a separate crate, so the compiler REQUIRES this arm, which means
+        // it silently absorbs any variant added later. Mutation testing
+        // showed it: an extra variant passed `cargo build`, `cargo test`,
+        // and this very test.
         //
         // The real fence for `WriteError` is IN-CRATE, at
         // `src/error.rs::tests::write_error_is_exhaustive_in_crate`, where
@@ -237,8 +225,8 @@ fn match_write_error(e: WriteError) {
     }
 }
 
-/// SPEC.md §18.1: `ReadError::{Reset(u64), ConnectionLost(ConnectionLost)}`
-/// — exactly two variants. `Reset(code)` is the peer's RESET_STREAM (§9.6).
+/// `ReadError::{Reset(u64), ConnectionLost(ConnectionLost)}`: exactly two
+/// variants. `Reset(code)` is the peer's RESET_STREAM.
 fn match_read_error(e: ReadError) {
     match e {
         ReadError::Reset(code) => {
@@ -250,9 +238,8 @@ fn match_read_error(e: ReadError) {
     }
 }
 
-/// SPEC.md §18.1: `MessageError::{TooLarge, ConnectionLost(ConnectionLost)}`
-/// — exactly two variants. `TooLarge`: payload > `MESSAGE_RECV_MAX` at the
-/// handle (§9.8).
+/// `MessageError::{TooLarge, ConnectionLost(ConnectionLost)}`: exactly two
+/// variants. `TooLarge`: payload > `MESSAGE_RECV_MAX` at the handle.
 fn match_message_error(e: MessageError) {
     match e {
         MessageError::TooLarge => {}
@@ -262,9 +249,8 @@ fn match_message_error(e: MessageError) {
     }
 }
 
-/// SPEC.md §18.1: `DatagramError::{TooLarge,
-/// ConnectionLost(ConnectionLost)}` — exactly two variants. `TooLarge`:
-/// payload > `MAX_DATAGRAM_PAYLOAD` at the handle (§11.4).
+/// `DatagramError::{TooLarge, ConnectionLost(ConnectionLost)}`: exactly two
+/// variants. `TooLarge`: payload > `MAX_DATAGRAM_PAYLOAD` at the handle.
 fn match_datagram_error(e: DatagramError) {
     match e {
         DatagramError::TooLarge => {}
@@ -274,19 +260,16 @@ fn match_datagram_error(e: DatagramError) {
     }
 }
 
-/// `ConfigError` is deliberately **outside** §18.1's closed taxonomy
-/// (ruling 44: "`ConfigError` is a **configuration** error and
-/// deliberately sits outside §18.1's protocol-error taxonomy ... no peer,
-/// no packet, and no connection state is involved, and nothing about it is
-/// observable on the wire"). Its homes are §16.2 and §10.2:
-/// `set_persistent_keepalive` returns `Result<(), ConfigError>` —
-/// `KeepaliveTooShort` (below 1 s, the floor, ruling 42) and
-/// `KeepaliveTooLong` (at or above `DEAD_TIMEOUT`, the ceiling, ruling
-/// 40) — and `Config::with_flow_windows` returns
-/// `Result<Config, ConfigError>` with ruling 259(viii)'s three window
-/// refusals: `WindowTooSmall` (below the ratified initial),
-/// `WindowTooLarge` (above `2^62 - 1`), `StreamWindowAboveConnection`
-/// (the pair inverted). Each variant names the bound it violated.
+/// `ConfigError` is deliberately **outside** the closed protocol-error
+/// taxonomy: it is a **configuration** error, no peer, no packet and no
+/// connection state is involved, and nothing about it is observable on the
+/// wire. `set_persistent_keepalive` returns `Result<(), ConfigError>`:
+/// `KeepaliveTooShort` (below 1 s, the floor) and `KeepaliveTooLong` (at or
+/// above `DEAD_TIMEOUT`, the ceiling). `Config::with_flow_windows` returns
+/// `Result<Config, ConfigError>` with three window refusals:
+/// `WindowTooSmall` (below the protocol's initial window), `WindowTooLarge`
+/// (above `2^62 - 1`), `StreamWindowAboveConnection` (the pair inverted).
+/// Each variant names the bound it violated.
 fn match_config_error(e: ConfigError) {
     match e {
         ConfigError::KeepaliveTooShort => {}

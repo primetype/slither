@@ -1,17 +1,11 @@
-//! Acceptance tests for **ruling 302's endpoint-wide token bucket** at the
-//! shell, with two real endpoints on tokio's paused clock (slice S3, T15
-//! and T16 of its contract).
+//! Acceptance tests for the endpoint-wide token bucket at the shell, with
+//! two real endpoints on tokio's paused clock.
 //!
-//! # Authorship (CLAUDE.md working rule 6)
+//! The idiom is `tests/story_intro.rs`'s; no code is shared with it.
 //!
-//! Written blind, from the slice contract's decisions, item signatures and
-//! acceptance list alone, against the tree before the slice. The idiom is
-//! `tests/story_intro.rs`'s; no code is shared with it.
-//!
-//! T15 is 302 open point 4's companion to S10, as behaviour: under a flood
-//! of copies of one genuine message 1, the bucket admits its burst, drops
-//! and counts the rest, spends no DH, and the established connection keeps
-//! moving data. Its STORIES.md text is not written here.
+//! Under a flood of copies of one genuine message 1, the bucket admits its
+//! burst, drops and counts the rest, spends no DH, and the established
+//! connection keeps moving data.
 //!
 //! Every count is a literal (16, 48, 4, 8 ...), never derived from the
 //! constants under test. Virtual time only: `tokio::time::sleep` on the
@@ -89,7 +83,7 @@ async fn read_exact_eq(r: &mut slither::shell::RecvStream<Suite>, want: &[u8], w
     assert_eq!(got, want, "{what}: bytes differ");
 }
 
-/// **T15.** Established connections are undisturbed under a flood, and the
+/// Established connections are undisturbed under a flood, and the
 /// flood costs the responder its burst of 0-DH parks and nothing else.
 ///
 /// Broken: no bucket surfaces 64; a per-source bucket surfaces 64; a build
@@ -162,7 +156,7 @@ async fn established_connections_undisturbed_under_flood() {
     .await;
 }
 
-/// **T16.** The shell builder's settings reach the core bucket: burst, then
+/// The shell builder's settings reach the core bucket: burst, then
 /// one per interval.
 ///
 /// Broken: settings not carried from the builder's `Config` to the core

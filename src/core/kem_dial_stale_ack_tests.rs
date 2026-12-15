@@ -1,4 +1,4 @@
-//! A stale acknowledgement of a KEM dial (ruling 297 RD3): once a retry has
+//! A stale acknowledgement of a KEM dial: once a retry has
 //! abandoned an installed attempt and the next attempt is installed, an
 //! acknowledgement naming the abandoned attempt's index resolves nothing;
 //! the current attempt's acknowledgement still resolves the dial. A build

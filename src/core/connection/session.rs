@@ -775,7 +775,7 @@ mod tests {
 
         assert_eq!(liveness.last_send(), now);
         assert_eq!(liveness.last_authenticated_recv(), now);
-        assert!(liveness.is_armed(), "§7.4: pinned *armed*");
+        assert!(liveness.is_armed(), "the liveness clock starts armed");
         assert_eq!(
             liveness.deadline(constants::DEAD_TIMEOUT),
             Some(now + constants::DEAD_TIMEOUT),
@@ -961,10 +961,10 @@ mod transport_tests {
         let (mut i, mut r) = established_pair();
         let now = Instant::now();
 
-        assert_eq!(i.next_counter(), 0, "§7.1: the counter runs from 0");
+        assert_eq!(i.next_counter(), 0, "the counter runs from 0");
         let sealed = i.seal_quiet(now, b"hello frames", false).expect("seal");
         assert_eq!(sealed.counter, 0);
-        assert_eq!(i.next_counter(), 1, "§16.7: the seal is synchronous");
+        assert_eq!(i.next_counter(), 1, "the seal is synchronous");
 
         // The datagram is header ‖ ciphertext ‖ tag, and routes by the
         // **peer's** index.
@@ -1029,7 +1029,7 @@ mod transport_tests {
         assert_eq!(
             r.liveness().last_authenticated_recv(),
             first,
-            "§7.2: no replayed packet ever refreshes liveness"
+            "no replayed packet ever refreshes liveness"
         );
     }
 
@@ -1094,11 +1094,7 @@ mod transport_tests {
             i.seal(now + std::time::Duration::from_secs(1), b"x", true),
             Err(SealFailed)
         );
-        assert_eq!(
-            i.next_counter(),
-            before,
-            "§16.7: on seal failure nothing moved"
-        );
+        assert_eq!(i.next_counter(), before, "on seal failure nothing moved");
         assert_eq!(
             i.liveness().last_send(),
             last_send,

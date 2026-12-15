@@ -4099,7 +4099,7 @@ mod smoke {
         let r2 = a.open(Dir::Uni).expect("uni");
         a.write(now, r1, &vec![1u8; 4_000]).expect("write");
         a.write(now, r2, &vec![2u8; 4_000]).expect("write");
-        assert!(drain(&mut a).0.is_empty(), "§16.9: nothing before install");
+        assert!(drain(&mut a).0.is_empty(), "nothing before install");
 
         a.handle_endpoint_event(
             now,
@@ -4130,7 +4130,7 @@ mod smoke {
         );
         assert!(
             n1 < 4_000,
-            "§8.5 serves a quantum, not a whole stream: {n1}"
+            "a packet carries a quantum of each stream, not a whole stream: {n1}"
         );
     }
 
@@ -4168,7 +4168,7 @@ mod smoke {
         a.flush(now);
         assert!(
             a.bytes_in_flight() > 0,
-            "§13.5: an ack-eliciting packet is tracked the moment it is sealed"
+            "an ack-eliciting packet is tracked the moment it is sealed"
         );
 
         // A -> B: the data. B owes an ACK (the first ack-eliciting packet
@@ -4184,7 +4184,7 @@ mod smoke {
         assert_eq!(
             b.timer(TimerKind::AckDelay),
             Some(now),
-            "§12.4 (ruling 271): the coalesced ACK waits on a due deadline"
+            "the coalesced ACK waits on a due deadline"
         );
         assert!(
             a.bytes_in_flight() > 0,
@@ -4199,13 +4199,13 @@ mod smoke {
         assert_eq!(
             a.bytes_in_flight(),
             0,
-            "§14.5: every acknowledged packet's bytes leave the flight"
+            "every acknowledged packet's bytes leave the flight"
         );
         assert!(
             events
                 .iter()
                 .any(|e| matches!(e, ConnEvent::StreamFinished { r: got } if *got == r)),
-            "§9.3: `DataRecvd` is reached only by acknowledgement: {events:?}"
+            "`DataRecvd` is reached only by acknowledgement: {events:?}"
         );
     }
 
@@ -4244,7 +4244,7 @@ mod smoke {
         let (first, _) = drain(&mut a);
         b.handle_datagram(now, v4(1), &first[0]);
         let (acks, _) = drain(&mut b);
-        assert_eq!(acks.len(), 1, "§12.4: the first arrival ACKs immediately");
+        assert_eq!(acks.len(), 1, "the first arrival ACKs immediately");
 
         a.write(now, r, b"second").expect("write");
         let (second, _) = drain(&mut a);
@@ -4252,12 +4252,12 @@ mod smoke {
         let (none, _) = drain(&mut b);
         assert!(
             none.is_empty(),
-            "§12.4: one in-order ack-eliciting packet owes nothing yet: {none:?}"
+            "one in-order ack-eliciting packet owes nothing yet: {none:?}"
         );
         assert_eq!(
             b.timer(TimerKind::AckDelay),
             Some(now + constants::MAX_ACK_DELAY),
-            "§12.4: …it arms `AckDelay` at MAX_ACK_DELAY instead"
+            "…it arms `AckDelay` at MAX_ACK_DELAY instead"
         );
 
         a.write(now, r, b"third").expect("write");
@@ -4266,19 +4266,18 @@ mod smoke {
         let (still_none, _) = drain(&mut b);
         assert!(
             still_none.is_empty(),
-            "§12.4 (ruling 271): the 2nd arms too — it does not emit: \
-             {still_none:?}"
+            "the 2nd arms too — it does not emit: {still_none:?}"
         );
         assert_eq!(
             b.timer(TimerKind::AckDelay),
             Some(now),
-            "§12.4 (ruling 271): …re-armed at `now`, so the driver flushes \
-             it the moment the socket is empty"
+            "…re-armed at `now`, so the driver flushes it the moment the \
+             socket is empty"
         );
 
         b.handle_timeout(now);
         let (ack, _) = drain(&mut b);
-        assert_eq!(ack.len(), 1, "§12.4: one ACK, at the drain boundary");
+        assert_eq!(ack.len(), 1, "one ACK, at the drain boundary");
         assert_eq!(
             b.timer(TimerKind::AckDelay),
             None,
@@ -4303,7 +4302,7 @@ mod smoke {
         a.flush(now);
         assert!(
             a.timer(TimerKind::Pto).is_some(),
-            "§13.3: armed while an ack-eliciting packet is outstanding"
+            "armed while an ack-eliciting packet is outstanding"
         );
 
         let _ = exchange(&mut a, &mut b, now);
@@ -4311,7 +4310,7 @@ mod smoke {
         assert_eq!(
             a.timer(TimerKind::Pto),
             None,
-            "§13.3: disarmed when the map empties"
+            "disarmed when the map empties"
         );
     }
 
@@ -4340,15 +4339,15 @@ mod smoke {
         let (lost, _) = drain(&mut a);
         assert_eq!(lost.len(), 2);
 
-        let deadline = a.timer(TimerKind::Pto).expect("§13.3 arms it");
+        let deadline = a.timer(TimerKind::Pto).expect("the PTO timer is armed");
         let before = a.bytes_in_flight();
         a.handle_timeout(deadline);
         let (probes, _) = drain(&mut a);
 
-        assert_eq!(probes.len(), 1, "§13.4: **one** ack-eliciting packet");
+        assert_eq!(probes.len(), 1, "**one** ack-eliciting packet");
         assert!(
             a.bytes_in_flight() > before,
-            "ruling 43: exempt from admission, never from accounting"
+            "exempt from admission, never from accounting"
         );
 
         // The probe reaches B, which has seen nothing else. Its ACK carries
@@ -4364,7 +4363,7 @@ mod smoke {
         assert_eq!(
             b.read(deadline, claimed, &mut buf),
             Ok(None),
-            "ruling 113: the FIN was recorded on the packet that carried it, \
+            "the FIN was recorded on the packet that carried it, \
              so the retransmission carries it too"
         );
     }
@@ -4389,7 +4388,7 @@ mod smoke {
         assert_eq!(
             a.write(now, r, &payload).expect("write"),
             payload.len(),
-            "ruling 134: `write()` stays a flow-control verb and the window \
+            "`write()` stays a flow-control verb and the window \
              is invisible to it"
         );
 
@@ -4402,12 +4401,12 @@ mod smoke {
         assert_eq!(
             on_the_wire,
             a.bytes_in_flight(),
-            "ruling 136: what is in flight is what went on the wire, in \
+            "what is in flight is what went on the wire, in \
              datagram units"
         );
         assert!(
             on_the_wire <= a.congestion_window(),
-            "§14.5: bytes_in_flight + candidate_size <= cwnd"
+            "bytes_in_flight + candidate_size <= cwnd"
         );
         assert!(
             on_the_wire + constants::MAX_DATAGRAM as u64 > a.congestion_window(),
@@ -4466,7 +4465,7 @@ mod smoke {
 
         assert!(
             a.snapshot_settled(&a.ack_snapshot()),
-            "§16.2: a connection with nothing written is settled at once"
+            "a connection with nothing written is settled at once"
         );
 
         let r = a.open(Dir::Uni).expect("uni");
@@ -4485,7 +4484,7 @@ mod smoke {
         let _ = settle(&mut a, &mut b, now);
         assert!(
             a.snapshot_settled(&snap),
-            "§16.2: the snapshot covers what was handed over at the call"
+            "the snapshot covers what was handed over at the call"
         );
     }
 
@@ -4503,11 +4502,11 @@ mod smoke {
 
         let mut a: Connection<Suite> = Connection::connecting([3u8; 32]);
         let r = a.open(Dir::Uni).expect("open before establishment");
-        assert_eq!(a.stream_id(r), None, "§16.9: no id until established");
+        assert_eq!(a.stream_id(r), None, "no id until established");
         assert_eq!(a.write(now, r, b"queued").expect("write"), 6);
         a.finish(now, r).expect("finish");
         let (datagrams, _) = drain(&mut a);
-        assert!(datagrams.is_empty(), "§16.9: nothing sends before install");
+        assert!(datagrams.is_empty(), "nothing sends before install");
 
         a.handle_endpoint_event(
             now,

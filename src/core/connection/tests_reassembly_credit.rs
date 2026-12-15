@@ -1,12 +1,10 @@
-//! **Ruling 270 — the abuse half of the credit-derived hole ceiling.**
+//! **The abuse half of the credit-derived hole ceiling.**
 //!
-//! Written from the ratified behaviour and round 42's committed evidence
-//! (`.spec-v2-clean-slate/round42-C-reassembly-kill.md`) by an author who
-//! never read the fix — CLAUDE.md working rule 6 — in a worktree cut at
-//! `405796e`, verified as this file's first act. Its companion is
-//! `tests/story_reassembly.rs`, which pins the survival half over a real
-//! pair of endpoints on a paused clock; **neither file is a test of ruling
-//! 270 without the other.**
+//! The ceiling on a stream's stored discontiguous ranges is
+//! `max(REASSEMBLY_CHUNKS_MAX, W / REASSEMBLY_MIN_CONFORMING_FRAME + 1)` for a
+//! stream window `W` (FC-5(3)). Its companion is `tests/story_reassembly.rs`,
+//! which pins the survival half over a real pair of endpoints on a paused
+//! clock; neither file tests the ceiling without the other.
 //!
 //! # Why this half needs the core
 //!
@@ -18,13 +16,12 @@
 //!
 //! # The separation this file exists to state
 //!
-//! §10.6's mandate is *"per-stream reassembly state MUST be O(advertised
-//! credit) and MUST NOT scale with the number of received frames"*, and the
-//! amplification it names is *"one-byte STREAM frames at offsets 0, 2, 4, …
-//! would store ~512 000 ranges within 1 MiB of credit"*. Ruling 270 makes
-//! the ceiling scale with the credit; it does **not** repeal that argument.
-//! So the two shapes must part company, and the arithmetic of why they can
-//! is this:
+//! Per-stream reassembly state must be O(advertised credit) and must not
+//! scale with the number of received frames, and the amplification to refuse
+//! is one-byte STREAM frames at offsets 0, 2, 4, …, which would store about
+//! 512 000 ranges within 1 MiB of credit. The ceiling scales with the
+//! credit; it does not repeal that argument. So the two shapes must part
+//! company, and the arithmetic of why they can is this:
 //!
 //! | shape, at an 8 MiB advertised stream window | most ranges it can store |
 //! |---|---|
@@ -41,24 +38,16 @@
 //!
 //! # The property, not the formula
 //!
-//! Ruling 270 does not publish `f`, and nothing here computes it. Every
-//! bound below is derived from the credit and from `MAX_DATAGRAM`, and each
-//! test's rustdoc states the margin it leaves.
+//! The ceiling is a function `f` of the window (the formula above), and
+//! nothing here computes `f`. Every bound below is derived from the credit
+//! and from `MAX_DATAGRAM`, and each test's rustdoc states the margin it
+//! leaves.
 //!
 //! # No clock, so no runtime
 //!
 //! Sans-io core tests: `now: Instant` is an argument and nothing here reads
 //! a clock. Plain `#[test]`, no `sleep`.
 //!
-//! # For the integrator (working rules 6 and 15)
-//!
-//! This file has **no `mod` declaration** — adding
-//! `mod tests_reassembly_credit;` to `src/core/connection/mod.rs` is the
-//! integrator's job. It is also *not* `tests_reassembly.rs`, which the
-//! brief named as a new file and which already exists at this base with a
-//! live declaration and ceiling tests of its own; see `AUTHOR-REPORT.md`
-//! §Conflicts C1.
-
 #![allow(clippy::items_after_statements)]
 
 use std::time::Instant;
@@ -76,8 +65,7 @@ use crate::core::{ConnSeed, FlowWindows};
 // 1. Scaffolding
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The raised stream window every abuse test here runs at: the window
-/// round42-C measured the kill at.
+/// The raised stream window every abuse test here runs at.
 const RAISED_STREAM: u64 = 8 * 1024 * 1024;
 
 /// Its connection-level partner, as `Config::with_flow_windows` requires
@@ -97,13 +85,12 @@ const fn honest_hole_bound(credit: u64) -> u64 {
 }
 
 /// A `Solo` whose receive halves advertise `stream` / `connection` instead
-/// of §10.2's ratified constants.
+/// of the default constants.
 ///
 /// `testfix`'s own `Solo::installed_at` goes through `[u8; 32]`, whose
-/// `From` impl carries [`FlowWindows::default`] by construction (ruling
-/// 259(viii) — *"a caller that says nothing about windows gets the
-/// constants, and there is no third value the conversion could produce"*).
-/// This is the same construction with the seed's other half supplied.
+/// `From` impl carries [`FlowWindows::default`] by construction: a caller
+/// that says nothing about windows gets the constants. This is the same
+/// construction with the seed's other half supplied.
 fn installed_with_windows(now: Instant, stream: u64, connection: u64) -> Solo {
     let (sa, sb) = handshake_pair();
     let mut conn = Connection::connecting(ConnSeed {
@@ -123,8 +110,8 @@ fn installed_with_windows(now: Instant, stream: u64, connection: u64) -> Solo {
     Solo::around(conn, sa)
 }
 
-/// One one-byte frame at offset `1 + 2k` — §10.6's own amplification
-/// shape, *"one-byte STREAM frames at offsets 0, 2, 4, …"*, shifted by one
+/// One one-byte frame at offset `1 + 2k` — the amplification shape of
+/// one-byte STREAM frames at offsets 0, 2, 4, …, shifted by one
 /// so no range ever sits at the read position and every stored range is
 /// unambiguously discontiguous.
 fn fragment(id: u64, k: u64) -> Vec<u8> {
@@ -141,10 +128,9 @@ fn fragment(id: u64, k: u64) -> Vec<u8> {
 /// `BATCH` is sized so one batch is **one packet**: at 9 bytes per frame,
 /// 100 frames is 900 of `MAX_PLAINTEXT`'s 1 170, and `deliver_packed` emits
 /// a single plaintext. That matters for the assertion, not the speed —
-/// §15.3 answers *every* packet that arrives after the CLOSE with another
-/// CLOSE, so a multi-packet batch straddling the death makes
+/// a closing connection answers *every* packet that arrives after the CLOSE
+/// with another CLOSE, so a multi-packet batch straddling the death makes
 /// [`assert_violation`]'s *"exactly one CLOSE"* fail on a correct build.
-/// (It did, on the first run of this file: `left: [1, 1]`.)
 fn flood_until_death(s: &mut Solo, now: Instant, id: u64, cap: u64) -> Option<u64> {
     const BATCH: u64 = 100;
     let mut k = 0;
@@ -164,12 +150,12 @@ fn flood_until_death(s: &mut Solo, now: Instant, id: u64, cap: u64) -> Option<u6
     None
 }
 
-/// [`assert_alive`], with ruling 270's name on the failure.
+/// [`assert_alive`], with the ceiling's name on the failure.
 ///
-/// The kill is the red this file's honest-shape test is written to produce
-/// at base, so it is worth reporting as itself rather than as a generic
-/// *"the connection must survive this"* — a red for any other reason is a
-/// bug in the test, not the finding.
+/// A kill by the ceiling is the failure this file's honest-shape test exists
+/// to catch, so it is reported as itself rather than as a generic
+/// *"the connection must survive this"* — a failure for any other reason is a
+/// bug in the test.
 fn assert_survived_the_holes(d: &Drained) {
     if let Some(lost) = d.closed() {
         assert_eq!(
@@ -177,10 +163,10 @@ fn assert_survived_the_holes(d: &Drained) {
             ConnectionLost::ProtocolViolation {
                 code: PROTOCOL_VIOLATION
             },
-            "died, but not of §10.6 — this is a fixture failure, not the finding"
+            "died, but not of the hole ceiling — a fixture failure, not the finding"
         );
         panic!(
-            "RULING 270: a hole pattern a conforming full-frame sender can \
+            "HOLE CEILING: a hole pattern a conforming full-frame sender can \
              produce inside its advertised credit was answered with \
              CLOSE(PROTOCOL_VIOLATION)"
         );
@@ -189,14 +175,14 @@ fn assert_survived_the_holes(d: &Drained) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 2. The abuse side — GREEN at base, and it must stay green
+// 2. The abuse side
 // ═══════════════════════════════════════════════════════════════════════
 
 /// **A tiny-fragment flood still dies, even at a raised window.**
 ///
-/// This is the side that separates ruling 270 from *"delete the ceiling"*.
-/// A fix that simply removes the check, or derives a ceiling from the
-/// credit without dividing by a packet size, passes every survival test in
+/// This is the side that separates a credit-derived ceiling from *"delete the
+/// ceiling"*. A fix that simply removes the check, or derives a ceiling from
+/// the credit without dividing by a packet size, passes every survival test in
 /// `tests/story_reassembly.rs` and fails here.
 ///
 /// # The bound, and the margin it leaves
@@ -208,13 +194,13 @@ fn assert_survived_the_holes(d: &Drained) {
 /// * it is **18.7×** [`honest_hole_bound`] at this window (3 495), so no
 ///   full-frame sender can produce it under any loss pattern; and
 /// * it spends 131 072 bytes of offset space — **1.6 %** of the 8 MiB
-///   credit — so the death cannot be §10.5's flow-control violation
-///   wearing §10.6's clothes. [`assert_violation`] pins the code as
+///   credit — so the death cannot be a flow-control violation in disguise.
+///   [`assert_violation`] pins the code as
 ///   `PROTOCOL_VIOLATION` (`0x01`), not `FLOW_CONTROL_ERROR` (`0x02`).
 ///
 /// A build that survives 65 536 disjoint one-byte ranges is holding
 /// ~3 MiB of range metadata against 8 MiB of advertised credit, which is
-/// the inflation §10.6 exists to refuse.
+/// the inflation the ceiling exists to refuse.
 ///
 /// # BROKEN BUILD
 ///
@@ -242,14 +228,14 @@ fn a_tiny_fragment_flood_still_dies_at_a_raised_window() {
     let died = flood_until_death(&mut s, t, id, CAP);
     assert!(
         died.is_some(),
-        "§10.6: {CAP} disjoint one-byte ranges — {}× what any full-frame \
+        "{CAP} disjoint one-byte ranges — {}× what any full-frame \
          sender can leave inside this credit, and 1.6 % of the credit spent \
          — must still be a PROTOCOL_VIOLATION at an 8 MiB window",
         CAP / honest_hole_bound(RAISED_STREAM)
     );
 }
 
-/// **The same flood dies at the ratified default window.**
+/// **The same flood dies at the default window.**
 ///
 /// The floor's other side: whatever `f` is, `max(1024, f(256 KiB))` must
 /// still kill an abuser at the window every unconfigured deployment runs.
@@ -275,18 +261,18 @@ fn a_tiny_fragment_flood_still_dies_at_the_default_window() {
     let died = flood_until_death(&mut s, t, id, CAP);
     assert!(
         died.is_some(),
-        "§10.6 at the ratified default: {CAP} disjoint one-byte ranges must \
+        "at the default window: {CAP} disjoint one-byte ranges must \
          be a PROTOCOL_VIOLATION"
     );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 3. The floor — GREEN at base, and it must stay green
+// 3. The floor
 // ═══════════════════════════════════════════════════════════════════════
 
 /// **`max(REASSEMBLY_CHUNKS_MAX, ·)` is a floor, and at the default window
 /// it is the operative term** — 1 024 stored ranges are alive and the
-/// 1 025th is a `PROTOCOL_VIOLATION`, exactly as before ruling 270.
+/// 1 025th is a `PROTOCOL_VIOLATION`, exactly as with a fixed ceiling.
 ///
 /// Both sides are asserted, because a one-sided *"it eventually dies"*
 /// passes a build that dies at 2, and a one-sided *"1 024 survive"* passes
@@ -296,10 +282,8 @@ fn a_tiny_fragment_flood_still_dies_at_the_default_window() {
 ///
 /// `tests_streams.rs`'s
 /// `exactly_1024_stored_ranges_survive_and_the_1025th_is_a_protocol_violation`
-/// asserts the same boundary. That file belongs to another author under
-/// working rule 6 and this one may not touch it; if ruling 270's
-/// implementation edits it, this is the independent pin that survives the
-/// edit. Stated rather than left to be discovered.
+/// asserts the same boundary. This is the independent pin that survives any
+/// edit to that file.
 ///
 /// # BROKEN BUILD
 ///
@@ -307,8 +291,8 @@ fn a_tiny_fragment_flood_still_dies_at_the_default_window() {
 /// 256 KiB every credit-derived `f` this project has reason to write lands
 /// *below* 1 024 — `credit / MAX_DATAGRAM` is 218 and
 /// [`honest_hole_bound`] is 109 — so the 1 024-alive half is red and the
-/// ratified default silently becomes **more** hostile than it is today.
-/// That is the regression ruling 270's floor exists to forbid, and it is
+/// default window silently becomes **more** hostile than it should be.
+/// That is the regression the floor exists to forbid, and it is
 /// invisible from the raised-window tests.
 #[test]
 fn the_ceiling_floor_is_exactly_1024_at_the_default_window() {
@@ -322,7 +306,7 @@ fn the_ceiling_floor_is_exactly_1024_at_the_default_window() {
     assert_alive(&d);
     assert_eq!(
         REASSEMBLY_CHUNKS_MAX, 1024,
-        "§10.6's ratified floor; a change here needs a ruling"
+        "the floor of the range ceiling is a pinned constant"
     );
 
     let d = s.deliver(t, &fragment(id, max));
@@ -335,7 +319,7 @@ fn the_ceiling_floor_is_exactly_1024_at_the_default_window() {
 ///
 /// The mirror of the test above, and the reason it is separate: a
 /// credit-derived ceiling could in principle be *smaller* than 1 024 for
-/// some window, and ruling 270 says it never is.
+/// some window, and it must never be.
 #[test]
 fn the_floor_holds_at_a_raised_window_too() {
     let t = t0();
@@ -350,7 +334,7 @@ fn the_floor_holds_at_a_raised_window_too() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 4. The honest shape at the core level — RED at base
+// 4. The honest shape at the core level
 // ═══════════════════════════════════════════════════════════════════════
 
 /// **The loss pattern a conforming sender produces survives at a raised
@@ -361,12 +345,12 @@ fn the_floor_holds_at_a_raised_window_too() {
 /// Every second packet-sized slot of a 4.6 MB run is missing: 2 000 stored
 /// ranges of `PACKET` bytes each, separated by `PACKET`-byte holes. That is
 /// precisely what "every second datagram of one flight was lost" leaves in
-/// a receive half, and it is what round42-C measured a real socket buffer
-/// doing.
+/// a receive half.
 ///
 /// # The margins, both stated
 ///
-/// * **Above the old ceiling**: 2 000 > 1 024, so the base build dies.
+/// * **Above the fixed ceiling**: 2 000 > 1 024, so a build that keeps the
+///   fixed ceiling dies.
 /// * **Below the honest bound**: [`honest_hole_bound`] at 8 MiB is 3 495,
 ///   so 2 000 leaves 43 % of headroom — this workload is reachable by a
 ///   conforming sender and does not sit on the boundary of any plausible
@@ -376,12 +360,12 @@ fn the_floor_holds_at_a_raised_window_too() {
 ///
 /// # BROKEN BUILD
 ///
-/// * **The base build.** Red at 1 025 stored ranges with
+/// * **A fixed 1 024 ceiling.** Dies at 1 025 stored ranges with
 ///   `ProtocolViolation { code: 1 }`.
 /// * **A "fix" that stops storing ranges past the ceiling** instead of
 ///   killing — alive, and silently short of data. The
 ///   `reassembly_capacity()` assertion is what separates that from a real
-///   fix: ruling 94's accessor reports the bytes actually held, so a build
+///   fix: the accessor reports the bytes actually held, so a build
 ///   that discarded the tail of the flood reports far less than the
 ///   2 320 000 bytes delivered.
 #[test]
@@ -397,7 +381,7 @@ fn the_honest_hole_shape_survives_at_a_raised_window() {
     const {
         assert!(
             HOLES > REASSEMBLY_CHUNKS_MAX as u64,
-            "or the base build passes"
+            "or a fixed 1 024 ceiling passes"
         );
         assert!(
             HOLES < honest_hole_bound(RAISED_STREAM),
@@ -405,7 +389,7 @@ fn the_honest_hole_shape_survives_at_a_raised_window() {
         );
         assert!(
             HOLES * 2 * PACKET as u64 <= RAISED_STREAM,
-            "or the flow-control limit answers before §10.6 does"
+            "or the flow-control limit answers before the hole ceiling does"
         );
     }
 
@@ -418,15 +402,15 @@ fn the_honest_hole_shape_survives_at_a_raised_window() {
 
     assert!(
         s.conn.reassembly_capacity() >= HOLES * PACKET as u64,
-        "ruling 94: every delivered byte is still held — {} bytes for {} \
+        "every delivered byte is still held — {} bytes for {} \
          ranges of {PACKET}",
         s.conn.reassembly_capacity(),
         HOLES
     );
 }
 
-/// The control for the test above (working rule 9): the **same** byte count
-/// arriving **contiguously** is untroubled at base as well as after.
+/// The control for the test above: the **same** byte count arriving
+/// **contiguously** is untroubled with or without a credit-derived ceiling.
 ///
 /// Without it, `the_honest_hole_shape_survives_at_a_raised_window` going
 /// green would not distinguish "the ceiling scales" from "this build cannot
@@ -447,7 +431,7 @@ fn the_same_bytes_arriving_contiguously_are_untroubled() {
     let d = s.deliver_packed(t, &frames);
     assert_alive(&d);
 
-    let r = s.conn.accept(Dir::Uni).expect("§9.2: the peer opened it");
+    let r = s.conn.accept(Dir::Uni).expect("the peer opened it");
     let (got, _) = read_available(&mut s.conn, t, r);
     assert_eq!(
         got.len(),

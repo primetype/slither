@@ -2,8 +2,7 @@
 //! slither types, the per-handshake generator is built in one place and
 //! derived exactly as before, and the static key is held once and shared.**
 //!
-//! What this file pins (the binding contract's properties P1a–P5, provider
-//! seam preparation, base `ed20c51`):
+//! What this file pins (properties P1a–P5 of the provider seam):
 //!
 //! - **P1a** (type level): `<SoftwareIdentity<S, R> as Identity>::Provider`
 //!   is `slither::identity::SoftwareProvider` for every suite and every
@@ -30,7 +29,7 @@
 //! Never asserted, on purpose: wipes, strong counts, which handle is last,
 //! `size_of`, allocation counts, `Send`/`Sync`. The first three are not
 //! public behaviour; the next two pin a representation, not a property;
-//! the last is not a property of this change (contract risk R3).
+//! the last is not a property of this seam.
 //!
 //! # Imports
 //!
@@ -47,33 +46,21 @@
 //! imported from [`secret`]'s bytes, and `E_n` is
 //! `EphemeralOnly::new(ChaCha20Rng::from_seed(sub_n)).generate_ephemeral_key()`
 //! where `sub_n` is the n-th 32 bytes of `ChaCha20Rng::from_seed(P2_SEED)`.
-//! That is the base commit's derivation (`ed20c51`'s `open()`), reconstructed
-//! from hiss rather than measured from slither — and cross-checked: the
-//! unmodified `ed20c51` `open()`, run on the same fixture in a scratch
-//! export, produced the same twelve values byte for byte. The same reconstruction is
-//! also performed live in each test, so a hiss change that moves the
-//! literals is told apart from a slither change that moves the derivation.
+//! That is the derivation `open()` uses, reconstructed from hiss rather than
+//! measured from slither. The same reconstruction is also performed live in
+//! each test, so a hiss change that moves the literals is told apart from a
+//! slither change that moves the derivation.
 //!
-//! The X25519 literals were added later, by the X25519 slice's blind test
-//! author, the same way: a scratch program over **hiss 0.5.3's public API
-//! and rand_chacha 0.10 only** (no slither) — `SoftwareX25519PrivateKey`
-//! imported from [`secret`]'s bytes, and `E_n` as above. Run over X448,
-//! the same program reproduces this file's existing X448 `static_public`,
-//! `e1` and `e2` byte for byte, which checks it against the derivation the
-//! earlier literals came from. They were cross-checked a
-//! second time by a from-scratch Python ChaCha20 block function (RFC 8439
-//! layout, 64-bit counter, zero nonce, as rand_chacha) and RFC 7748
-//! Montgomery ladder, which share no code with hiss or rand_chacha and
-//! agreed byte for byte. There was no X25519 slither at that base to
-//! measure, so the "unmodified `open()`" cross-check above has no X25519
-//! counterpart; the live reconstruction in each test is the X25519 half.
-//!
-//! # Authorship (working rule 6)
-//!
-//! Written by the test author from the binding contract (sections "Public
-//! API after" and "Properties for the test author") and the public API at
-//! base `ed20c51` — blind to the implementation. It cannot compile at the
-//! base: `SoftwareProvider` and `SoftwareKey` do not exist there.
+//! The X25519 literals were computed the same way: a scratch program over
+//! **hiss 0.5.3's public API and rand_chacha 0.10 only** (no slither),
+//! with `SoftwareX25519PrivateKey` imported from [`secret`]'s bytes, and
+//! `E_n` as above. Run over X448, the same program reproduces this file's
+//! X448 `static_public`, `e1` and `e2` byte for byte, which checks it against
+//! the derivation the other literals came from. The X25519 literals were
+//! cross-checked a second time by a from-scratch Python ChaCha20 block
+//! function (RFC 8439 layout, 64-bit counter, zero nonce, as rand_chacha) and
+//! an RFC 7748 Montgomery ladder, which share no code with hiss or
+//! rand_chacha and agreed byte for byte.
 
 use std::marker::PhantomData;
 
@@ -152,7 +139,7 @@ const TAG_A: u8 = 0x0A;
 const TAG_B: u8 = 0x0B;
 const TAG_R: u8 = 0x0C;
 
-/// msg1's 12-byte payload (§5.2's timestamp slot; any bytes do here).
+/// msg1's 12-byte payload (the timestamp slot; any bytes do here).
 const PAYLOAD: [u8; MSG1_PAYLOAD_LEN] = *b"seam-payload";
 
 /// A valid private-key encoding on every one of the five curves:
@@ -208,7 +195,8 @@ fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
 type Opened<I> = (<I as Identity>::Provider, PrivateKeyOf<I>);
 /// The initiator after msg1.
 type Sent<I> = <<I as Identity>::Suite as Handshake>::InitiatorSent<<I as Identity>::Provider>;
-/// The parked responder (§6.1 stage 1), the type S10 measures.
+/// The parked responder: the state held between reading message 1 and
+/// writing message 2.
 type Parked<I> = <<I as Identity>::Suite as Handshake>::Msg1Intro<<I as Identity>::Provider>;
 
 fn open<I: Identity>(id: &I) -> Opened<I> {
@@ -428,12 +416,12 @@ fn occurrences(needle: &str) -> usize {
 /// `EphemeralOnly::new(` each occur once in non-comment code.
 ///
 /// **A tripwire, not a proof.** A construction moved to another file
-/// evades it; P1a is the type-level half, and the reviewer greps the crate
-/// for `EphemeralOnly::new` outside `#[cfg(test)]` (contract R4).
+/// evades it; P1a is the type-level half, and a review should grep the
+/// crate for `EphemeralOnly::new` outside `#[cfg(test)]`.
 ///
-/// Fails on: the base commit's shape (`EphemeralOnly::new` at two sites,
-/// the NIST macro's `provider` and X448's); any per-curve construction; a
-/// second construction site anywhere in the file (a test module included).
+/// Fails on: per-curve construction (`EphemeralOnly::new` at two sites, the
+/// NIST macro's `provider` and X448's); a second construction site anywhere
+/// in the file (a test module included).
 #[test]
 fn the_per_handshake_generator_has_one_construction_site() {
     assert_eq!(
@@ -456,10 +444,10 @@ fn the_per_handshake_generator_has_one_construction_site() {
 /// trait's `TOP_BYTE_MASK` and `fn import` first, so a renamed or moved
 /// trait cannot pass by matching an empty or wrong range.
 ///
-/// Fails on: the base commit's shape — `fn provider(rng: ChaCha20Rng)` in
-/// the trait. (The base's `type Provider: DhProvider<Self>;` line names
-/// neither token, so a surviving `type Provider` alone would not trip this;
-/// P1a catches what it would resolve to.)
+/// Fails on: a trait that declares `fn provider(rng: ChaCha20Rng)`. (A
+/// `type Provider: DhProvider<Self>;` line names neither token, so a
+/// surviving `type Provider` alone would not trip this; P1a catches what it
+/// would resolve to.)
 #[test]
 fn no_software_curve_item_names_the_generator() {
     let lines = code_lines();
@@ -489,16 +477,16 @@ fn no_software_curve_item_names_the_generator() {
 /// **P5, the part a test can reach.** `src/identity.rs`'s non-comment code
 /// contains no `.to_bytes()`, no `.as_bytes()` and no `fn duplicate` —
 /// hiss's only routes to a private key's bytes for re-import, and the
-/// base commit's per-`open()` re-import function.
+/// per-`open()` re-import function.
 ///
 /// **A tripwire, and a partial one.** It does not catch a copy made through
 /// some other route (or in another file). The property itself — `open()`
 /// imports nothing and produces the key handle only by sharing the
 /// identity's one key — is a **review obligation**: it is not observable
-/// through the public contract without wipe or last-handle observation,
+/// through the public API without wipe or last-handle observation,
 /// which this file deliberately never does.
 ///
-/// Fails on: the base commit's `duplicate` (`*key.to_bytes()` on the NIST
+/// Fails on: a per-`open()` `duplicate` (`*key.to_bytes()` on the NIST
 /// curves, `*key.as_bytes()` on X448), i.e. a re-import per `open()`.
 #[test]
 fn identity_rs_keeps_no_route_to_reimport_a_key() {
@@ -526,9 +514,9 @@ fn identity_rs_keeps_no_route_to_reimport_a_key() {
 ///   the n-th 32 bytes of a twin of the parent — checked against a live
 ///   reconstruction from hiss's public API **and** against the literal.
 ///
-/// And the two opens' ephemerals differ (working rule 9: the "not all
-/// equal" side — equality to two distinct literals already implies it, the
-/// explicit check names it).
+/// And the two opens' ephemerals differ (the "not all equal" side: equality
+/// to two distinct literals already implies it, the explicit check names
+/// it).
 ///
 /// Fails on: seeding from anything but the next 32 bytes of `R` (a 64-byte
 /// draw fails the second open, a parent clone or a fixed seed fails the
@@ -598,9 +586,9 @@ where
     );
 }
 
-/// **P2, static-generation half (the X25519 slice's contract C2).** The
-/// key-provider verbs a `SoftwareProvider` exposes delegate 1:1 to the
-/// per-handshake `EphemeralOnly`: on a fresh `open()`, the provider's
+/// **P2, static-generation half.** The key-provider verbs a
+/// `SoftwareProvider` exposes delegate 1:1 to the per-handshake
+/// `EphemeralOnly`: on a fresh `open()`, the provider's
 /// `generate_static_key` is `EphemeralOnly::new(ChaCha20Rng::from_seed(sub_1))`'s
 /// `generate_static_key`, and a second call is that reference's second
 /// call. No handshake path reaches `generate_static_key` (Noise IK never
@@ -636,13 +624,13 @@ where
         assert_eq!(
             to_hex(k_public.as_ref()),
             to_hex(r_public.as_ref()),
-            "C2: the opened provider's static #{n} is not EphemeralOnly(ChaCha20Rng(sub_1))'s"
+            "P2: the opened provider's static #{n} is not EphemeralOnly(ChaCha20Rng(sub_1))'s"
         );
         seen.push(to_hex(k_public.as_ref()));
     }
     assert_ne!(
         seen[0], seen[1],
-        "C2: two static generations from one provider returned one key"
+        "P2: two static generations from one provider returned one key"
     );
 }
 
@@ -679,7 +667,7 @@ where
 }
 
 /// Debug of what `open()` hands out contains no key byte (the one `Debug`
-/// check the contract allows): neither the static scalar nor the sub-seed,
+/// check this file makes): neither the static scalar nor the sub-seed,
 /// as lower/upper hex or as a decimal byte list. The annotation on the
 /// `open()` result is also P1a's generic half once more.
 ///
@@ -904,7 +892,7 @@ where
 /// in reverse order.
 ///
 /// Fails on: a provider shared or identically seeded across opens (equal
-/// ephemerals — §5.5's fresh-ephemeral-per-initiation requirement broken);
+/// ephemerals — the fresh-ephemeral-per-initiation requirement broken);
 /// a take-once or moved-out static (the second dial fails).
 fn one_initiator_identity_dials_twice<S>()
 where

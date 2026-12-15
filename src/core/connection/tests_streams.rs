@@ -1,8 +1,4 @@
-//! Slice 4a acceptance tests for §9 (streams) and §10 (flow control).
-//!
-//! Written by TEST-S **from `CONTRACT-4a.md`, Round 17's rulings and the
-//! spec extracts in `.slices/04-streams/PLAN.md` alone**, in parallel with
-//! the implementation and without reading it (CLAUDE.md working rule 6).
+//! Core-level acceptance tests for streams and flow control.
 //!
 //! # How these tests are built, and why
 //!
@@ -11,36 +7,35 @@
 //! - [`Pair`] is **two real `Connection` cores** over a hand-driven wire,
 //!   side A installed with [`Role::Initiator`] and side B with
 //!   [`Role::Responder`]. Both are built through `connecting()` +
-//!   `handle_endpoint_event`, which is the shape ruling 106 exists for: if
-//!   a core derived §9.1's parity from "I was created by `connect()`" both
-//!   sides would claim the initiator's parity, and `Pair` is the only
-//!   fixture in which that is visible.
+//!   `handle_endpoint_event`: if a core derived the stream-id parity from
+//!   "I was created by `connect()`", both sides would claim the initiator's
+//!   parity, and `Pair` is the only fixture in which that is visible.
 //! - [`Solo`] is **one core plus a raw hiss half**, so a test can seal a
 //!   frame stream the core has no verb for — a STREAM frame naming a
 //!   stream we may not send on, 1025 disjoint one-byte ranges, a
-//!   RESET_STREAM at the varint ceiling. Every §8.4 violation lives here.
+//!   RESET_STREAM at the varint ceiling. Every frame-level violation lives
+//!   here.
 //!
 //! Assertions are on **bytes and on `ConnOutput`**, never on the
 //! implementation's own `Frame` type: [`Wire`] is this file's private
 //! decode of the frame stream, so a codec that round-trips its private
 //! representation and writes the wrong bytes fails here.
 //!
-//! # Working rule 9 is the organising principle
+//! # Every test names the build it separates
 //!
 //! Every test carries a `Mutation caught:` line naming what a broken build
 //! does and which assertion separates it. A bound that a collapsed
-//! implementation satisfies for free is not a test, and this slice is
-//! made almost entirely of such bounds — "credit never goes negative" is
-//! true of an implementation that grants none.
+//! implementation satisfies for free is not a test, and this file is made
+//! almost entirely of such bounds — "credit never goes negative" is true of
+//! an implementation that grants none.
 //!
 //! # No clock, so no runtime
 //!
 //! These are sans-io core tests: `now: Instant` is an argument and nothing
 //! here reads a clock, so there is no virtual time to pause and
 //! `#[tokio::test(start_paused = true)]` would attach a runtime nothing
-//! awaits. Plain `#[test]`, no `sleep` anywhere. The paused-clock
-//! requirement lands on 4b's `tests/story_streams.rs`, which has futures
-//! to drive.
+//! awaits. Plain `#[test]`, no `sleep` anywhere. The paused-clock tests
+//! live in `tests/story_streams.rs`, which has futures to drive.
 
 #![allow(clippy::items_after_statements)]
 #![allow(clippy::too_many_lines)]
@@ -50,14 +45,8 @@ use std::time::{Duration, Instant};
 use super::*;
 
 // ═══════════════════════════════════════════════════════════════════════
-// The integration seam
+// Imports
 // ═══════════════════════════════════════════════════════════════════════
-//
-// `CONTRACT-4a.md` pins these type *names* and their *signatures* but not
-// the modules they live in (§1 names `stream_id.rs` for `StreamId`/`Dir`
-// and leaves `StreamRef`'s home unstated). **If integration has to touch
-// anything in this file, expect it to be these two lines.** Nothing below
-// depends on where they live.
 use super::stream_id::{Dir, StreamId};
 use super::streams::StreamRef;
 
@@ -73,36 +62,29 @@ use crate::packet::ReferenceSuite;
 use crate::varint::VarInt;
 
 type Suite = ReferenceSuite;
-/// **The one signature this file guesses.**
-///
-/// Ruling 93 and its amendment require a core-level abandonment of a
-/// receive half — "dropping a `RecvStream`" is 4b's *handle*, but the
-/// state change is 4a's. `CONTRACT-4a.md` §2 lists seven verbs and no
-/// abandonment among them, and ruling 95 counts "eleven sites: the five
-/// verbs, `accept`, `stream_id`, and the four stream-naming `ConnEvent`s"
-/// — a list with the same unstated scope working rule 8 hunts.
-///
 use super::testfix::*;
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.2 — the three precursors
+// The three precursors
 // ═══════════════════════════════════════════════════════════════════════
 //
-// Named `*_precursor_*` and never `s12_...` outright: they are core-level,
-// and a precursor that reads as its story would let 4b ship without the
-// handle-level test the story actually asks for (ruling 107).
+// Core-level halves of the handle-level stream tests in
+// `tests/story_streams.rs`. They are named `*_precursor_*` so that a
+// precursor never reads as the full scenario, which needs the handle-level
+// test.
 
 mod precursors {
     use super::*;
 
-    /// S12's core half: two cores, one stream, bytes out and bytes in.
+    /// Ordered delivery, core half: two cores, one stream, bytes out and
+    /// bytes in.
     ///
     /// Mutation caught: a reassembler that delivers the right *number* of
     /// bytes but shifted, or that re-delivers a duplicated range. The
     /// payload is a function of its offset and the received vector is
     /// compared **by value**, so a shift fails; the length is asserted
-    /// **separately**, so truncation and duplication fail differently
-    /// (§11.1). A single-packet payload would test none of §9.5, so this
+    /// **separately**, so truncation and duplication fail differently.
+    /// A single-packet payload would test none of the overlap rule, so this
     /// one is 64 KiB — 57 packets at `MAX_PLAINTEXT`.
     #[test]
     fn s12_precursor_two_cores_exchange_a_finished_stream() {
@@ -115,7 +97,7 @@ mod precursors {
         let payload = ramp(0, 64 * 1024);
         assert!(
             payload.len() > MAX_PLAINTEXT * 8,
-            "a single-packet S12 tests nothing in §9.5"
+            "a single-packet payload tests nothing about overlap handling"
         );
 
         let blocked = write_all(&mut p.a, t, r, &payload);
@@ -130,7 +112,7 @@ mod precursors {
         assert_eq!(
             db.count_events(|e| matches!(e, ConnEvent::StreamOpened { dir: Dir::Uni })),
             1,
-            "§9.2: one stream was opened, so one event (ruling 99)"
+            "one stream was opened, so one event"
         );
 
         let rb =
@@ -147,7 +129,7 @@ mod precursors {
         assert_eq!(got, payload, "the same bytes, in the same order");
         assert!(eof, "finish() delivered the FIN, so the reader sees EOF");
 
-        // §16.4's `Ok(None)` is a latch, not a one-shot: a reader that
+        // `Ok(None)` is a latch, not a one-shot: a reader that
         // polls again must still see EOF rather than a park or an error.
         assert_eq!(
             p.b.read(t, rb, &mut [0u8; 16]),
@@ -156,14 +138,14 @@ mod precursors {
         );
     }
 
-    /// S13's core half: two streams, one withheld.
+    /// Independence, core half: two streams, one withheld.
     ///
     /// Mutation caught: **one shared reassembly buffer keyed by offset
     /// rather than by stream**, and a build that only guarantees both
     /// streams eventually complete. The separating assertion is taken
     /// **while A is still missing**: B is fully readable at that moment.
     /// Asserting only "both complete at the end" passes the head-of-line
-    /// build (§11.2).
+    /// build.
     #[test]
     fn s13_precursor_two_streams_reassemble_independently() {
         let t = t0();
@@ -171,14 +153,14 @@ mod precursors {
         let a = Solo::peer_uni(0);
         let b = Solo::peer_uni(1);
 
-        // Open both spaces' indices with a frame naming index 1: §9.2
-        // opens 0 and 1 together.
+        // Open both spaces' indices with a frame naming index 1: an implicit
+        // open opens 0 and 1 together.
         let d = s.deliver(t, &stream_frame(b, 0, &ramp(0, 512), true));
         assert_alive(&d);
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamOpened { dir: Dir::Uni })),
             2,
-            "§9.2: naming index 1 opens 0 and 1 — two streams, two events"
+            "naming index 1 opens 0 and 1 — two streams, two events"
         );
 
         let claimed = accept_all(&mut s.conn, Dir::Uni);
@@ -209,7 +191,7 @@ mod precursors {
         assert!(eof_a);
     }
 
-    /// S17's core half: the ledger stalls the writer and the reader's
+    /// Flow control, core half: the ledger stalls the writer and the reader's
     /// drain resumes it.
     ///
     /// Mutation caught: *build A grants nothing* — the writer blocks and
@@ -228,7 +210,7 @@ mod precursors {
         let at = write_until_blocked(&mut p.a, t, r);
         assert_eq!(
             at, INITIAL_MAX_STREAM_DATA,
-            "§10.2: the writer stalls at the peer's initial stream window, \
+            "the writer stalls at the peer's initial stream window, \
              not before it and not past it"
         );
 
@@ -236,15 +218,15 @@ mod precursors {
         let rb = p.b.accept(Dir::Uni).expect("the stream opened at the peer");
 
         // Reading strictly less than half the window must not resume the
-        // writer: §10.3's trigger is `WINDOW/2`, and a build that grants on
-        // every read passes only if this stays blocked.
+        // writer: the re-grant trigger is `WINDOW/2`, and a build that grants
+        // on every read passes only if this stays blocked.
         let half = (INITIAL_MAX_STREAM_DATA / 2) as usize;
         let _ = read_exactly(&mut p.b, t, rb, half - 1);
         let (_, _) = p.pump(t);
         assert_eq!(
             p.a.write(t, r, &[0u8; 1]).expect("write"),
             0,
-            "§10.3: below WINDOW/2 consumed, no credit is re-granted"
+            "below WINDOW/2 consumed, no credit is re-granted"
         );
 
         // One more byte crosses the trigger.
@@ -254,31 +236,31 @@ mod precursors {
         assert_eq!(
             more,
             INITIAL_MAX_STREAM_DATA / 2,
-            "§10.3's re-grant is absolute — `bytes_read + WINDOW` — so the \
+            "the re-grant is absolute — `bytes_read + WINDOW` — so the \
              writer gains exactly the bytes the reader consumed"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §9.1 — identifiers, parity, and ruling 106
+// Identifiers and parity
 // ═══════════════════════════════════════════════════════════════════════
 
 mod identifiers {
     use super::*;
 
-    /// Ruling 106's whole point, at core level.
+    /// The stream-id parity follows the install role, at core level.
     ///
-    /// Mutation caught: a core deriving §9.1's parity from "I was created
+    /// Mutation caught: a core deriving the parity from "I was created
     /// by `connect()`". **Both** cores here are created by `connecting()`
     /// and separated only by the `Role` on their `Install` — which is
-    /// §6.6 step 4's shape, where a peer that dialled is admitted as the
-    /// responder. Under the broken derivation both sides mint id 2 for
+    /// the shape of a simultaneous open, where a peer that dialled is admitted
+    /// as the responder. Under the broken derivation both sides mint id 2 for
     /// their first uni stream and the failure is silent, because each end
     /// still agrees with itself about every stream it opens.
     ///
     /// Asserting only "the two sides' ids differ" would pass a build
-    /// allocating from one shared counter (§11.2), so the **exact** ids
+    /// allocating from one shared counter, so the **exact** ids
     /// are asserted.
     #[test]
     fn stream_ids_carry_the_role_from_install_not_from_who_created_the_core() {
@@ -300,8 +282,8 @@ mod identifiers {
         assert_eq!(id(&p.a, a_bi), 0, "initiator bidi index 0 = 0");
         assert_eq!(id(&p.b, b_bi), 1, "acceptor  bidi index 0 = 1");
 
-        assert_eq!(id(&p.a, a_uni) & 0x01, 0, "§9.1: the dialler's parity");
-        assert_eq!(id(&p.b, b_uni) & 0x01, 1, "§9.1: the acceptor's parity");
+        assert_eq!(id(&p.a, a_uni) & 0x01, 0, "the dialler's parity");
+        assert_eq!(id(&p.b, b_uni) & 0x01, 1, "the acceptor's parity");
 
         assert!(
             p.a.stream_id(a_uni)
@@ -315,8 +297,8 @@ mod identifiers {
         );
     }
 
-    /// §9.1's two-bit tag, asserted against ids this file computes rather
-    /// than against the implementation's own encoder.
+    /// The two-bit stream-id tag, asserted against ids this file computes
+    /// rather than against the implementation's own encoder.
     ///
     /// Mutation caught: the direction and opener bits swapped. A
     /// round-trip test (`decode(encode(x)) == x`) is symmetric under that
@@ -336,7 +318,7 @@ mod identifiers {
             ((1u64 << 60) - 1, Dir::Uni, true),
         ] {
             let id = StreamId::from_u64(raw_id(index, dir, init));
-            assert_eq!(id.index(), index, "§9.1: index is the id shifted by 2");
+            assert_eq!(id.index(), index, "index is the id shifted by 2");
             assert_eq!(id.dir(), dir);
             assert_eq!(id.initiated_by_connection_initiator(), init);
             assert_eq!(id.as_u64(), raw_id(index, dir, init));
@@ -355,12 +337,12 @@ mod identifiers {
         assert_eq!(
             top.index(),
             (1u64 << 60) - 1,
-            "§9.1: 60 bits of index under a 62-bit varint"
+            "60 bits of index under a 62-bit varint"
         );
         assert_eq!(top.as_u64(), VarInt::MAX_VALUE, "total, and lossless");
     }
 
-    /// §9.1: four **independent** spaces, each counting from 0.
+    /// Four **independent** spaces, each counting from 0.
     ///
     /// Mutation caught: one shared allocator across the spaces, which
     /// gives bidi index 0 then uni index 1 and still produces distinct,
@@ -389,13 +371,13 @@ mod identifiers {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §16.9 / ruling 95 — `StreamRef` is stable across install
+// `StreamRef` is stable across install
 // ═══════════════════════════════════════════════════════════════════════
 
 mod early_sends {
     use super::*;
 
-    /// Ruling 95's named test.
+    /// A `StreamRef` obtained before install stays valid after it.
     ///
     /// Mutation caught: a core that hands back an internal index *typed
     /// as* a key and **remaps at install**, leaving every live handle
@@ -411,13 +393,11 @@ mod early_sends {
         let t = t0();
         let mut p = Pair::unestablished();
 
-        let r =
-            p.a.open(Dir::Uni)
-                .expect("§16.9: open() before install is legal");
+        let r = p.a.open(Dir::Uni).expect("open() before install is legal");
         assert_eq!(
             p.a.stream_id(r),
             None,
-            "§16.9: the wire id does not exist until establishment"
+            "the wire id does not exist until establishment"
         );
 
         let early = ramp(0, 4096);
@@ -430,7 +410,7 @@ mod early_sends {
         let d = p.drain_a();
         assert!(
             d.transmits().is_empty(),
-            "§16.9: no frame is emitted before install — nothing can send \
+            "no frame is emitted before install — nothing can send \
              without a session"
         );
 
@@ -460,15 +440,11 @@ mod early_sends {
             "a remap that opened a second stream would show up here"
         );
         let (got, eof) = read_available(&mut p.b, t, rb);
-        assert_eq!(
-            got,
-            ramp(0, 8192),
-            "§16.9: delivered exactly once, in order"
-        );
+        assert_eq!(got, ramp(0, 8192), "delivered exactly once, in order");
         assert!(eof);
     }
 
-    /// §16.9's accessor contract, stated on its own so a build that
+    /// The accessor contract, stated on its own so a build that
     /// returns `Some` early fails one test rather than confusing another.
     ///
     /// Mutation caught: `stream_id()` returning an internal index before
@@ -487,13 +463,13 @@ mod early_sends {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §9.2 — implicit opening, and rulings 99 / 100
+// Implicit opening
 // ═══════════════════════════════════════════════════════════════════════
 
 mod implicit_opening {
     use super::*;
 
-    /// Ruling 99's named test.
+    /// One event per implicitly opened stream.
     ///
     /// Mutation caught: **one event per frame** instead of one per
     /// stream. The shell would then have to loop `accept()` until `None`
@@ -510,7 +486,7 @@ mod implicit_opening {
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamOpened { dir: Dir::Uni })),
             6,
-            "§9.2: index 5 opens 0..=5 — six streams, so six events"
+            "index 5 opens 0..=5 — six streams, so six events"
         );
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamOpened { dir: Dir::Bi })),
@@ -526,7 +502,7 @@ mod implicit_opening {
         );
     }
 
-    /// Ruling 99's second test: what bounds the event burst.
+    /// What bounds the event burst.
     ///
     /// Mutation caught: an implementation that **opens first and
     /// validates after**. It is both the wrong error code and an
@@ -546,13 +522,13 @@ mod implicit_opening {
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamOpened { .. })),
             0,
-            "ruling 99: §10.4's limit check runs before the opens it would \
+            "the limit check runs before the opens it would \
              authorise, so not one event escapes"
         );
         assert_violation(&d, &frames, STREAM_LIMIT_ERROR);
     }
 
-    /// §11.9's two-sided row for the uni cumulative limit.
+    /// Both sides of the uni cumulative limit.
     ///
     /// Mutation caught: an off-by-one in "opening index `i` requires
     /// cumulative limit > `i`" — a `>=` there kills at index 127, which a
@@ -578,7 +554,7 @@ mod implicit_opening {
         assert_violation(&d, &frames, STREAM_LIMIT_ERROR);
     }
 
-    /// §11.9's two-sided row for the bidi cumulative limit.
+    /// Both sides of the bidi cumulative limit.
     #[test]
     fn bidi_index_31_opens_and_32_is_a_stream_limit_error() {
         let t = t0();
@@ -602,8 +578,8 @@ mod implicit_opening {
     /// The degenerate watermark.
     ///
     /// Mutation caught: a closed-stream watermark initialised to `0`
-    /// rather than "nothing closed yet". §9.2 makes a frame "at or below
-    /// the watermark and not currently open" a silent no-op, so under
+    /// rather than "nothing closed yet". The watermark rule makes a frame "at
+    /// or below the watermark and not currently open" a silent no-op, so under
     /// that initialisation the **first** frame a peer ever sends —
     /// index 0 — is dropped, while every higher index works perfectly.
     /// No other test in this file reaches it, because every other one
@@ -626,11 +602,11 @@ mod implicit_opening {
         assert!(eof);
     }
 
-    /// Ruling 100's named test.
+    /// An empty, FIN-less first frame still opens the stream.
     ///
-    /// Mutation caught: reading §9.5's "empty, FIN-less frame is a no-op"
-    /// as suppressing §9.2's open. That would make the open set depend on
-    /// a payload property §9.2 never mentions, and make a legitimate
+    /// Mutation caught: reading "an empty, FIN-less frame is a no-op" as
+    /// suppressing the implicit open. That would make the open set depend on
+    /// a payload property the open rule never mentions, and make a legitimate
     /// zero-length write on an open stream indistinguishable in the codec
     /// from a stream-creating frame.
     #[test]
@@ -643,7 +619,7 @@ mod implicit_opening {
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamOpened { dir: Dir::Uni })),
             1,
-            "ruling 100: §9.2's rule is about the frame, not the payload"
+            "the open rule is about the frame, not the payload"
         );
         assert!(
             s.conn.accept(Dir::Uni).is_some(),
@@ -651,7 +627,8 @@ mod implicit_opening {
         );
     }
 
-    /// Ruling 100's other half — the half that genuinely *is* a no-op.
+    /// The other half of the empty-frame rule — the half that genuinely *is*
+    /// a no-op.
     ///
     /// Mutation caught: an implementation that "opens" by pinning a final
     /// size of 0, or by charging a byte of credit, or by making the
@@ -671,13 +648,13 @@ mod implicit_opening {
         assert!(got.is_empty(), "no bytes were delivered");
         assert!(
             !eof,
-            "§9.5: no FIN, so no final size — the reader parks (`Ok(Some(0))`), \
+            "no FIN, so no final size — the reader parks (`Ok(Some(0))`), \
              it does not see end of stream"
         );
         assert_eq!(
             s.conn.reassembly_capacity(),
             0,
-            "ruling 94: nothing arrived, so nothing is allocated"
+            "nothing arrived, so nothing is allocated"
         );
 
         let d = s.deliver(t, &stream_frame(id, 0, &ramp(0, 10), true));
@@ -689,41 +666,40 @@ mod implicit_opening {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Ruling 97 — the receive path's check order
+// The receive path's check order
 // ═══════════════════════════════════════════════════════════════════════
 //
 // legality → watermark → limit → final size → flow control.
 //
 // Each test below crafts one frame that trips **two** checks at once and
-// asserts the **error code**, which ruling 97 says is the only observable
-// difference and is what Appendix B and a peer's operator read.
+// asserts the **error code**, which is the only observable difference and
+// is what a peer's operator reads.
 
 mod check_order {
     use super::*;
 
-    /// Ruling 97's named test, in the form slice 4 can reach.
+    /// Legality is checked before the watermark.
     ///
     /// Mutation caught: a receive path with **no legality check at all**,
     /// which silently opens a stream in a space the peer may never send
     /// on — inventing a receive half for a stream we are the only writer
     /// of.
     ///
-    /// **Reduced from the ruling's own scenario, deliberately.** Ruling 97
-    /// names a *fully-closed* local-uni index, so that §9.2's watermark
-    /// no-op and §8.4's `STREAM_STATE_ERROR` both apply and legality is
-    /// seen to win. A locally-opened stream can only fully close when its
-    /// data or its RESET_STREAM is **acknowledged**, and slice 4 has no
-    /// ACK processing — so the local-uni watermark cannot advance in 4a
-    /// and that exact frame is unreachable here. Recorded in
-    /// `TESTS-4a.md` as owed to slice 5.
+    /// **Reduced from the strongest scenario, deliberately.** The strongest
+    /// form names a *fully-closed* local-uni index, so that the watermark
+    /// no-op and `STREAM_STATE_ERROR` both apply and legality is seen to
+    /// win. A locally-opened stream can only fully close when its data or
+    /// its RESET_STREAM is **acknowledged**, and these tests do not process
+    /// ACKs, so the local-uni watermark cannot advance here and that exact
+    /// frame is unreachable.
     #[test]
     fn a_stream_frame_on_a_closed_local_uni_space_is_a_state_error() {
         let t = t0();
         let mut s = Solo::installed_at(t);
 
         // Our own uni space: the peer is the connection initiator, and
-        // this id carries the acceptor's parity with the uni bit, so §8.4
-        // says the peer could not send it at any index, closed or not.
+        // this id carries the acceptor's parity with the uni bit, so the
+        // peer could not send it at any index, closed or not.
         let d = s.deliver(t, &stream_frame(Solo::our_uni(0), 0, &ramp(0, 4), false));
         let frames = s.drain_frames(&d);
         assert_eq!(
@@ -739,8 +715,8 @@ mod check_order {
     /// Mutation caught: the limit check placed first. The frame names an
     /// index far above the cumulative limit *and* a space the peer may
     /// never send on; a limit-first build answers `STREAM_LIMIT_ERROR`.
-    /// Ruling 97: legality is decidable from the id alone — which is only
-    /// true because ruling 106 carries the role.
+    /// Legality is decidable from the id alone — which is only true
+    /// because the core carries the role.
     #[test]
     fn legality_is_checked_before_the_cumulative_limit() {
         let t = t0();
@@ -793,7 +769,7 @@ mod check_order {
     ///
     /// Mutation caught: the credit bound evaluated first, so a frame
     /// contradicting a size we have already pinned is answered with
-    /// `FLOW_CONTROL_ERROR`. Ruling 97: a frame contradicting a pinned
+    /// `FLOW_CONTROL_ERROR`. A frame contradicting a pinned
     /// final size is a statement about a stream we already fully
     /// understand, and a credit code would mislead.
     #[test]
@@ -815,14 +791,14 @@ mod check_order {
         assert_violation(&d, &frames, FINAL_SIZE_ERROR);
     }
 
-    /// watermark **before** flow control — and the **uni** half of ruling
-    /// 93's amendment.
+    /// watermark **before** flow control — and the **uni** half of the
+    /// watermark rule for abandoned streams.
     ///
     /// Mutation caught: **per-half tombstone only.** With the receive
     /// half freed but the watermark not advanced, this frame reaches the
     /// stream-level credit check against a frozen limit and kills the
-    /// connection. §9.2 says a frame at or below the watermark and not
-    /// open is "processed as acknowledged" — no error, no credit
+    /// connection. A frame at or below the watermark and not open is
+    /// "processed as acknowledged" — no error, no credit
     /// consumed, no re-open — so `assert_alive` is the separating
     /// assertion, and the offset is chosen far beyond the window so that
     /// nothing but the watermark can save it.
@@ -845,13 +821,13 @@ mod check_order {
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamOpened { .. })),
             0,
-            "§9.2: never re-opened"
+            "never re-opened"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Ruling 93 and its amendment — abandoning a receive half
+// Abandoning a receive half
 // ═══════════════════════════════════════════════════════════════════════
 
 mod abandonment {
@@ -869,10 +845,10 @@ mod abandonment {
     }
 
     /// Two peer-opened uni streams, a handful of bytes each, both
-    /// claimed — the setup both ruling 93 tests share.
+    /// claimed — the setup both abandonment tests share.
     fn two_thin_uni_streams(t: Instant) -> (Solo, StreamRef, StreamRef) {
         let mut s = Solo::installed_at(t);
-        // Naming index 1 opens 0 and 1 (§9.2).
+        // Naming index 1 opens 0 and 1.
         let _ = s.deliver(
             t,
             &stream_frame(Solo::peer_uni(1), 0, &ramp(0, 1000), false),
@@ -888,17 +864,16 @@ mod abandonment {
         (s, r0, r1)
     }
 
-    /// Ruling 93's first named test.
+    /// Abandoning a receive half releases its connection credit at once.
     ///
-    /// Mutation caught: **§16.2's mechanism as written** — abandonment
-    /// merely *arms* a retirement that runs when a final size is pinned.
-    /// A sender stalled at the stream window sends no FIN and has no
-    /// reason to reset, so under that reading no retirement ever runs and
-    /// four abandoned streams wedge the connection window for the
-    /// connection's life. The separating assertion is that the credit
-    /// moves in the **same drain as the abandonment**, with no further
-    /// frame from the peer: under §16.2's reading no MAX_DATA is ever
-    /// emitted at all.
+    /// Mutation caught: a build where abandonment merely *arms* a retirement
+    /// that runs when a final size is pinned. A sender stalled at the stream
+    /// window sends no FIN and has no reason to reset, so under that reading
+    /// no retirement ever runs and four abandoned streams wedge the connection
+    /// window for the connection's life. The separating assertion is that the
+    /// credit moves in the **same drain as the abandonment**, with no further
+    /// frame from the peer: under that reading no MAX_DATA is ever emitted at
+    /// all.
     #[test]
     fn a_dropped_recv_stream_releases_connection_credit_at_once() {
         let t = t0();
@@ -914,7 +889,7 @@ mod abandonment {
 
         assert!(
             first.is_empty(),
-            "one abandoned stream releases 256 KiB, half of §10.3's \
+            "one abandoned stream releases 256 KiB, half of the \
              512 KiB trigger: nothing is owed yet"
         );
         assert_eq!(
@@ -926,15 +901,15 @@ mod abandonment {
         );
     }
 
-    /// Ruling 93's second named test — **the one that pins the value**.
+    /// Abandonment releases each stream's whole advertised window — **the
+    /// test that pins the value**.
     ///
-    /// Mutation caught: the planner's provisional, which trues up to the
-    /// **highest received offset**. Both implementations release "at
-    /// once", so the test above does not separate them; this one does.
-    /// Each stream received 1 000 bytes and advertised 262 144, so the
-    /// provisional releases 2 000 connection-level bytes — nowhere near
-    /// §10.3's 524 288 trigger — and emits **no** MAX_DATA at all, while
-    /// the ruling releases exactly 2 × 262 144 = 524 288 and emits one
+    /// Mutation caught: a true-up to the **highest received offset**. Both
+    /// variants release "at once", so the test above does not separate them;
+    /// this one does. Each stream received 1 000 bytes and advertised 262 144,
+    /// so the wrong build releases 2 000 connection-level bytes — nowhere near
+    /// the 524 288 re-grant trigger — and emits **no** MAX_DATA at all, while
+    /// the correct build releases exactly 2 × 262 144 = 524 288 and emits one
     /// grant whose value is `consumed + INITIAL_MAX_DATA`.
     ///
     /// Asserting the **exact `max`** rather than "a grant arrived" is
@@ -962,13 +937,13 @@ mod abandonment {
         assert_eq!(
             grants,
             vec![consumed + INITIAL_MAX_DATA],
-            "§10.3: the prospective limit is `consumed + WINDOW`, and \
+            "the prospective limit is `consumed + WINDOW`, and \
              consumption for an abandoned half is the stream window it \
              advertised — not the 1 000 bytes that happened to arrive"
         );
     }
 
-    /// Ruling 93's amendment, **uni** row.
+    /// Abandoning fully closed uni streams advances the watermark.
     ///
     /// Mutation caught: **per-half tombstone only** — the receive half is
     /// freed but the space's watermark never advances, so the peer never
@@ -988,7 +963,11 @@ mod abandonment {
             &stream_frame(Solo::peer_uni(batch - 1), 0, &ramp(0, 8), false),
         );
         let claimed = accept_all(&mut s.conn, Dir::Uni);
-        assert_eq!(claimed.len(), batch as usize, "§9.2 opened the whole run");
+        assert_eq!(
+            claimed.len(),
+            batch as usize,
+            "the implicit open opened the whole run"
+        );
         let _ = drain(&mut s.conn);
 
         let grants = |s: &mut Solo, d: &Drained| -> Vec<u64> {
@@ -1006,8 +985,8 @@ mod abandonment {
             let d = drain(&mut s.conn);
             assert!(
                 grants(&mut s, &d).is_empty(),
-                "§10.4 batches: fewer than STREAMS_CREDIT_BATCH grants are \
-                 unadvertised, so nothing goes out"
+                "stream credit is batched: fewer than STREAMS_CREDIT_BATCH \
+                 grants are unadvertised, so nothing goes out"
             );
         }
 
@@ -1016,19 +995,19 @@ mod abandonment {
         assert_eq!(
             grants(&mut s, &d),
             vec![INITIAL_MAX_STREAMS_UNI + batch],
-            "§10.4: cumulative, and +1 per fully-closed peer-opened stream"
+            "cumulative, and +1 per fully-closed peer-opened stream"
         );
     }
 
-    /// Ruling 93's amendment, **bidi** row — the mirror of the test
-    /// above, and the reason the amendment exists.
+    /// Abandoning a **bidi** receive half does not advance the watermark —
+    /// the mirror of the test above.
     ///
     /// Mutation caught: treating every abandonment as a full closure. A
-    /// bidi stream's **send half is still live**, so §9.7's "fully
-    /// closed" is not satisfied: no watermark advance and **no**
+    /// bidi stream's **send half is still live**, so "fully closed" is not
+    /// satisfied: no watermark advance and **no**
     /// MAX_STREAMS grant. A build that grants here hands the peer
     /// allowance against state that is not free, and does it for streams
-    /// slice 4 cannot ever fully close.
+    /// that cannot yet fully close.
     #[test]
     fn abandoning_bidi_receive_halves_grants_no_max_streams() {
         let t = t0();
@@ -1052,22 +1031,21 @@ mod abandonment {
 
         assert!(
             !all.iter().any(|f| matches!(f, Wire::MaxStreamsBidi(_))),
-            "§9.7: our send half is still live, so the stream is not fully \
+            "our send half is still live, so the stream is not fully \
              closed and the peer has earned nothing — got {all:?}"
         );
     }
 
-    /// Ruling 93's amendment: an abandoned **bidi** receive half is
-    /// neither a watermark no-op nor an implicit open.
+    /// An abandoned **bidi** receive half is neither a watermark no-op nor an
+    /// implicit open.
     ///
-    /// Mutation caught: **watermark only.** With the half freed, the
-    /// index gone from the open set and no watermark to catch it, the
-    /// next STREAM frame naming it **resurrects** the stream — a fresh
-    /// `StreamOpened`, a fresh reassembler, and the cumulative limit
-    /// re-charged against state we already freed. §16.2's own rule says
-    /// arrivals for an abandoned half are **discarded**, so the
-    /// separating assertion is **zero** new `StreamOpened` events while
-    /// the connection stays alive.
+    /// Mutation caught: **watermark only.** With the half freed, the index
+    /// gone from the open set and no watermark to catch it, the next STREAM
+    /// frame naming it **resurrects** the stream — a fresh `StreamOpened`, a
+    /// fresh reassembler, and the cumulative limit re-charged against state we
+    /// already freed. Arrivals for an abandoned half are **discarded**, so the
+    /// separating assertion is **zero** new `StreamOpened` events while the
+    /// connection stays alive.
     #[test]
     fn an_abandoned_bidi_receive_half_discards_arrivals_without_reopening() {
         let t = t0();
@@ -1084,7 +1062,7 @@ mod abandonment {
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamOpened { .. })),
             0,
-            "§16.2: arrivals for an abandoned half are discarded, never \
+            "arrivals for an abandoned half are discarded, never \
              re-opened — a watermark-only build resurrects it here"
         );
         assert_eq!(
@@ -1094,17 +1072,15 @@ mod abandonment {
         );
     }
 
-    /// Ruling 93's amendment: the abandoned bidi half is not an unbounded
-    /// sink.
+    /// The abandoned bidi half is not an unbounded sink.
     ///
     /// Mutation caught: "discard everything for an abandoned half" taken
-    /// literally, so the stream-level credit check is skipped and a peer
-    /// may name any offset it likes on a half we no longer bound. The
-    /// amendment is explicit that the `FLOW_CONTROL_ERROR` check **still
-    /// runs** against the frozen advertised limit. Paired with the test
-    /// above, which asserts the in-credit frame is *silently* discarded:
-    /// one test alone cannot tell "discards everything" from "discards
-    /// what it should".
+    /// literally, so the stream-level credit check is skipped and a peer may
+    /// name any offset it likes on a half we no longer bound. The
+    /// `FLOW_CONTROL_ERROR` check **still runs** against the frozen advertised
+    /// limit. Paired with the test above, which asserts the in-credit frame is
+    /// *silently* discarded: one test alone cannot tell "discards everything"
+    /// from "discards what it should".
     #[test]
     fn an_abandoned_bidi_receive_half_still_enforces_its_frozen_stream_limit() {
         let t = t0();
@@ -1124,11 +1100,11 @@ mod abandonment {
         assert_violation(&d, &frames, FLOW_CONTROL_ERROR);
     }
 
-    /// §10.6's memory bound, on the path that frees rather than reads.
+    /// The memory bound, on the path that frees rather than reads.
     ///
     /// Mutation caught: a reassembler that frees the *stream* but leaks
     /// its buffer — invisible to every behavioural assertion, and the
-    /// exact shape of the leak §10.6 exists to forbid.
+    /// exact shape of leak the bound exists to forbid.
     #[test]
     fn abandoning_a_receive_half_releases_its_reassembly_capacity() {
         let t = t0();
@@ -1137,7 +1113,7 @@ mod abandonment {
 
         // A gap, so there is genuinely buffered state to release.
         // Chunked: a single 4 KiB STREAM frame exceeds MAX_PLAINTEXT (1170)
-        // and §3.1's size gate drops the datagram *silently*, so the
+        // and the packet size gate drops the datagram *silently*, so the
         // precondition below would fail on delivery, not on behaviour.
         let _ = s.deliver_stream_bytes(t, id, 4096, 4096, false);
         assert!(
@@ -1151,22 +1127,23 @@ mod abandonment {
         assert_eq!(
             s.conn.reassembly_capacity(),
             0,
-            "§9.7 frees the half; §10.6 makes that mean the memory too"
+            "freeing the half must free the memory too"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §9.2 / ruling 105 — the closed-stream tombstone
+// The closed-stream tombstone
 // ═══════════════════════════════════════════════════════════════════════
 
 mod tombstone {
     use super::*;
 
-    /// Ruling 105's obligation, discharged by an **injected duplicate**.
+    /// A retransmission for a closed stream is discarded, tested with an
+    /// **injected duplicate**.
     ///
-    /// Mutation caught: no watermark at all. §9.2 spells out what the
-    /// broken build does — the retransmission re-opens the stream,
+    /// Mutation caught: no watermark at all. The broken build's
+    /// retransmission re-opens the stream,
     /// restarts the reassembler, re-pins the final size and fires a
     /// phantom `StreamOpened` for a stream the application already
     /// finished. The separating assertions are **zero** new
@@ -1174,9 +1151,8 @@ mod tombstone {
     /// that re-opens is otherwise indistinguishable, because the bytes it
     /// re-delivers go to a stream nobody is reading.
     ///
-    /// §12's ACK and §13's PTO do not exist yet, so the stimulus is the
-    /// duplicate itself — a *stronger* one, since it arrives with no
-    /// delay. The loss-driven variant is **owed to slice 5** (ruling 130).
+    /// The stimulus is the duplicate itself rather than a loss-driven
+    /// retransmission — a *stronger* one, since it arrives with no delay.
     #[test]
     fn a_duplicate_stream_frame_after_the_receive_half_is_freed_is_a_no_op() {
         let t = t0();
@@ -1188,7 +1164,7 @@ mod tombstone {
         let r = s.conn.accept(Dir::Uni).expect("open");
         let (got, eof) = read_available(&mut s.conn, t, r);
         assert_eq!(got, ramp(0, 512));
-        assert!(eof, "§9.7: read to the final size frees the receive half");
+        assert!(eof, "read to the final size frees the receive half");
 
         // The peer never learned we read it — only an ACK would say so —
         // so it re-sends.
@@ -1197,7 +1173,7 @@ mod tombstone {
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamOpened { .. })),
             0,
-            "§9.2: processed as acknowledged, never re-opened"
+            "processed as acknowledged, never re-opened"
         );
         assert_eq!(
             s.conn.accept(Dir::Uni),
@@ -1211,18 +1187,18 @@ mod tombstone {
         );
     }
 
-    /// §8.4: "credit for a fully-closed stream is a valid no-op",
-    /// approached from the side slice 4 can reach.
+    /// Credit for a fully-closed stream is a valid no-op, approached from
+    /// the side these tests can reach.
     ///
     /// Mutation caught: a MAX_STREAM_DATA naming a tombstoned index
-    /// treated as an error or as an implicit open — §8.4 is explicit that
-    /// credit frames never open streams.
+    /// treated as an error or as an implicit open — credit frames never open
+    /// streams.
     ///
     /// **Partial by construction.** The rule's own subject is a stream
-    /// *we can send on*, and no such stream can fully close in slice 4
-    /// (no ACKs), so what is reachable here is the legality half: the
+    /// *we can send on*, and no such stream can fully close without
+    /// ACK processing, so what is reachable here is the legality half: the
     /// peer granting us credit on a uni stream **it** opened, which we
-    /// may never write to. Recorded in `TESTS-4a.md`.
+    /// may never write to.
     #[test]
     fn max_stream_data_for_a_stream_we_cannot_send_on_is_a_state_error() {
         let t = t0();
@@ -1235,7 +1211,7 @@ mod tombstone {
         assert_violation(&d, &frames, STREAM_STATE_ERROR);
     }
 
-    /// §8.4's QUIC rule: a credit frame for a stream in **our** space
+    /// A credit frame for a stream in **our** space
     /// that we have not opened is a state error, because credit frames
     /// never open streams.
     ///
@@ -1257,18 +1233,18 @@ mod tombstone {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §9.5 / §10.6 — reassembly, final size, and the two memory bounds
+// Reassembly, final size, and the two memory bounds
 // ═══════════════════════════════════════════════════════════════════════
 
 mod reassembly {
     use super::*;
 
-    /// §9.5: ranges arrive in any order.
+    /// Ranges arrive in any order.
     ///
     /// Mutation caught: a reassembler that appends on arrival rather than
     /// placing by offset. The payload is a function of its offset and the
     /// comparison is **by value**, so the shuffled build fails on content
-    /// even though the length matches (§11.1).
+    /// even though the length matches.
     #[test]
     fn ranges_arriving_out_of_order_reassemble_into_the_sent_bytes() {
         let t = t0();
@@ -1287,14 +1263,14 @@ mod reassembly {
         assert!(eof);
     }
 
-    /// §9.5: ranges may **overlap**, and each byte is delivered exactly
+    /// Ranges may **overlap**, and each byte is delivered exactly
     /// once.
     ///
     /// Mutation caught: *build A* drops the overlapping region's tail —
     /// the bytes are "already received" by offset but the bookkeeping is
     /// off by the overlap; *build B* re-delivers the duplicated bytes, so
     /// the reader sees more than were sent. Length and content are
-    /// asserted **separately** so the two fail differently (§11.1).
+    /// asserted **separately** so the two fail differently.
     #[test]
     fn overlapping_ranges_deliver_each_byte_exactly_once() {
         let t = t0();
@@ -1325,8 +1301,8 @@ mod reassembly {
     ///
     /// Mutation caught: the two swapped, or a build that reports EOF as
     /// soon as the contiguous prefix is drained. Getting it backwards
-    /// hangs a reader on a finished stream forever — which is why
-    /// `CONTRACT-4a.md` writes it down rather than leaving it inferred.
+    /// hangs a reader on a finished stream forever — which is why the
+    /// convention is written down rather than left to inference.
     #[test]
     fn a_hole_parks_the_reader_and_only_the_final_byte_ends_the_stream() {
         let t = t0();
@@ -1362,7 +1338,7 @@ mod reassembly {
         assert_eq!(s.conn.read(t, r, &mut buf), Ok(None), "and stays ended");
     }
 
-    /// §9.5: a FIN pins the final size at the frame's end offset.
+    /// A FIN pins the final size at the frame's end offset.
     ///
     /// Mutation caught: the final size taken from the frame's `offset`
     /// rather than `offset + len`. A FIN-only frame at the high-water
@@ -1383,7 +1359,7 @@ mod reassembly {
         assert_violation(&d, &frames, FINAL_SIZE_ERROR);
     }
 
-    /// §11.9's two-sided row for the final size.
+    /// Both sides of the final size rule.
     ///
     /// Mutation caught: an off-by-one in "a FIN pinning a size **below**
     /// already-received data". A FIN at exactly the high-water offset is
@@ -1413,7 +1389,7 @@ mod reassembly {
         assert_violation(&d, &frames, FINAL_SIZE_ERROR);
     }
 
-    /// §9.5: "two pins that disagree".
+    /// Two pins that disagree.
     ///
     /// Mutation caught: a second FIN silently overwriting the first,
     /// which lets a peer shrink a stream after the fact.
@@ -1433,14 +1409,13 @@ mod reassembly {
         assert_violation(&d, &frames, FINAL_SIZE_ERROR);
     }
 
-    /// §11.9's two-sided row for `REASSEMBLY_CHUNKS_MAX`, and ruling
-    /// 104's third violation.
+    /// Both sides of `REASSEMBLY_CHUNKS_MAX`.
     ///
     /// Mutation caught: any ceiling other than 1024. A one-sided "it
     /// eventually dies" passes a build that dies at **2**, and passes a
     /// build with no coalescing whose ranges happen to hit the ceiling
     /// early. 1024 stored ranges must be **alive**; the 1025th must be
-    /// `PROTOCOL_VIOLATION` — the member §10.5 omits and §10.6 defines.
+    /// `PROTOCOL_VIOLATION` — a violation of the reassembly bound.
     ///
     /// Odd offsets, so no range ever sits at the read position and every
     /// stored range is unambiguously discontiguous.
@@ -1458,7 +1433,8 @@ mod reassembly {
         assert_alive(&d);
         assert_eq!(
             REASSEMBLY_CHUNKS_MAX, 1024,
-            "§10.6's ratified value; a change here needs a ruling"
+            "the reassembly bound is a protocol value; a change here needs a \
+             decision, not a new expectation"
         );
 
         let d = alive.deliver(t, &one(max));
@@ -1467,7 +1443,7 @@ mod reassembly {
     }
 
     /// The assertion that separates "coalesces on insert" from "has a low
-    /// ceiling" (ruling 94, §11.7).
+    /// ceiling".
     ///
     /// Mutation caught: *build A* stores every received range without
     /// coalescing — it dies here, well before 4 096 frames; *the worse
@@ -1507,18 +1483,17 @@ mod reassembly {
         assert!(eof);
     }
 
-    /// Ruling 94's named test.
+    /// Reassembly buffers are allocated lazily.
     ///
-    /// Mutation caught: **eager per-stream allocation.** Ruling 94 does
-    /// the arithmetic: 128 peer-opened uni streams at `option (a)`'s
-    /// per-stream span allocate **32 MiB** against 1 MiB of credit — a
-    /// 32× remote memory amplification produced by following the section
-    /// that exists to forbid it.
+    /// Mutation caught: **eager per-stream allocation.** The arithmetic:
+    /// 128 peer-opened uni streams at the full per-stream span allocate
+    /// **32 MiB** against 1 MiB of credit — a 32× remote memory
+    /// amplification produced by following the rule that exists to forbid it.
     ///
     /// **The assertion is on allocated capacity, not on bytes received**,
     /// and that is the whole point: an eager allocator receives 128 bytes
-    /// and passes a bytes-received assertion for free. This is working
-    /// rule 9's exact trap, in the test that exists to close a memory
+    /// and passes a bytes-received assertion for free. This is the
+    /// degenerate-bound trap, in the test that exists to close a memory
     /// vector.
     #[test]
     fn buffered_bytes_stay_within_the_connection_window_across_many_streams() {
@@ -1526,11 +1501,11 @@ mod reassembly {
         let mut s = Solo::installed_at(t);
         let n = INITIAL_MAX_STREAMS_UNI;
 
-        // One frame opens all 128 (§9.2); then one byte to each, at a
+        // One frame opens all 128; then one byte to each, at a
         // non-zero offset so nothing can be delivered away.
-        // The same byte value at the same offset every time: §9.5 makes a
-        // byte received twice with *differing* values undefined behaviour
-        // of the sender, and a test must not rely on it.
+        // The same byte value at the same offset every time: a byte received
+        // twice with *differing* values is undefined behaviour of the
+        // sender, and a test must not rely on it.
         let mut frames = vec![stream_frame(Solo::peer_uni(n - 1), 4, &[1u8], false)];
         frames.extend((0..n).map(|i| stream_frame(Solo::peer_uni(i), 4, &[1u8], false)));
         let d = s.deliver_packed(t, &frames);
@@ -1544,18 +1519,18 @@ mod reassembly {
         let cap = s.conn.reassembly_capacity();
         assert!(
             cap <= INITIAL_MAX_DATA,
-            "§10.6: credit is the buffer commitment, and the connection \
+            "credit is the buffer commitment, and the connection \
              window is 1 MiB — allocated {cap}"
         );
         assert!(
             cap < n * INITIAL_MAX_STREAM_DATA,
-            "ruling 94: lazily, so nothing like the {} B an eager \
+            "lazily, so nothing like the {} B an eager \
              per-stream allocator would hold — allocated {cap}",
             n * INITIAL_MAX_STREAM_DATA
         );
     }
 
-    /// §10.6 again, on the ordinary path.
+    /// The memory bound again, on the ordinary path.
     ///
     /// Mutation caught: capacity that grows with the stream and is never
     /// returned. Asserted as a **round trip** — zero, then non-zero,
@@ -1584,14 +1559,14 @@ mod reassembly {
         assert_eq!(
             s.conn.reassembly_capacity(),
             0,
-            "§9.7 frees at read-to-final, and §10.6 makes that mean the \
+            "the half is freed at read-to-final, and that must mean the \
              memory too"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §10 — flow control
+// Flow control
 // ═══════════════════════════════════════════════════════════════════════
 
 mod flow_control {
@@ -1612,7 +1587,7 @@ mod flow_control {
             .collect()
     }
 
-    /// Hunt H15's separating assertion (§11.5).
+    /// A single byte read emits no credit at all.
     ///
     /// Mutation caught: `last_advertised` initialised to **0** rather
     /// than to `INITIAL_MAX_STREAM_DATA`. Then `prospective − 0` is
@@ -1635,18 +1610,17 @@ mod flow_control {
         assert_eq!(
             credit_frames(&mut s, &d),
             Vec::new(),
-            "§10.3: the seed is the constant, so one byte is nowhere near \
+            "the seed is the constant, so one byte is nowhere near \
              WINDOW/2 and nothing is owed"
         );
     }
 
-    /// §10.3's trigger and its **value**, two-sided.
+    /// The re-grant trigger and its **value**, two-sided.
     ///
     /// Mutation caught: *grants unconditionally* — fails the first half;
     /// *never grants* — fails the second; *grants additively*
     /// (`limit += WINDOW/2`) — passes both counts and fails the value.
-    /// §10.3 is explicit that the limit is absolute: `bytes_read +
-    /// WINDOW`.
+    /// The limit is absolute: `bytes_read + WINDOW`.
     #[test]
     fn a_max_stream_data_arrives_at_exactly_half_a_window_read_and_not_before() {
         let t = t0();
@@ -1675,13 +1649,13 @@ mod flow_control {
                 id,
                 max: half + INITIAL_MAX_STREAM_DATA
             }],
-            "§10.3: absolute — `bytes_read + WINDOW`, exactly once"
+            "absolute — `bytes_read + WINDOW`, exactly once"
         );
     }
 
-    /// §10.3's connection-level twin, on the same formula.
+    /// The connection-level twin, on the same formula.
     ///
-    /// Mutation caught: **one shared ledger** (§11.4's build C). A core
+    /// Mutation caught: **one shared ledger**. A core
     /// collapsing the two levels emits one grant where two are owed, or
     /// emits the connection grant at the stream trigger. Here the reader
     /// crosses the *stream* trigger four times over before it crosses the
@@ -1723,16 +1697,16 @@ mod flow_control {
         let seen = credit_frames(&mut s, &d);
         assert!(
             seen.contains(&Wire::MaxData(half_conn + INITIAL_MAX_DATA)),
-            "§10.3 at the connection level, absolute — {seen:?}"
+            "the connection-level grant is absolute — {seen:?}"
         );
     }
 
-    /// §11.9's two-sided row for stream credit.
+    /// Both sides of stream credit.
     ///
     /// Mutation caught: `>` where `>=` belongs, or the reverse. The limit
     /// is an **absolute offset**: `offset + len == limit` is the last
-    /// legal byte, `+ 1` is `FLOW_CONTROL_ERROR`, and §10.5 says there is
-    /// no tolerance band.
+    /// legal byte, `+ 1` is `FLOW_CONTROL_ERROR`, and there is no
+    /// tolerance band.
     #[test]
     fn stream_data_ending_exactly_at_the_window_is_legal_and_one_byte_past_kills() {
         let t = t0();
@@ -1751,8 +1725,7 @@ mod flow_control {
         assert_violation(&d, &frames, FLOW_CONTROL_ERROR);
     }
 
-    /// §11.9's two-sided row for connection credit, and §10.1's "sum over
-    /// all streams".
+    /// Both sides of connection credit, a "sum over all streams".
     ///
     /// Mutation caught: **only the stream level enforced.** Every frame
     /// here is comfortably inside its own stream window; only their sum
@@ -1783,14 +1756,13 @@ mod flow_control {
         assert_violation(&d, &frames, FLOW_CONTROL_ERROR);
     }
 
-    /// §11.4's two-level separation, from the **sending** side.
+    /// The two-level separation, from the **sending** side.
     ///
     /// Mutation caught: one collapsed ledger. Four streams take the whole
     /// connection window between them; a **fifth, fresh** stream has an
     /// untouched 256 KiB stream window of its own and must still block
     /// immediately, because the connection limit binds. A single-stream
-    /// backpressure test cannot tell the two levels apart, and the story
-    /// asks for both.
+    /// backpressure test cannot tell the two levels apart.
     #[test]
     fn a_fresh_stream_blocks_at_once_when_the_connection_window_is_spent() {
         let t = t0();
@@ -1810,17 +1782,17 @@ mod flow_control {
         assert_eq!(
             write_until_blocked(&mut p.a, t, fresh),
             0,
-            "§10.1: whichever limit is tighter binds, and the connection \
+            "whichever limit is tighter binds, and the connection \
              window is spent — a fresh stream window buys nothing"
         );
     }
 
-    /// §10.4 from our own side, two-sided.
+    /// Stream-count limits from our own side, two-sided.
     ///
     /// Mutation caught: an off-by-one in "opening index `i` requires
     /// cumulative limit > `i`" on the **local** allocator. 32 bidi opens
     /// succeed; the 33rd is `StreamsExhausted`, which the shell converts
-    /// into a park and no public verb ever returns (ruling 101).
+    /// into a park and no public verb ever returns.
     #[test]
     fn open_succeeds_thirty_two_times_and_the_thirty_third_is_exhausted() {
         let t = t0();
@@ -1834,7 +1806,7 @@ mod flow_control {
         }
         assert!(
             p.a.open(Dir::Bi).is_err(),
-            "§10.4: the limit counts streams ever opened"
+            "the limit counts streams ever opened"
         );
         assert!(
             p.a.open(Dir::Uni).is_ok(),
@@ -1842,7 +1814,7 @@ mod flow_control {
         );
     }
 
-    /// §10.4's `StreamsAvailable`, and that the credit is **cumulative**.
+    /// `StreamsAvailable`, and that the credit is **cumulative**.
     ///
     /// Mutation caught: MAX_STREAMS applied as "N more streams" rather
     /// than as a cumulative count. Granting 129 to a peer that has opened
@@ -1863,7 +1835,7 @@ mod flow_control {
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamsAvailable { dir: Dir::Uni })),
             1,
-            "§10.4: receipt surfaces StreamsAvailable to wake blocked openers"
+            "receipt surfaces StreamsAvailable to wake blocked openers"
         );
 
         assert!(s.conn.open(Dir::Uni).is_ok(), "the one stream 129 buys");
@@ -1873,7 +1845,7 @@ mod flow_control {
         );
     }
 
-    /// §8.4: monotone-max on receipt, so duplicates and reordering are
+    /// Limits are monotone-max on receipt, so duplicates and reordering are
     /// idempotent.
     ///
     /// Mutation caught: last-write-wins. A reordered pair of grants then
@@ -1897,11 +1869,11 @@ mod flow_control {
         assert_eq!(
             write_until_blocked(&mut s.conn, t, r),
             raised,
-            "§8.4: monotone-max — the stale, lower grants changed nothing"
+            "monotone-max — the stale, lower grants changed nothing"
         );
     }
 
-    /// §8.4: MAX_STREAM_DATA raises the send limit and the blocked writer
+    /// MAX_STREAM_DATA raises the send limit and the blocked writer
     /// is told.
     ///
     /// Mutation caught: the limit raised without a `StreamWritable`, so
@@ -1929,7 +1901,7 @@ mod flow_control {
         assert_eq!(
             d.count_events(|e| matches!(e, ConnEvent::StreamWritable { r: got } if *got == r)),
             1,
-            "§16.4: credit arrived for a blocked writer"
+            "credit arrived for a blocked writer"
         );
         assert_eq!(
             write_until_blocked(&mut s.conn, t, r),
@@ -1938,7 +1910,7 @@ mod flow_control {
         );
     }
 
-    /// §11.9's two-sided row for MAX_STREAMS' structural ceiling.
+    /// Both sides of MAX_STREAMS' structural ceiling.
     ///
     /// Mutation caught: the bound written as `>=` — which rejects 2⁶⁰,
     /// the largest representable stream index, and is invisible from the
@@ -1960,18 +1932,18 @@ mod flow_control {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §9.6 — RESET_STREAM
+// RESET_STREAM
 // ═══════════════════════════════════════════════════════════════════════
 
 mod reset {
     use super::*;
 
-    /// §15.3 reserves `>= 0x10` for applications; 0 is what §16.2 makes a
-    /// dropped `SendStream` send, so a test using 0 cannot tell the
-    /// peer's code from the drop default (§11.3).
+    /// Codes `>= 0x10` are reserved for applications; 0 is what a
+    /// dropped `SendStream` sends, so a test using 0 cannot tell the
+    /// peer's code from the drop default.
     const APP_CODE: u64 = 0x2a;
 
-    /// §9.6 and §18.1, with the **exact** code.
+    /// A reset surfaces with the **exact** code.
     ///
     /// Mutation caught: a reset that tears the connection down, or one
     /// that surfaces `ConnectionLost` instead of `ReadError::Reset`, or
@@ -1993,19 +1965,19 @@ mod reset {
                                         if *got == r && *error_code == APP_CODE)
             ),
             1,
-            "§16.4: the reset is signalled, with the peer's code"
+            "the reset is signalled, with the peer's code"
         );
         assert_eq!(
             s.conn.read(t, r, &mut [0u8; 64]),
             Err(ReadError::Reset(APP_CODE)),
-            "§9.6: the receive half surfaces the reset, not the buffered bytes"
+            "the receive half surfaces the reset, not the buffered bytes"
         );
     }
 
-    /// §9.6: "discards its reassembly buffer".
+    /// A reset discards the reassembly buffer.
     ///
     /// Mutation caught: a reset that surfaces correctly and leaks the
-    /// buffer — behaviourally invisible, and precisely §10.6's concern.
+    /// buffer — behaviourally invisible, and precisely what the memory bound is for.
     #[test]
     fn a_reset_stream_discards_the_reassembly_buffer() {
         let t = t0();
@@ -2020,12 +1992,12 @@ mod reset {
         assert_eq!(
             s.conn.reassembly_capacity(),
             0,
-            "§9.6: the buffer goes with the stream's data"
+            "the buffer goes with the stream's data"
         );
     }
 
-    /// §8.4's ordering mandate: the credit bound is checked **before**
-    /// the §9.6/§10.3 true-up, two-sided.
+    /// The credit bound is checked **before** the retirement true-up,
+    /// two-sided.
     ///
     /// Mutation caught: the true-up applied first, so a `final_size`
     /// past the advertised limit is folded into the ledger and only then
@@ -2050,14 +2022,14 @@ mod reset {
         assert_violation(&d, &frames, FLOW_CONTROL_ERROR);
     }
 
-    /// §11.8's `u64` mandate.
+    /// Credit arithmetic is `u64` and checked.
     ///
     /// Mutation caught: unchecked arithmetic in the credit comparison. A
     /// build that computes `remaining = limit − consumed` after folding
     /// in a ceiling-sized `final_size` underflows and sees an enormous
     /// window; a build that folds first and compares later wraps.
     ///
-    /// The error code alone is not enough — §11.8 warns that a build
+    /// The error code alone is not enough — a build
     /// which wraps and then errors for an unrelated reason passes it — so
     /// the second assertion is that **no credit grant escapes**. A
     /// wrapped ledger looks like a huge jump in consumption and emits a
@@ -2083,11 +2055,11 @@ mod reset {
         );
     }
 
-    /// §9.6: a RESET_STREAM for an already-FIN-complete half, two-sided.
+    /// A RESET_STREAM for an already-FIN-complete half, two-sided.
     ///
     /// Mutation caught: any reset accepted after a FIN (which lets a peer
     /// restate a stream's length), or every reset after a FIN rejected
-    /// (which breaks the legal retransmission §8.7 regenerates until
+    /// (which breaks the legal retransmission that is regenerated until
     /// acknowledged).
     #[test]
     fn a_reset_agreeing_with_a_pinned_final_size_is_a_no_op_and_disagreeing_kills() {
@@ -2106,7 +2078,7 @@ mod reset {
         assert_violation(&d, &frames, FINAL_SIZE_ERROR);
     }
 
-    /// §8.4: a `final_size` below the highest received offset.
+    /// A `final_size` below the highest received offset.
     ///
     /// Mutation caught: the comparison made against the *contiguous*
     /// prefix rather than the highest received offset, which a peer can
@@ -2125,12 +2097,11 @@ mod reset {
         assert_violation(&d, &frames, FINAL_SIZE_ERROR);
     }
 
-    /// §8.4's legality clause for RESET_STREAM, mirroring ruling 97's for
-    /// STREAM.
+    /// The legality clause for RESET_STREAM, mirroring STREAM's.
     ///
     /// Mutation caught: the legality check wired into the STREAM arm only
-    /// — a plausible omission, since §9.2's implicit opening names both
-    /// frames and §8.4 states the rule twice.
+    /// — a plausible omission, since implicit opening names both
+    /// frames and the rule is stated twice.
     #[test]
     fn a_reset_stream_on_a_space_the_peer_cannot_send_on_is_a_state_error() {
         let t = t0();
@@ -2141,7 +2112,7 @@ mod reset {
         assert_violation(&d, &frames, STREAM_STATE_ERROR);
     }
 
-    /// §9.6 from the sending side, two-sided on the "or 0 if none" case.
+    /// A reset from the sending side, two-sided on the "or 0 if none" case.
     ///
     /// Mutation caught: `final_size` reported as the *buffered* or the
     /// *acknowledged* count. The stream is drained onto the wire before
@@ -2168,7 +2139,7 @@ mod reset {
                 code: APP_CODE,
                 final_size: 5000
             }),
-            "§9.6: the end offset of the highest byte sent — {frames:?}"
+            "the end offset of the highest byte sent — {frames:?}"
         );
 
         let empty = s.conn.open(Dir::Uni).expect("open");
@@ -2182,11 +2153,11 @@ mod reset {
                 code: APP_CODE,
                 final_size: 0
             }),
-            "§9.6: 0 if none — {frames:?}"
+            "0 if none — {frames:?}"
         );
     }
 
-    /// §9.3: `reset()` moves the send half to `ResetSent`, from which
+    /// `reset()` moves the send half to `ResetSent`, from which
     /// there is no path back to `Send`.
     ///
     /// Mutation caught: `write` after `reset` accepted and buffered
@@ -2203,16 +2174,16 @@ mod reset {
         assert_eq!(
             s.conn.write(t, r, &[1u8; 4]),
             Err(WriteError::Finished),
-            "§9.3: `ResetSent` has no incoming write edge"
+            "`ResetSent` has no incoming write edge"
         );
     }
 
-    /// §10.3's retirement true-up, driven by an observed reset, with the
+    /// The retirement true-up, driven by an observed reset, with the
     /// **exact** grant value.
     ///
     /// Mutation caught: a true-up that is **additive** rather than
     /// absolute — `consumed += final_size` on top of bytes already
-    /// counted by reads. §10.3 is explicit: a monotone bring-to-final,
+    /// counted by reads. The true-up is a monotone bring-to-final,
     /// idempotent with what reads already counted. The 128 bytes read
     /// from each stream before the reset are the part an additive build
     /// double-counts, and they move the grant off the asserted value.
@@ -2256,14 +2227,14 @@ mod reset {
         let f = s.drain_frames(&d);
         assert!(
             f.contains(&Wire::MaxData(2 * per + INITIAL_MAX_DATA)),
-            "§10.3: absolute — `2 × final_size`, with the 256 bytes already \
+            "absolute — `2 × final_size`, with the 256 bytes already \
              read folded in, not added on top — {f:?}"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.4 / ruling 98 — which seal each frame rides
+// Which seal each frame rides (marking or quiet, SE-4)
 // ═══════════════════════════════════════════════════════════════════════
 
 mod sealing {
@@ -2289,12 +2260,12 @@ mod sealing {
         for (_, r) in &claimed {
             let (got, eof) = read_available(&mut s.conn, t, *r);
             assert_eq!(got.len(), 16);
-            assert!(eof, "§9.7: read to the final size frees the half");
+            assert!(eof, "read to the final size frees the half");
         }
         s
     }
 
-    /// Ruling 98's named test, with **both halves** — ruling 33's rule.
+    /// MAX_STREAMS rides a quiet seal, with **both halves** asserted.
     ///
     /// Mutation caught: MAX_STREAMS sealed with the marking `seal`, which
     /// makes a credit frame defer a keepalive for ever and, on a quiet
@@ -2309,15 +2280,15 @@ mod sealing {
         let mut s = eight_uni_closures(t);
         let before = last_send(&s);
 
-        // Give the core an instant. `read()` carries none, so this is the
-        // first `now` since the closures — reported in `TESTS-4a.md`.
+        // Give the core an instant, so that anything still owed after the
+        // closures is sealed at `t1`.
         s.conn.handle_timeout(t1);
         let d = drain(&mut s.conn);
         let packets = s.packets(&d);
 
         let all: Vec<Wire> = packets.iter().flatten().cloned().collect();
-        // PADDING and — since slice 5 — §12's ACK are filtered out of the
-        // precondition. Both are `seal_quiet` (§7.4), so neither can defer
+        // PADDING and ACK are filtered out of the
+        // precondition. Both are `seal_quiet`, so neither can defer
         // a keepalive and neither weakens what this test pins: the
         // assertion still fails if the credit frame is absent, which is the
         // "asserts nothing" case the precondition exists to catch.
@@ -2336,20 +2307,20 @@ mod sealing {
         assert_eq!(
             last_send(&s),
             before,
-            "§7.4: the credit frames are the quiet set — `seal_quiet` \
+            "the credit frames are the quiet set — `seal_quiet` \
              leaves `last_send` untouched"
         );
         assert!(
             s.conn.liveness().expect("established").is_armed(),
-            "§7.4: and, being ack-eliciting, it arms the death clock"
+            "and, being ack-eliciting, it arms the death clock"
         );
         assert!(
             d.deadline.is_some(),
-            "§16.4: the drain ends on that armed deadline, not `Timeout(None)`"
+            "the drain ends on that armed deadline, not `Timeout(None)`"
         );
     }
 
-    /// The other half of ruling 98's table, without which the test above
+    /// The other half of the seal table, without which the test above
     /// passes a build that seals **everything** quietly.
     ///
     /// Mutation caught: a core with one seal path. `last_send` must move
@@ -2373,16 +2344,15 @@ mod sealing {
         assert_eq!(
             last_send(&s),
             t1,
-            "§7.4: a fresh application send is marking — `seal`"
+            "a fresh application send is marking — `seal`"
         );
         assert_ne!(before, t1, "the fixture must actually move the clock");
     }
 
-    /// Ruling 98's correction of the plan's own table, which put
-    /// RESET_STREAM on the marking path "by omission from §10.3".
+    /// RESET_STREAM rides the quiet seal, not the marking one.
     ///
-    /// Mutation caught: exactly that. §7.4 names RESET_STREAM in the
-    /// quiet set at `SPEC.md:1953–1958`; a marking RESET_STREAM would
+    /// Mutation caught: RESET_STREAM on the marking path. It belongs in
+    /// the quiet set (SE-4); a marking RESET_STREAM would
     /// defer keepalives on a connection whose only traffic is stream
     /// cancellation.
     #[test]
@@ -2406,22 +2376,18 @@ mod sealing {
             !frames.iter().any(|f| matches!(f, Wire::Stream { .. })),
             "nothing was written, so no STREAM frame can mark this packet"
         );
-        assert_eq!(
-            last_send(&s),
-            before,
-            "ruling 98: RESET_STREAM is in §7.4's quiet set"
-        );
+        assert_eq!(last_send(&s), before, "RESET_STREAM is in the quiet set");
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §8.5 — packing order and the extends-to-end rule
+// Packing order and the extends-to-end rule
 // ═══════════════════════════════════════════════════════════════════════
 
 mod packing {
     use super::*;
 
-    /// §8.5: at most one extends-to-end frame per packet, in final
+    /// At most one extends-to-end frame per packet, in final
     /// position.
     ///
     /// Mutation caught: a fill that emits a ¬LEN STREAM frame and then
@@ -2451,41 +2417,40 @@ mod packing {
                 .collect();
             assert!(
                 open_ended.len() <= 1,
-                "§8.5: at most one extends-to-end frame — {pkt:?}"
+                "at most one extends-to-end frame — {pkt:?}"
             );
             if let Some(&i) = open_ended.first() {
                 assert_eq!(
                     i,
                     pkt.len() - 1,
-                    "§8.5: and it is the packet's final frame — {pkt:?}"
+                    "and it is the packet's final frame — {pkt:?}"
                 );
             }
         }
     }
 
-    /// §8.5's round-robin fill, measured as **interleaving**.
+    /// The round-robin fill, measured as **interleaving**.
     ///
     /// Mutation caught: a fill loop that drains stream A completely
-    /// before touching stream B. Working rule 9's own warning applies
+    /// before touching stream B. The usual degenerate-bound warning applies
     /// here: "both streams made progress" is true of a strictly
     /// sequential fill when measured at the end, so the assertion is that
     /// each stream's frames appear **before the other stream's last
     /// frame** — a property a sequential fill cannot have.
     ///
     /// Deliberately **not** asserted: that some packet carries frames for
-    /// both streams. §8.5 makes the quantum implementation-defined
-    /// (`PLAN.md` §6.4), and a quantum of one packet is legal and would
-    /// fail that — an assertion a conforming build can fail is a flake,
-    /// not a pin.
+    /// both streams. The quantum is implementation-defined, and a quantum
+    /// of one packet is legal and would fail that — an assertion a conforming
+    /// build can fail is a flake, not a pin.
     ///
     /// **The contention is built before the install, and that is the whole
-    /// fixture** (ruling 114). §16.7 makes sealing synchronous inside the
-    /// mutating call, and slice 4 has no congestion bound, so a `write()`
-    /// on an installed core flushes everything that stream can send before
-    /// the next `write()` is even called — two sequential writes can never
-    /// contend, in *any* conforming build. §16.9's pre-install writes are
-    /// the one place in slice 4 where two streams are pending at one fill;
-    /// from slice 5 the congestion window makes it the ordinary case.
+    /// fixture**. Sealing is synchronous inside the mutating call, so without
+    /// a congestion bound a `write()` on an installed core flushes
+    /// everything that stream can send before the next `write()` is even
+    /// called — two sequential writes can never contend, in *any*
+    /// conforming build. Writes made before the install are the one place
+    /// where two streams are pending at one fill; with a congestion window
+    /// it is the ordinary case.
     #[test]
     fn the_stream_fill_serves_pending_streams_round_robin() {
         let t = t0();
@@ -2496,7 +2461,8 @@ mod packing {
         let b = conn.open(Dir::Uni).expect("open");
         assert!(
             conn.stream_id(a).is_none(),
-            "§16.9: no wire id before the install — if this is Some, the              fixture is not testing what it claims to"
+            "no wire id before the install — if this is Some, the fixture is \
+             not testing what it claims to"
         );
         assert_eq!(write_all(&mut conn, t, a, &ramp(0, 32 * 1024)), 0);
         assert_eq!(write_all(&mut conn, t, b, &ramp(0, 32 * 1024)), 0);
@@ -2531,13 +2497,13 @@ mod packing {
         assert!(first(a_id).is_some() && first(b_id).is_some(), "{order:?}");
         assert!(
             first(b_id) < last(a_id),
-            "§8.5: B started before A finished — a sequential fill cannot \
+            "B started before A finished — a sequential fill cannot \
              do this: {order:?}"
         );
         assert!(first(a_id) < last(b_id), "and symmetrically: {order:?}");
     }
 
-    /// §8.5: control frames precede the STREAM fill within a packet.
+    /// Control frames precede the STREAM fill within a packet.
     ///
     /// Mutation caught: a packer that appends credit frames after the
     /// fill, which under the extends-to-end rule can push a MAX_DATA past
@@ -2545,33 +2511,28 @@ mod packing {
     ///
     /// The `assert!(found)` is load-bearing: if the core never coalesces
     /// a credit frame with a fill, this test would otherwise assert
-    /// nothing and read as a pin (working rule 9).
+    /// nothing and read as a pin.
     ///
-    /// **Unreachable in slice 4 — owed to slice 5 (rulings 114, 130).** The
-    /// coincidence this needs is a packet that owes credit *and* has stream
-    /// data pending. §16.7 makes sealing synchronous inside the mutating
-    /// call and slice 4 has no congestion bound, so a `write()` that is
-    /// admitted is flushed before the call returns and a `write()` that is
-    /// blocked was **refused** — the bytes stay with the caller, not in the
-    /// core. There is therefore no state in which stream data is pending
-    /// across calls, in any conforming slice-4 build. §14's congestion
-    /// window creates exactly that state, which is why this is slice 5's
-    /// and not a defect here.
+    /// **Needs a congestion window.** The coincidence this needs is a packet
+    /// that owes credit *and* has stream data pending. Sealing is
+    /// synchronous inside the mutating call, so without a congestion bound a
+    /// `write()` that is admitted is flushed before the call returns and a
+    /// `write()` that is blocked was **refused** — the bytes stay with the
+    /// caller, not in the core. Only the congestion window creates a state
+    /// in which stream data is pending across calls.
     ///
-    /// Kept as the author wrote it, with its own "asserted nothing" guard
-    /// intact, so it goes green when the bound that makes it meaningful
-    /// arrives. Deleting it would lose the obligation; leaving it running
-    /// would fail a correct build.
+    /// The test keeps its own "asserted nothing" guard, so it fails loudly
+    /// if the state it needs is not reached.
     #[test]
     fn credit_frames_precede_the_stream_fill_in_a_packet() {
         let t = t0();
         let mut s = Solo::installed_at(t);
 
-        // 1. Fill §14.5's window. Ruling 134: `write()` accepts everything
+        // 1. Fill the congestion window. `write()` accepts everything
         //    flow control admits, so all 32 KiB enter send state and the
         //    congestion window — not the caller — decides what leaves. The
         //    remainder stays **pending in the core**, which is the state
-        //    slice 4 could not produce and which this test needs.
+        //    this test needs.
         let mine = s.conn.open(Dir::Uni).expect("open");
         assert_eq!(write_all(&mut s.conn, t, mine, &ramp(0, 32 * 1024)), 0);
         let burst = drain(&mut s.conn);
@@ -2582,9 +2543,8 @@ mod packing {
         );
 
         // 2. Now owe a MAX_STREAM_DATA *while the window is full*. Credit
-        //    frames are ack-eliciting, so §14.5 refuses this one too and it
-        //    stays owed rather than going out alone — which is exactly what
-        //    slice 4 could not arrange, and why this test was ignored twice.
+        //    frames are ack-eliciting, so the congestion window refuses this one
+        //    too and it stays owed rather than going out alone.
         let id = Solo::peer_uni(0);
         let half = (INITIAL_MAX_STREAM_DATA / 2) as usize;
         let _ = s.deliver_stream_bytes(t, id, 0, half, false);
@@ -2592,7 +2552,7 @@ mod packing {
         let _ = read_exactly(&mut s.conn, t, r, half);
 
         // 3. An ACK re-opens the window. The pump it triggers owes a credit
-        //    frame **and** has stream data pending — the coincidence §8.5's
+        //    frame **and** has stream data pending — the coincidence the
         //    ordering rule is about, and the only state in which it is
         //    observable at all.
         let mut ack = Vec::new();
@@ -2612,7 +2572,7 @@ mod packing {
             let stream = pkt.iter().position(|f| matches!(f, Wire::Stream { .. }));
             if let (Some(c), Some(st)) = (credit, stream) {
                 found = true;
-                assert!(c < st, "§8.5: control frames, then the fill — {pkt:?}");
+                assert!(c < st, "control frames, then the fill — {pkt:?}");
             }
         }
         assert!(
@@ -2625,7 +2585,7 @@ mod packing {
     /// `(id, offset, data length, fin)` for every STREAM frame in a
     /// packet.
     ///
-    /// §8.5's geometry is a statement about frame *sizes*, and a failed
+    /// The packing geometry is a statement about frame *sizes*, and a failed
     /// `assert_eq!` on `Wire` itself would print two kilobytes of payload
     /// to say that one length was 136 and not 138.
     fn stream_shape(pkt: &[Wire]) -> Vec<(u64, u64, usize, bool)> {
@@ -2643,9 +2603,8 @@ mod packing {
             .collect()
     }
 
-    /// **[RATIFIED 2026/08/18 — ruling 257]** A bare FIN owed against a
-    /// packet with no room **defers to the next packet**; it is never
-    /// offered to a `Packing` that can only refuse it.
+    /// A bare FIN owed against a packet with no room **defers to the next
+    /// packet**; it is never offered to a `Packing` that can only refuse it.
     ///
     /// # The defect
     ///
@@ -2670,9 +2629,9 @@ mod packing {
     /// 3. the FIN still owed at the moment the packet fills;
     /// 4. all three inside one pump.
     ///
-    /// It was found at a 50 % two-way loss rate, on 3 seeds in 64. Working
-    /// rule 13's shape: no fixture built on *chosen* loss (`drop_at`,
-    /// `block_path`, a blackhole) can produce it, because a chosen loss is
+    /// It was found at a 50 % two-way loss rate, on 3 seeds in 64. No fixture
+    /// built on *chosen* loss (`drop_at`, `block_path`, a blackhole) can
+    /// produce it, because a chosen loss is
     /// chosen precisely to keep the geometry stable. So the coincidence is
     /// **built** here — a hand-shaped ACK that leaves two counters behind —
     /// and the test holds on every run rather than 3 runs in 64.
@@ -2693,7 +2652,7 @@ mod packing {
     ///   survive the first half in every profile and strand the FIN for
     ///   ever. Separated by the last two assertions: the deferred FIN is
     ///   on the wire in the **very next** packet, and the send half then
-    ///   reaches §9.7's `DataRecvd`.
+    ///   reaches `DataRecvd`.
     ///
     /// The `MAX_DATAGRAM` assertion is the "asserted nothing" guard this
     /// module already uses elsewhere: if the retransmission packet were
@@ -2734,14 +2693,14 @@ mod packing {
         assert_eq!(
             first.transmits()[0].data.len(),
             MAX_DATAGRAM,
-            "§8.6: a plaintext of `MAX_PLAINTEXT` is a datagram of \
+            "a plaintext of `MAX_PLAINTEXT` is a datagram of \
              `MAX_DATAGRAM`; if this packet is not full the rest of this \
              test asserts nothing"
         );
         assert_eq!(
             stream_shape(&sent[2]),
             vec![(id, 2048, 0, true)],
-            "§9.5's empty end-of-stream marker, alone in its packet — the \
+            "the empty end-of-stream marker, alone in its packet — the \
              bare obligation this test is about"
         );
 
@@ -2767,11 +2726,11 @@ mod packing {
         let d = s.deliver_packed(t, &[ack]);
         let rtx = s.packets(&d);
 
-        // ── the line ruling 257 turns on ─────────────────────────────
+        // ── the line the deferred-FIN fix turns on ────────────────────
         assert_eq!(
             stream_shape(&rtx[0]),
             vec![(id, 0, 1024, false), (id, 1024, 136, false)],
-            "§8.7: only the still-unacknowledged prefix is resent, and it \
+            "only the still-unacknowledged prefix is resent, and it \
              fills the packet exactly"
         );
         assert_eq!(
@@ -2784,19 +2743,19 @@ mod packing {
         assert_eq!(
             rtx.len(),
             2,
-            "ruling 257: the refused FIN is **deferred**, not dropped — a \
+            "the refused FIN is **deferred**, not dropped — a \
              build that strands it sends the retransmission alone"
         );
         assert_eq!(
             stream_shape(&rtx[1]),
             vec![(id, 2048, 0, true)],
-            "ruling 257: the deferred FIN is emitted by the **very next** \
+            "the deferred FIN is emitted by the **very next** \
              packet. A build that defers by leaving the rotation, or that \
              loses `return_chunk`'s `fin_sent = false`, strands it here"
         );
 
         // The half that separates a wrong fix in **release** too: with the
-        // FIN acknowledged the send half reaches §9.7's `DataRecvd`. A
+        // FIN acknowledged the send half reaches `DataRecvd`. A
         // stranded FIN is never sent, never acknowledged, and never gets
         // here.
         let highest = s.conn.next_counter().expect("established") - 1;
@@ -2810,7 +2769,7 @@ mod packing {
         assert_eq!(
             done.count_events(|e| matches!(e, ConnEvent::StreamFinished { r: got } if *got == r)),
             1,
-            "§9.7: every byte and the FIN are acknowledged, so the send half \
+            "every byte and the FIN are acknowledged, so the send half \
              is `DataRecvd`"
         );
     }
@@ -2823,19 +2782,11 @@ mod packing {
 mod slice_boundary {
     use super::*;
 
-    /// **Inverted at slice 5's integration.** In slice 4 this asserted that
-    /// `StreamFinished` **never** fires, because with no ACK processing a
-    /// send half could not reach `DataRecvd` (`CONTRACT-4a.md` §5). §12
-    /// landed, so the boundary this test was named for has moved and the
-    /// assertion moves with it: the event now fires **once the peer's ACK
-    /// arrives**, on the sending side only.
+    /// `StreamFinished` fires **once the peer's ACK arrives**, on the sending
+    /// side only. A send half reaches `DataRecvd` only when every byte and
+    /// the FIN are acknowledged.
     ///
-    /// Keeping it — rather than deleting a test whose premise expired — is
-    /// what makes it the foundation ruling 47's `SendStream::acked()`
-    /// stands on in 5b.
-    ///
-    /// Mutation caught, and it is the same mutation as before, still
-    /// visible from this one place: **freeing the send half on send
+    /// Mutation caught: **freeing the send half on send
     /// instead of on acknowledgement.** That build fires `StreamFinished`
     /// on side A *before* any ACK returns, so the assertion that side B
     /// sees none — B sent nothing and can have nothing acknowledged — is
@@ -2859,7 +2810,7 @@ mod slice_boundary {
         assert_eq!(
             da.count_events(|e| matches!(e, ConnEvent::StreamFinished { .. })),
             1,
-            "§9.3 with §12: every byte and the FIN acknowledged, so the send \
+            "every byte and the FIN acknowledged, so the send \
              half reaches `DataRecvd` exactly once"
         );
         assert_eq!(
@@ -2869,9 +2820,9 @@ mod slice_boundary {
         );
     }
 
-    /// §16.4: "output ordering within one drain preserves generation
-    /// order — a transmit and the event it caused come out in that
-    /// order." Normative, and tests depend on it.
+    /// Output ordering within one drain preserves generation order: a
+    /// transmit and the event it caused come out in that order. Tests
+    /// depend on it.
     ///
     /// Mutation caught: two output queues merged at drain time, or events
     /// pushed ahead of the transmits that produced them. Here the
@@ -2884,23 +2835,19 @@ mod slice_boundary {
         let d = s.deliver(t, &stream_frame(Solo::our_uni(0), 0, &ramp(0, 4), false));
         let close_at = d
             .position(|o| matches!(o, ConnOutput::Transmit(_)))
-            .expect("§8.2 sends a CLOSE");
+            .expect("a protocol violation sends a CLOSE");
         let closed_at = d
             .position(|o| matches!(o, ConnOutput::Event(ConnEvent::Closed(_))))
-            .expect("§8.2 surfaces the loss");
-        assert!(
-            close_at < closed_at,
-            "§16.4: generation order — {:?}",
-            d.outs
-        );
+            .expect("a protocol violation surfaces the loss");
+        assert!(close_at < closed_at, "generation order — {:?}", d.outs);
     }
 
-    /// §8.3: `0x05` is *reserved*, not implemented, and slice 4 must not
-    /// quietly start accepting it.
+    /// `0x05` is *reserved*, not implemented, and must not be quietly
+    /// accepted.
     ///
     /// Mutation caught: STOP_SENDING handled "while we are in here
-    /// anyway" — §19 defers it, and a peer that finds it working would
-    /// depend on behaviour the spec has not ratified.
+    /// anyway" — it is deferred, and a peer that finds it working would
+    /// depend on behaviour the specification does not define.
     #[test]
     fn the_reserved_stop_sending_type_is_still_a_structural_error() {
         let t = t0();
@@ -2918,21 +2865,20 @@ mod slice_boundary {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §8.4's `offset + length` ceiling — the one structural bound with no test
+// The `offset + length` ceiling — a structural bound
 // ═══════════════════════════════════════════════════════════════════════
 //
-// **[R41-T item 6]** `SPEC.md` §8.4 lists *"`offset + length` exceeding
-// 2⁶² − 1"* among STREAM's structural errors, and §8.2 puts the whole
-// structural class on CLOSE(`PROTOCOL_VIOLATION`). The guard is
-// `frame.rs`'s single `checked_add(...).filter(|end| *end <=
-// VarInt::MAX_VALUE).ok_or(Structural::StreamOffsetOverflow)?` —
-// constructed at exactly one site and, until this module, asserted nowhere.
+// `offset + length` exceeding 2⁶² − 1 is among STREAM's structural errors,
+// and the whole structural class is answered with CLOSE(`PROTOCOL_VIOLATION`).
+// The guard is `frame.rs`'s single `checked_add(...).filter(|end| *end <=
+// VarInt::MAX_VALUE).ok_or(Structural::StreamOffsetOverflow)?`,
+// constructed at exactly one site.
 //
 // # Why the *accept* side asserts `FLOW_CONTROL_ERROR`
 //
 // A frame ending exactly at 2⁶² − 1 is structurally legal and semantically
 // hopeless: 2⁶² − 1 is astronomically past `INITIAL_MAX_STREAM_DATA`, so
-// §10.5 kills the connection whatever the decoder does. The two
+// flow control kills the connection whatever the decoder does. The two
 // dispositions are still **distinguishable**, and that is the whole point.
 // `Connection::handle_datagram` matches `Received::Structural` and CLOSEs
 // *before* `Received::Frames` is applied at all, so the semantic checks are
@@ -2940,20 +2886,20 @@ mod slice_boundary {
 // therefore a direct readout of **which layer refused it**:
 //
 //   `PROTOCOL_VIOLATION` ⇒ the decoder refused it (structural);
-//   `FLOW_CONTROL_ERROR` ⇒ the decoder passed it and §10 refused it.
+//   `FLOW_CONTROL_ERROR` ⇒ the decoder passed it and flow control refused it.
 //
 // "Structurally accepted" has no other observable at this seam — the frame
 // cannot be made both legal at the ceiling and inside a 256 KiB window —
 // and asserting mere *survival* instead would be a bound the degenerate
-// build satisfies for free (working rule 9). Asserting the **code** is not:
+// build satisfies for free. Asserting the **code** is not:
 // each of the two mutants below moves exactly one of these two tests from
 // one code to the other.
 
 mod offset_ceiling {
     use super::*;
 
-    /// §8.4's ceiling is **inclusive**: `offset + length == 2⁶² − 1`
-    /// exactly clears the structural guard, and §10 is what refuses it.
+    /// The ceiling is **inclusive**: `offset + length == 2⁶² − 1`
+    /// exactly clears the structural guard, and flow control is what refuses it.
     ///
     /// Mutation caught: `<=` tightened to `<` in the guard's
     /// `.filter(|end| *end <= VarInt::MAX_VALUE)`. That build refuses the
@@ -2968,7 +2914,7 @@ mod offset_ceiling {
     ///
     /// The one-byte payload is deliberate. With an empty payload the
     /// addition is a no-op and the assertion would hold for a build with
-    /// no addition in it at all — working rule 9's "satisfied for free".
+    /// no addition in it at all — "satisfied for free".
     #[test]
     fn a_stream_frame_ending_exactly_at_the_varint_ceiling_clears_the_structural_guard() {
         let t = t0();
@@ -2980,11 +2926,11 @@ mod offset_ceiling {
         assert_eq!(
             offset + 1,
             VarInt::MAX_VALUE,
-            "precondition: this frame ends *at* §8.4's ceiling, not below it",
+            "precondition: this frame ends *at* the ceiling, not below it",
         );
         assert!(
             offset > INITIAL_MAX_STREAM_DATA,
-            "precondition: it is also far outside §10's window, so \
+            "precondition: it is also far outside the flow-control window, so \
              FLOW_CONTROL_ERROR is the disposition a decoder that passed it \
              must produce",
         );
@@ -2995,14 +2941,14 @@ mod offset_ceiling {
     }
 
     /// One byte past it — `offset + length == 2⁶²` — is the structural
-    /// error §8.4 names, and §8.2's CLOSE carries `PROTOCOL_VIOLATION`.
+    /// error, and the CLOSE carries `PROTOCOL_VIOLATION`.
     ///
     /// Mutation caught: the `.filter(|end| *end <= VarInt::MAX_VALUE)`
     /// clause dropped, leaving the bare `checked_add`. `2⁶²` does not
     /// overflow a `u64`, so `checked_add` alone returns `Some`, the frame
-    /// reaches §10, and the connection dies with `FLOW_CONTROL_ERROR`
+    /// reaches flow control, and the connection dies with `FLOW_CONTROL_ERROR`
     /// instead — the peer's operator reads the wrong cause, and every
-    /// downstream §9/§10 comparison has silently left the varint domain.
+    /// downstream stream and flow-control comparison has silently left the varint domain.
     /// This test is the only thing in the suite that goes red for it.
     ///
     /// Its partner above is what stops *this* one being passed by a build

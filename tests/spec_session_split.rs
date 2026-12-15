@@ -1,11 +1,9 @@
-//! Acceptance tests for seam part one, the session split (CONTRACT-SG1
-//! section 5.2, slice SG1), through the public API only.
+//! Acceptance tests for the session split, through the public API only.
 //!
-//! Ruling 307 (2): "`Connection` stays one type for both families:
-//! `Connection`, the streams and the compat adapters are re-bounded on a
-//! session trait split out of `Handshake`". The trait is
-//! `slither::packet::SessionKeys`; `Handshake` keeps its name and requires
-//! it.
+//! `Connection` stays one type for both handshake families: `Connection`,
+//! the streams and the compat adapters are bounded on a session trait split
+//! out of `Handshake`. The trait is `slither::packet::SessionKeys`;
+//! `Handshake` keeps its name and requires it.
 //!
 //! * T4: code bounded `S: Handshake`, written as a consumer writes it
 //!   today, compiles unchanged; and the path break's two doc examples (T5)
@@ -69,8 +67,8 @@ mod handshake_bounded {
 }
 
 /// T4. Handshake-bounded consumer code compiles unchanged, and the two
-/// doc examples that show the path break (T5, the implementer's, on
-/// `SessionKeys`'s documentation in src/packet/handshake.rs) exist: the
+/// doc examples that show the path break (T5, on `SessionKeys`'s
+/// documentation in src/packet/handshake.rs) exist: the
 /// `<S as Handshake>::Seal` path inside a `compile_fail` block, the
 /// `<S as SessionKeys>::Seal` path beside it.
 #[test]

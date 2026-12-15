@@ -1,21 +1,15 @@
-//! **Appendix B's two post-implementation validation obligations, run for
-//! real — O53a (the ACK-loss-burst simulation) and O53b (the throughput
-//! sanity check).**
+//! Two measurements, run for real: **O53a**, an ACK-loss-burst simulation,
+//! and **O53b**, a throughput sanity check.
 //!
-//! Both were written as *pre-ratification* gates: O53a says *"before
-//! ratification hardens the fused choice"*, O53b *"before the §10.2
-//! constants and `REASSEMBLY_CHUNKS_MAX` ratify"*. The wire ratified on
-//! 2026/08/14 with neither run. **[Ruling 260]** re-scopes them from gates
-//! on a decision already taken into **measured, pinned obligations**: the
-//! numbers are taken here, recorded in the ruling, and left behind as
-//! regression envelopes rather than as tight pins.
+//! Neither is a tight pin. The numbers are taken here and left behind as
+//! **regression envelopes**: bounds a correct build clears with room to
+//! spare and a broken one does not.
 //!
-//! # O53a — what is measured, and how
+//! # O53a: what is measured, and how
 //!
-//! The obligation: *"FlakyWire on the paused clock, sustained ACK-loss
-//! bursts against the 2048-bit fused window under the every-2nd ACK
-//! policy, quantifying spurious-retransmit and false-congestion-event
-//! rates."*
+//! The experiment: sustained ACK-loss bursts on `FlakyWire` on the paused
+//! clock, against the 2048-bit fused window under the every-2nd ACK policy,
+//! quantifying the spurious-retransmit and false-congestion-event rates.
 //!
 //! There is **no retransmit counter and no cwnd accessor** reachable from
 //! an integration test — `congestion.rs`'s `cwnd`/`ssthresh` are
@@ -48,9 +42,9 @@
 //! for the whole transfer. It is counter-proved — `FlakyWire::send_to`
 //! writes the tap at step 4 and decides deliveries at step 5, so an index
 //! the wire reached and the schedule names is an index that died. The
-//! return path of a one-way transfer carries ACK-bearing packets (§12.4's
-//! every-2nd ACK), so a burst on B's wire *is* an ACK-loss burst by
-//! construction.
+//! return path of a one-way transfer carries ACK-bearing packets (the
+//! receiver ACKs every 2nd ack-eliciting packet), so a burst on B's wire *is*
+//! an ACK-loss burst by construction.
 //!
 //! ## What was measured, and what it says
 //!
@@ -69,13 +63,13 @@
 //! contiguous block, so `first_range = largest − start` covers every
 //! counter ever received. Any **single** surviving ACK therefore carries
 //! the receiver's complete state, and losing an ACK burst costs the sender
-//! feedback *timing*, never feedback *information*. §19's range-tracker
-//! ACK — the remedy the obligation held in reserve — is not needed.
+//! feedback *timing*, never feedback *information*. A separate range-tracker
+//! ACK, the remedy held in reserve, is not needed.
 //!
-//! ## Working rule 9 — what the broken build scores
+//! ## What the broken build scores
 //!
 //! *A bound is only a test if the degenerate case violates it.* The build
-//! this obligation is really about is **a window that forgets ACKed
+//! these tests are really about is **a window that forgets ACKed
 //! ranges**: an ACK that does not carry the cumulative range, so a packet
 //! acknowledged only by a lost ACK is never acknowledged at all. One token
 //! in `core::connection::ack::derive` produces it —
@@ -90,17 +84,16 @@
 //!
 //! The broken build spends half its forward datagrams on data the receiver
 //! already held *with no ACK loss at all*, and it cannot survive the
-//! gentlest burst — §15's liveness timeout kills the connection before the
+//! gentlest burst: the liveness timeout kills the connection before the
 //! transfer finishes. [`SPURIOUS_CEILING`] sits two orders of magnitude
 //! away from that.
 //!
-//! # O53b — what is pinned, and why it is machine-independent
+//! # O53b: what is pinned, and why it is machine-independent
 //!
-//! The obligation's original bar — *"within 20 % of quinn under its
-//! shipped defaults"* — is not a bar a test can hold: it names a figure
-//! from another crate on unstated hardware, and `benches/throughput.rs`
-//! (ruling 247) is where slither's real throughput is measured. What can
-//! be pinned, and is worth pinning, is the other half of the sentence:
+//! The obvious bar, *"within 20 % of quinn under its shipped defaults"*, is
+//! not one a test can hold: it names a figure from another crate on
+//! unstated hardware, and `benches/throughput.rs` is where slither's real
+//! throughput is measured. What can be pinned, and is worth pinning, is
 //! **"with no stall"**.
 //!
 //! On tokio's paused clock virtual time advances *only* when the runtime
@@ -132,19 +125,15 @@
 //!
 //! The numbers are identical in both profiles — virtual time and datagram
 //! counts do not depend on optimisation — so the debug run buys nothing
-//! but 9.1 s on an ~18 s suite. Appendix B sanctions the alternative in as
-//! many words: *"the production constant […] crossing once — **in the
-//! release run if debug-slow**"* (ruling 251, the precedent
-//! `tests/story_rekey.rs` set). O53a is therefore
+//! but 9.1 s on an ~18 s suite. O53a is therefore
 //! `#[cfg_attr(debug_assertions, ignore)]` and runs under
-//! `cargo test --release --all-features`, which every slice ends on. To
-//! run it in debug anyway:
+//! `cargo test --release --all-features`. To run it in debug anyway:
 //!
 //! ```text
 //! cargo test --all-features --test spec_ack_burst -- --ignored
 //! ```
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! Every test here is `#[tokio::test(start_paused = true)]`. Virtual time
 //! advances only where the fabric's injected delay and the protocol's own
@@ -187,11 +176,11 @@ const PERIOD: usize = 8;
 /// sprinkle.
 const BURSTS: [usize; 3] = [2, 4, 6];
 
-/// **Ruling 260's envelope, and deliberately not a tight pin.**
+/// **The spurious-retransmit envelope, deliberately not a tight pin.**
 ///
 /// The harshest burst (6/8, 75 % ACK loss) measured **1.55 %** of forward
 /// datagrams spent on data the receiver already held. This is that figure
-/// with the ×1.5 regression headroom the ruling specifies, rounded up:
+/// with ×1.5 regression headroom, rounded up:
 /// 1.55 % × 1.5 = 2.33 %. It is a floor under a *regression*, not a claim
 /// that 2.5 % is a meaningful boundary — see the module docs for what the
 /// forgetful-ACK build scores (50.9 % at **zero** ACK loss, and death at
@@ -391,10 +380,9 @@ async fn transfer(seed: u64, burst: usize, one_way: Duration) -> Run {
 // O53a
 // ══════════════════════════════════════════════════════════════════════
 
-/// **Appendix B O53a, discharged.** Sustained ACK-loss bursts at 25 %,
-/// 50 % and 75 % against the 2048-bit fused window under §12.4's every-2nd
-/// ACK policy, on the paused clock, quantifying both rates the obligation
-/// names.
+/// **O53a.** Sustained ACK-loss bursts at 25 %,
+/// 50 % and 75 % against the 2048-bit fused window under the every-2nd
+/// ACK policy, on the paused clock, quantifying both rates.
 ///
 /// The module docs carry the measured table and the broken build's score.
 /// What is asserted here:
@@ -402,7 +390,7 @@ async fn transfer(seed: u64, burst: usize, one_way: Duration) -> Run {
 /// * **The bursts really bit.** Each severity's counter-proved ACK loss
 ///   must land within a point of nominal. Without this the spurious-rate
 ///   assertion below would pass for the wrong reason on a schedule that
-///   ran out or a fixture that healed — working rule 9's degenerate case.
+///   ran out or a fixture that healed — the degenerate case.
 /// * **The envelope holds** at every severity: forward datagrams spent on
 ///   data the receiver already held stay under [`SPURIOUS_CEILING`].
 /// * **The transfer completes and is byte-exact** at every severity — the
@@ -451,7 +439,7 @@ async fn o53a_sustained_ack_loss_bursts_do_not_provoke_spurious_retransmits() {
                 nominal * 100.0,
             );
 
-            // ── Ruling 260's envelope. A regression bound, not a pin: the
+            // ── The envelope. A regression bound, not a pin: the
             // measured worst case is 1.55 % at 6/8 and the ceiling is that
             // ×1.5. The forgetful-ACK build scores 50.9 % at *zero* ACK
             // loss and dies outright at 2/8 (module docs), so this is two
@@ -460,7 +448,7 @@ async fn o53a_sustained_ack_loss_bursts_do_not_provoke_spurious_retransmits() {
                 run.spurious_dgrams(&base) < SPURIOUS_CEILING,
                 "O53a envelope: at {burst}/{PERIOD} ({:.1} % ACK loss) {:.2} % of \
                  forward datagrams carried data the receiver already held, over \
-                 ruling 260's {:.1} % ceiling. {run:?} against baseline {base:?}",
+                 the {:.1} % ceiling. {run:?} against baseline {base:?}",
                 run.ack_loss() * 100.0,
                 run.spurious_dgrams(&base) * 100.0,
                 SPURIOUS_CEILING * 100.0,
@@ -480,7 +468,7 @@ async fn o53a_sustained_ack_loss_bursts_do_not_provoke_spurious_retransmits() {
 // O53b
 // ══════════════════════════════════════════════════════════════════════
 
-/// **Appendix B O53b's "with no stall", pinned.** 2 MiB over a perfect,
+/// **O53b's "with no stall", pinned.** 2 MiB over a perfect,
 /// zero-delay `FlakyWire` costs **0 ns of virtual time**.
 ///
 /// On the paused clock virtual time advances only when the runtime has
@@ -510,7 +498,7 @@ async fn o53b_a_bulk_transfer_over_a_perfect_wire_never_waits_on_a_timer() {
         assert!(
             run.elapsed < K_GRANULARITY,
             "O53b: {PAYLOAD} bytes over a perfect wire spent {:?} of virtual time. \
-             Measured on ruling 260's commit: 0 ns. The bound is `K_GRANULARITY` \
+             Measured: 0 ns. The bound is `K_GRANULARITY` \
              ({K_GRANULARITY:?}), the smallest timer in the stack — anything at or \
              above it means a timer fired on the transfer's critical path.",
             run.elapsed,
@@ -519,18 +507,17 @@ async fn o53b_a_bulk_transfer_over_a_perfect_wire_never_waits_on_a_timer() {
     .await;
 }
 
-/// **Appendix B O53b's throughput half, re-scoped.** The obligation's
-/// original bar was *"within 20 % of quinn under its shipped defaults"* —
-/// a figure from another crate on unstated hardware, which no test can
-/// hold and which `benches/throughput.rs` (ruling 247) already answers
-/// properly. What is pinned instead is **virtual-time throughput over a
-/// 20 ms-RTT fabric**, where the transfer is window-limited and the clock
+/// **O53b's throughput half.** The obvious bar, *"within 20 % of quinn
+/// under its shipped defaults"*, is a figure from another crate on unstated
+/// hardware, which no test can hold and which `benches/throughput.rs`
+/// answers properly. What is pinned instead is **virtual-time throughput
+/// over a 20 ms-RTT fabric**, where the transfer is window-limited and the clock
 /// is deterministic.
 ///
-/// Measured on ruling 260's commit: 2 MiB in **310 ms** of virtual time =
+/// Measured: 2 MiB in **310 ms** of virtual time =
 /// **6.45 MiB/s**, against the 12.5 MiB/s that
 /// `INITIAL_MAX_STREAM_DATA / RTT` predicts for a static window. The floor
-/// is **half** the measured value, per ruling 260.
+/// is **half** the measured value.
 ///
 /// BROKEN BUILD: one that halves the effective window, delays credit
 /// re-grant by a round trip, or adds a round trip per window — each shows
@@ -539,7 +526,7 @@ async fn o53b_a_bulk_transfer_over_a_perfect_wire_never_waits_on_a_timer() {
 /// the protocol's round trips.
 #[tokio::test(start_paused = true)]
 async fn o53b_virtual_time_throughput_holds_its_floor() {
-    // Half the 6.45 MiB/s measured on ruling 260's commit.
+    // Half the 6.45 MiB/s measured.
     const FLOOR_MIB_S: f64 = 3.22;
 
     local(async {
@@ -554,9 +541,9 @@ async fn o53b_virtual_time_throughput_holds_its_floor() {
         );
         assert!(
             run.mib_per_sec() >= FLOOR_MIB_S,
-            "O53b floor: {:.2} MiB/s of virtual-time throughput, under ruling \
-             260's {FLOOR_MIB_S} MiB/s floor (half the 6.45 MiB/s measured on \
-             that commit; window/RTT predicts {predicted:.2}). {run:?}",
+            "O53b floor: {:.2} MiB/s of virtual-time throughput, under the \
+             {FLOOR_MIB_S} MiB/s floor (half the 6.45 MiB/s measured; \
+             window/RTT predicts {predicted:.2}). {run:?}",
             run.mib_per_sec(),
         );
     })

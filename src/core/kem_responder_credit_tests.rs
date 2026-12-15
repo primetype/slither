@@ -1,14 +1,13 @@
-//! Acceptance tests of ruling 301 item 2's credit on a KEM responder's
+//! Acceptance tests of the amplification credit on a KEM responder's
 //! born connection: message 1's canonical first copies plus the confirming
 //! datagram received, message 2 sent, and only when confirmation arrives
 //! from message 1's source; a confirmed session is credited with its own
-//! message 1 only (ruling 301, items 2 and 6).
+//! message 1 only.
 //!
 //! These two tests are held with the credit they pin: this module is
 //! declared only together with it.
 //!
-//! Written from the slice contract, blind to the implementation. Both run
-//! on both parameter sets. Expected values are literals: message 1's
+//! Both run on both parameter sets. Expected values are literals: message 1's
 //! canonical wire bytes 4863 / 3569, message 2's 3249 / 2262, the 30 B
 //! keepalive, the 31 B PING and its 44 B reply, the 39 B probe and the
 //! probe instants 1.024 s, 3.072 s and 7.168 s after confirmation.
@@ -55,7 +54,7 @@ type Ep<S> = Endpoint<Id<S>>;
 type Pk<S> = PublicKeyOf<Id<S>>;
 type Sent<S> = <S as Handshake>::InitiatorSent<Prov>;
 
-/// One parameter set's literals (contract 5.1) and its PSK.
+/// One parameter set's literals and its PSK.
 trait Fx: KemHandshake {
     const L_MSG2: usize;
     const L_RESP_FRAGS: usize;

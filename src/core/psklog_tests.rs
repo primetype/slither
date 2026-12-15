@@ -1,12 +1,9 @@
 //! The responder's log line for a message 1 that fails its tail tag under
-//! the PSK the responder supplied: acceptance tests written apart from the
-//! code they test, from the build design alone.
+//! the PSK the responder supplied.
 //!
-//! What is the maintainer's, as ruling 314 records his instruction: a PSK
-//! rotated on the initiator's side and not yet on the responder's makes the
-//! connection fail, and the **responder** logs it at `tracing` error or
-//! warning level. Everything else pinned here is a working call of the
-//! build, provisional, not his decision: the level
+//! A PSK rotated on the initiator's side and not yet on the responder's
+//! makes the connection fail, and the **responder** logs it at `tracing`
+//! warning level. These tests also pin the level
 //! (`WARN`), the target (`slither::policy`), the event name
 //! (`psk_tag_failure`), the fields (`route`, `src`, `claimed`), the four
 //! sites, the gate (PSK patterns only, a tag mismatch only), and the walk
@@ -18,8 +15,8 @@
 //! `WARN`, with exactly these fields besides `message` and `event`:
 //!
 //! * `route`: `"staged"` (the application's `authenticate`) or
-//!   `"internal"` (§6.6's tie-break, reached eagerly from the hint set or
-//!   by `read_identity`'s interception);
+//!   `"internal"` (the tie-break rule, AD-6, reached eagerly from the hint
+//!   set or by `read_identity`'s interception);
 //! * `src`: the message 1's source address;
 //! * `claimed`: the first 8 bytes of the **claimed** static in lowercase
 //!   hex, then `..(N bytes)`, `N` the static's length.
@@ -367,7 +364,7 @@ impl<I: Fx> Node<I> {
         self.pk.as_ref().to_vec()
     }
 
-    /// §16.4: drain to the terminal `Timeout`.
+    /// Drain output to the terminal `Timeout`.
     fn drain(&mut self) -> Out {
         let mut out = Out::default();
         for _ in 0..100_000 {
@@ -605,7 +602,7 @@ fn assert_tag_deaths<I: Fx>(capture: &Capture, n: usize, what: &str) {
 /// A seals message 1 under `K_INITIATOR`; B parks it, reads the claim and
 /// authenticates under `K_RESPONDER`.
 ///
-/// Catches: no line at the staged site (S1 on DH, S3 on KEM); a line at
+/// Catches: no line at the staged site (on DH and on KEM); a line at
 /// another level or target; a line emitted twice (once where the tag is
 /// checked and once where the chain is refused); a line already at the
 /// intro read; a wrong `src` or `claimed`.
@@ -683,11 +680,11 @@ fn staged_wrong_psk_from_parked_logs_once() {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// B dials A under `K_RESPONDER`; a message 1 claiming A, sealed under
-/// `K_INITIATOR`, arrives from the dialled address: §6.5's eager read
-/// takes it to §6.6, whose `complete()` runs under the dial's PSK.
+/// `K_INITIATOR`, arrives from the dialled address: the eager read takes it
+/// to the tie-break rule (AD-6), whose `complete()` runs under the dial's PSK.
 ///
 /// Catches: a staged-only build (the reconnect-after-rotation case
-/// unlogged: S2 on DH, S4 on KEM); a renamed, removed or raised tag-death
+/// unlogged, on DH and on KEM); a renamed, removed or raised tag-death
 /// event; a line emitted twice.
 fn internal_eager_wrong_psk<I: Fx>() {
     let what = format!("{} internal, eager", I::NAME);
@@ -708,7 +705,7 @@ fn internal_eager_wrong_psk<I: Fx>() {
 }
 
 /// The same claim from an address B never dialled: it parks, and
-/// `read_identity`'s interception takes it to §6.6.
+/// `read_identity`'s interception takes it to the tie-break rule.
 fn internal_intercept_wrong_psk<I: Fx>() {
     let what = format!("{} internal, intercepted", I::NAME);
     let capture = Capture::install();
@@ -902,8 +899,8 @@ fn our_provider_fault_logs_nothing() {
 }
 
 /// The same fault on the internal route: the eager read's `es` passes and
-/// §6.6's `ss` fails. The existing tag-death event fires as before; no
-/// line. Catches: a line keyed on any error at the internal site.
+/// the tie-break's `ss` fails. The existing tag-death event fires as before;
+/// no line. Catches: a line keyed on any error at the internal site.
 #[test]
 fn our_provider_fault_on_the_internal_route_logs_nothing() {
     let what = "IKpsk1 internal, our ss fails";

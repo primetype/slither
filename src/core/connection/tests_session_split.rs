@@ -1,18 +1,15 @@
-//! Acceptance tests for seam part one, the session split (CONTRACT-SG1
-//! section 5.1, slice SG1): the session half of a suite is its own public
-//! trait, `SessionKeys`, which `Handshake` requires and which the KEM stamp
-//! implements too, so the crate-private connection core is bounded on it
-//! and admits a KEM suite (ruling 307 (2): "`Connection`, the streams and
-//! the compat adapters are re-bounded on a session trait split out of
-//! `Handshake`").
+//! Acceptance tests for the session split: the session half of a suite is
+//! its own public trait, `SessionKeys`, which `Handshake` requires and which
+//! the KEM stamp implements too, so the crate-private connection core is
+//! bounded on it and admits a KEM suite.
 //!
 //! * T1: a KEM session seals and opens through `SessionKeys` alone.
 //! * T2: a KEM **initiator** session installed in the core seals a Data
 //!   packet the responder's raw half opens. No responder core is built:
-//!   ruling 292 item 2, "No `Connection` exists for an unconfirmed KEM
-//!   responder session".
+//!   no `Connection` exists for an unconfirmed KEM responder session.
 //! * T3: the DH arming credit is the suite's own two lengths.
-//! * T7: the credit entry points have only the DH callers (source fence).
+//! * T7: the credit entry points have only the two DH callers and the one
+//!   KEM caller (source fence).
 //! * T8: no `Send` or `Sync` bound on the session trait or on either
 //!   stamp's impl of it (source fence).
 //!
@@ -70,7 +67,7 @@ type Ik1024 = ik1024::Suite;
 type Psk1024 = psk1024::Suite;
 
 // A DH suite whose lengths differ from the reference suite's, declared as
-// tests_suite_amplification.rs:80-85 declares its own (private to it).
+// tests_suite_amplification.rs declares its own (private to it).
 mod x448_suite {
     crate::channel! {
         pub(crate) XSuite<hiss::curve::x448::X448, hiss::noise::cipher::ChaChaPoly, hiss::noise::hash::Blake2b>;
@@ -183,7 +180,7 @@ fn remote_static_is_the_encapsulation_key<S: KemHandshake>(
     key
 }
 
-/// Drain one core to §16.4's terminal `Timeout`, returning its transmits.
+/// Drain one core to its terminal `Timeout`, returning its transmits.
 fn drain_transmits<C: SessionKeys>(conn: &mut Connection<C>) -> Vec<Transmit> {
     let mut out = Vec::new();
     for _ in 0..10_000 {
@@ -193,7 +190,7 @@ fn drain_transmits<C: SessionKeys>(conn: &mut Connection<C>) -> Vec<Transmit> {
             ConnOutput::Event(_) | ConnOutput::ToEndpoint(_) => {}
         }
     }
-    panic!("poll_output() did not reach the terminal Timeout (§16.4)");
+    panic!("poll_output() did not reach the terminal Timeout");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -255,8 +252,8 @@ where
 
 /// T1. pqIK and pqIKpsk1 over ML-KEM-768 and ML-KEM-1024: a KEM session's
 /// seal, open, next_counter and session_id all answer through
-/// `<S as SessionKeys>`, the trait split out of `Handshake` (ruling 307
-/// (2)), with no `KemHandshake` path named for them.
+/// `<S as SessionKeys>`, the trait split out of `Handshake`, with no
+/// `KemHandshake` path named for them.
 #[test]
 fn kem_sessions_seal_and_open_through_the_session_trait() {
     let ids = [
@@ -280,17 +277,17 @@ fn kem_sessions_seal_and_open_through_the_session_trait() {
 
 /// T2. The core, bounded on `SessionKeys` alone, holds a KEM initiator
 /// session: `connecting()` then an `Install` with `anchor_from_msg1:
-/// false`, so §7.3's budget is never armed and the credit is never read.
-/// The `AnchorCredit` literal is a test-only sentinel, not a KEM credit
-/// (no KEM credit constructor exists; ruling 301's KEM amounts are slice
-/// S5's). A datagram sent through the core arrives as one Data packet that
-/// classify_data admits and the responder's raw open half opens.
+/// false`, so the anti-amplification budget is never armed and the credit is
+/// never read. The `AnchorCredit` literal is a test-only sentinel, not a
+/// real credit: it is never read. A datagram sent through the core arrives
+/// as one Data packet that classify_data admits and the responder's raw open
+/// half opens.
 ///
-/// One direction only: ruling 292 item 2, "No `Connection` exists for an
-/// unconfirmed KEM responder session".
+/// One direction only: no `Connection` exists for an unconfirmed KEM
+/// responder session.
 ///
 /// classify_data is the whole of the core's inbound gate since the split,
-/// so this test also pins it whole: §3.1's Data row at 29/30 bytes, and on
+/// so this test also pins it whole: the Data row at 29/30 bytes, and on
 /// every length, type byte and version, agreement with the reference
 /// suite's `classify` on Data and a drop for everything else.
 #[test]
@@ -375,7 +372,7 @@ fn kem_initiator_session_installed_in_the_core_seals_data_the_responder_opens() 
         "the plaintext carries the one DATAGRAM frame sent"
     );
 
-    // §3.1's Data row through the same entry point the core now calls:
+    // The Data row through the same entry point the core now calls:
     // 14 header bytes + a 16-byte tag (the tag-only keepalive) is the
     // shortest Data packet; one byte less is a drop.
     let shortest: Vec<u8> = [&t.data[..14], &[0u8; 16][..]].concat();
@@ -432,13 +429,12 @@ fn kem_initiator_session_installed_in_the_core_seals_data_the_responder_opens() 
 // T3 — the DH arming credit is the suite's own two lengths
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T3. Ruling 301: "Every classical suite keeps today's arming at the
-/// message 1 anchor, credited with `C::INIT_PACKET_LEN` and charged
-/// `C::RESP_PACKET_LEN`". (a) the reference suite's 196/107; (b) X448's
-/// 178/98, §2.3's arithmetic at PK 56 (msg1 156 + 22, msg2 72 + 26), where
-/// the flat `crate::constants` lengths would read 196/107; (c) the accept
-/// path, which the DH route still reaches through `established`, arms
-/// with exactly those values.
+/// T3. Every classical suite arms at the message 1 anchor, credited with
+/// `C::INIT_PACKET_LEN` and charged `C::RESP_PACKET_LEN`. (a) the reference
+/// suite's 196/107; (b) X448's 178/98, the packet-size arithmetic at PK 56
+/// (msg1 156 + 22, msg2 72 + 26), where the flat `crate::constants` lengths
+/// would read 196/107; (c) the accept path, which the DH route still reaches
+/// through `established`, arms with exactly those values.
 #[test]
 fn dh_arming_credit_is_the_suites_own_lengths() {
     // (a)
@@ -557,17 +553,16 @@ fn item_at(code: &str, start: usize) -> &str {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// T7. With the core bounded on `SessionKeys`, a KEM responder `Install`
-/// type-checks, so ruling 292 item 2 ("No `Connection` exists for an
-/// unconfirmed KEM responder session") no longer rests on the type. What
-/// holds it in this slice: the only non-test callers of
-/// `established_with_credit` / `handle_endpoint_event_with_credit` are the
-/// two DH entry points, and no `AnchorCredit { .. }` literal exists outside
-/// the type's own definition (`dh()` builds with `Self { .. }`).
+/// type-checks, so the rule that no `Connection` exists for an unconfirmed
+/// KEM responder session no longer rests on the type. What holds it: the
+/// only non-test callers of `established_with_credit` /
+/// `handle_endpoint_event_with_credit` are the two DH entry points and the
+/// one KEM entry point, and no `AnchorCredit { .. }` literal exists outside
+/// the type's own definition (`dh()` and `kem()` build with `Self { .. }`).
 ///
-/// It also pins that no other constructor exists (contract section 4: no
-/// KEM constructor of `AnchorCredit` in this slice): `impl AnchorCredit`
-/// holds `dh` alone, the derive list has no `Default`, and the type is
-/// named exactly at its seven DH-route uses, so neither a `Self { .. }`
+/// It also pins that no other constructor exists: `impl AnchorCredit`
+/// holds `dh` and `kem` alone, the derive list has no `Default`, and the
+/// type is named exactly at its eight uses, so neither a `Self { .. }`
 /// constructor nor a trait impl for it can land without a red here.
 ///
 /// Scope: every `.rs` under `src/` except `src/testutil/**` and any file
@@ -648,7 +643,7 @@ fn credit_entry_points_have_only_the_dh_callers() {
             assert_eq!(
                 code.matches("_with_credit(").count(),
                 5,
-                "{rel}: `_with_credit(` is the two definitions, the two DH delegations and the one KEM delegation (slice S5)"
+                "{rel}: `_with_credit(` is the two definitions, the two DH delegations and the one KEM delegation"
             );
             assert_eq!(
                 code.matches("AnchorCredit {").count(),
@@ -661,11 +656,12 @@ fn credit_entry_points_have_only_the_dh_callers() {
                 "{rel}: `AnchorCredit::dh::<C>()` is the two DH delegations"
             );
             // Every use of the type, whatever its formatting: the struct,
-            // its one impl, the two `dh::<C>()` delegations and the three
-            // `credit: AnchorCredit` parameters (`established_with_credit`,
+            // its one impl, the two `dh::<C>()` delegations, the one
+            // `kem(..)` delegation and the three `credit: AnchorCredit`
+            // parameters (`established_with_credit`,
             // `handle_endpoint_event_with_credit`, `install`). A trait impl
-            // for it, or a call such as `AnchorCredit::default()`, is an
-            // eighth.
+            // for it, or a call such as `AnchorCredit::default()`, is a
+            // ninth.
             assert_eq!(
                 count_words(&code, "AnchorCredit"),
                 8,
@@ -673,7 +669,7 @@ fn credit_entry_points_have_only_the_dh_callers() {
             );
             // A constructor written `Self { .. }` inside `impl AnchorCredit`,
             // the form `dh()` itself uses, names the type nowhere: the impl
-            // holds exactly one function, and it is `dh`.
+            // holds exactly two functions, `dh` and `kem`.
             let at = code
                 .find("impl AnchorCredit {")
                 .unwrap_or_else(|| panic!("{rel}: `impl AnchorCredit {{` is absent"));
@@ -681,7 +677,7 @@ fn credit_entry_points_have_only_the_dh_callers() {
             assert_eq!(
                 count_words(credit_impl, "fn"),
                 2,
-                "{rel}: `impl AnchorCredit` holds `dh` and ruling 301's one KEM constructor (slice S5)"
+                "{rel}: `impl AnchorCredit` holds `dh` and the one KEM constructor"
             );
             assert!(
                 credit_impl.contains("fn kem(init: u64, resp: u64) -> Self"),
@@ -689,7 +685,7 @@ fn credit_entry_points_have_only_the_dh_callers() {
             );
             assert!(
                 credit_impl.contains("fn dh<C: crate::packet::Channel>() -> Self"),
-                "{rel}: the one constructor is `dh`, over a DH suite's `Channel`"
+                "{rel}: the first constructor is `dh`, over a DH suite's `Channel`"
             );
             // Nor a derived one: the derive list carries no `Default`.
             let lines: Vec<&str> = code.lines().collect();
@@ -729,11 +725,11 @@ fn credit_entry_points_have_only_the_dh_callers() {
 
 /// T8. The session trait and both stamps' impls of it carry no `Send` and
 /// no `Sync` bound: the identity seam's "No `Send`, deliberately" rule
-/// (src/identity.rs's module documentation; ruling 291 refers to it), now
-/// that the KEM session half's Seal and Open live in `SessionKeys`, which
-/// kem_seam_tests.rs's `no_send_or_sync_bound_on_the_kem_seam` does not
-/// scan. A bound on an associated type that no test instantiates with a
-/// `!Send` type would compile; this fence is what catches it.
+/// (src/identity.rs's module documentation), now that the KEM session
+/// half's Seal and Open live in `SessionKeys`, which kem_seam_tests.rs's
+/// `no_send_or_sync_bound_on_the_kem_seam` does not scan. A bound on an
+/// associated type that no test instantiates with a `!Send` type would
+/// compile; this fence is what catches it.
 ///
 /// Scanned: the `pub trait SessionKeys` item in src/packet/handshake.rs
 /// (supertraits, associated-type bounds, where-clauses and body), and every

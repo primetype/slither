@@ -1,27 +1,28 @@
-//! Acceptance tests of the kept KEM session's delivery through `accept()`
-//! (ruling 294's RD7, open point 2): a session L answered on §6.6's internal
-//! route that confirms when L no longer dials its peer and no handle waits
-//! on it is offered once through `accept()` as an ordinary `Intro`, whose
-//! rungs resolve at once, send nothing and spend no KEM operation; dropping
-//! any object of that chain closes the connection; untaken, it is closed
+//! Acceptance tests of the kept KEM session's delivery through `accept()`:
+//! a session L answered on the internal route of a simultaneous open that
+//! confirms when L no longer dials its peer and no handle waits on it is
+//! offered once through `accept()` as an ordinary `Intro`, whose rungs
+//! resolve at once, send nothing and spend no KEM operation; dropping any
+//! object of that chain closes the connection; untaken, it is closed
 //! `INTRO_TTL` after its confirmation; a connection that ends first is
 //! withdrawn; it queues behind an earlier parked chain.
 //!
-//! Written from the specification, blind to the implementation. Each test
-//! carries one fixed name and names, in its doc, the broken build it exists
-//! to turn red. Each scenario runs on both parameter sets (ML-KEM-768 pqIK
-//! and ML-KEM-1024 pqIKpsk1) unless it says otherwise, each on a fresh
-//! network and fresh endpoints.
+//! Each test carries one fixed name and names, in its doc, the broken build
+//! it exists to turn red. Each scenario runs on both parameter sets
+//! (ML-KEM-768 pqIK and ML-KEM-1024 pqIKpsk1) unless it says otherwise,
+//! each on a fresh network and fresh endpoints. The scenarios are labelled
+//! A1, A2, ... in the doc of each test; the label is also the prefix of the
+//! test function's name (`a1`, `a2`, ...).
 //!
 //! Real shell drivers over `testutil::Network` on tokio's paused clock:
 //! nothing sleeps on a real clock, and every instant is `t0` plus a literal.
 //! The one-way delay is 50 ms both ways with no jitter.
 //!
-//! The rig ("RIG" below): W, the winner of §6.7's comparison, at 10.0.0.1,
-//! its PING dropped and so are that PING's two resends before 900 ms; L, the
-//! loser, at 10.0.0.2. Both dial each other
-//! at `t0`. L answers W's message 1 on the internal route at 50 ms and drops
-//! its own `Connecting` at 51 ms. W's PING is injected at 900 ms: the session
+//! The rig ("RIG" below): W, the winner of the tie-break comparison (AD-6),
+//! at 10.0.0.1, its PING dropped and so are that PING's two resends before
+//! 900 ms; L, the loser, at 10.0.0.2. Both dial each other at `t0`. L
+//! answers W's message 1 on the internal route at 50 ms and drops its own
+//! `Connecting` at 51 ms. W's PING is injected at 900 ms: the session
 //! confirms with no dial pending and no handle waiting. A "take" is
 //! `accept()` raced (biased) against `settle()`. A "CLOSE" is a Data
 //! datagram (first byte 3) of 33 B from L.
@@ -111,7 +112,8 @@ trait Set: KemHandshake + Sized + 'static {
     /// `INIT_FRAG`s per message 1, which is also the initiator's send
     /// index of its bare PING.
     const INIT: usize;
-    /// The identity seed that loses §6.7's comparison, and the one that wins.
+    /// The identity seed that loses the tie-break comparison, and the one
+    /// that wins.
     const LOSER: [u8; 32];
     const WINNER: [u8; 32];
     /// The PSK the initiator dials under and the responder checks with.
@@ -592,7 +594,7 @@ async fn a3() {
 /// A4. L's dial to W is `AlreadyConnected` while the session is kept (at
 /// 901 ms, before the take) and after the take.
 ///
-/// Broken: RD2 bypassed for a kept session.
+/// Broken: the already-connected check bypassed for a kept session.
 #[tokio::test(start_paused = true)]
 async fn connect_to_kept_peer_is_already_connected() {
     both!(a4);

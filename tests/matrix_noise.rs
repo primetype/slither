@@ -1,9 +1,9 @@
 //! # The suite matrix, tier 1: every combination at Noise level
 //!
-//! The maintainer asked (2026-12-07) for the suite to test as many
-//! combinations of the protocol as possible. A slither suite is
-//! `<curve, cipher, hash, pattern>`, declared with `channel!` (Noise `IK`)
-//! or `channel_psk!` (Noise `IKpsk1`) over what hiss 0.5.4 provides:
+//! The suite is meant to test as many combinations of the protocol as
+//! possible. A slither suite is `<curve, cipher, hash, pattern>`, declared
+//! with `channel!` (Noise `IK`) or `channel_psk!` (Noise `IKpsk1`) over what
+//! hiss 0.5.4 provides:
 //!
 //! | axis    | values                                   |
 //! |---------|------------------------------------------|
@@ -14,7 +14,7 @@
 //!
 //! 5 × 2 × 5 × 2 = **100 combinations, and every one of them is in both
 //! tiers.** The matrix was built at 80 (four hashes, over hiss 0.5.3);
-//! SHA384 joined as the fifth hash with hiss 0.5.4 (2026-12-08). Before
+//! SHA384 joined as the fifth hash with hiss 0.5.4. Before
 //! this matrix 13 were declared anywhere (9 IK, 4 IKpsk1); BLAKE2s had
 //! never been declared, nor AesGcm on X25519/X448/P-521, nor IKpsk1 on
 //! P-384, with AesGcm or with any hash but BLAKE2b. Out of scope: Ed25519
@@ -26,7 +26,7 @@
 //! **Tier 1 — this file — all 100.** Per combination (850 tests; 856 with
 //! the five per-curve checks and the one table check below):
 //! * `pins_name_sizes_and_types`: the Noise protocol name from literals,
-//!   §2.3's six sizes from the literal `PK` and `TAG` = 16, and
+//!   the six message sizes from the literal `PK` and `TAG` = 16, and
 //!   `Channel::{Curve, Cipher, Hash}` equal (by `TypeId`) to the row's types;
 //! * `noise_handshake_and_transport`: msg1/msg2 through slither's public
 //!   `packet::Handshake` impl, DH priced at every step, one sealed datagram
@@ -34,8 +34,8 @@
 //!   `session_id` accessor on the same seal (hiss documents it as the final
 //!   handshake hash; mutant M9, a fresh agreed id that is not hiss's, fails
 //!   only here), of the row's literal `hashlen` — 32, 48 or 64 bytes — and
-//!   a second session between the same statics with a different id (ruling
-//!   89: agreement and length alone pass a constant id);
+//!   a second session between the same statics with a different id
+//!   (agreement and length alone would pass a constant id);
 //! * `noise_wrong_psk_fails_at_two_dh` (the 50 `IKpsk1` combinations);
 //! * `cipher_sibling_rejected::<c>`, `hash_sibling_rejected::<h>` (all
 //!   four other hashes), `pattern_sibling_rejected::<p>`: **every**
@@ -65,9 +65,9 @@
 //! the exact length gate drops.
 //!
 //! **Why all 100 in tier 2 rather than a pairwise subset:** the measured
-//! cost allows it. On the maintainer's 16-core Mac, `CARGO_INCREMENTAL=0`,
+//! cost allows it. On a 16-core Mac, `CARGO_INCREMENTAL=0`,
 //! `--features test-util`, library warm, one test crate rebuilt after a
-//! touch — measured at 100 combinations (2026-12-08), the figures at 80 in
+//! touch — measured at 100 combinations, the figures at 80 in
 //! brackets:
 //!
 //! | crate                   | debug build         | debug run           | release build         | release run          |
@@ -112,14 +112,14 @@
 //!
 //! # A spec sentence the matrix reads by scope, reported not resolved
 //!
-//! SPEC.md §2.2 (the paragraph introducing `IKpsk1`) says the `psk` token
-//! puts no bytes on the wire, "so §2.3's derivation holds for it exactly as
-//! written and all four sizes equal the reference suite's". Read literally
+//! One passage describing `IKpsk1` says the `psk` token puts no bytes on the
+//! wire, so the size derivation for `IK` holds for it and all four sizes
+//! equal the reference suite's. Read literally
 //! that is false for `IKpsk1` over P-384, P-521, X25519 and X448; the
 //! `channel_psk!` doc (`src/packet/suite.rs`) states the intended scope —
 //! identical to the `IK` suite **over the same triple**. This matrix
-//! asserts the per-triple reading (§2.3's formula over the curve's `PK`);
-//! the sentence needs a ruling or an erratum, not a test edit.
+//! asserts the per-triple reading (the size formula over the curve's `PK`);
+//! the sentence needs a correction in the text, not a test edit.
 //!
 //! The table, generators and fixture are in `tests/matrix_support/mod.rs`,
 //! which also states where every expectation comes from and why the

@@ -1,40 +1,38 @@
-//! The re-home walk at the KEM final verb (ruling 295): an older checked
-//! chain's answer goes to the newest admitted UNREAD message 1 from the
-//! chain's source key that claims the same static, and to nothing else.
+//! The re-home walk at the KEM final verb: an older checked chain's answer
+//! goes to the newest admitted UNREAD message 1 from the chain's source key
+//! that claims the same static, and to nothing else.
 //!
-//! Acceptance tests written apart from the code they test, from the
-//! rulings and the slice's build contract alone.
-//!
-//! What is pinned, from ruling 295: a candidate is admitted only if its
-//! claimed static equals the static the inspected chain claimed, its
-//! `complete()` succeeds (on pqIKpsk1 with the PSK selected for that
-//! claim) and the timestamp guard admits its claimed timestamp; candidates
-//! are walked newest first and the walk stops at the first admitted one,
-//! for which message 2 is written; each candidate costs one decapsulation,
-//! and a call spends at most four; a forger who parks a later message 1 claiming
-//! the same static wins the message 2, and the genuine initiator recovers
-//! with its next attempt; every deferred action (the guard write, the
-//! guard pin, the replacement of a connection to that static and the
-//! cancel of our pending dial to it) fires at the candidate's
+//! What is pinned: a candidate is admitted only if its claimed static equals
+//! the static the inspected chain claimed, its `complete()` succeeds (on
+//! pqIKpsk1 with the PSK selected for that claim) and the timestamp guard
+//! admits its claimed timestamp; candidates are walked newest first and the
+//! walk stops at the first admitted one, for which message 2 is written; each
+//! candidate costs one decapsulation, and a call spends at most four; a forger
+//! who parks a later message 1 claiming the same static wins the message 2, and
+//! the genuine initiator recovers with its next attempt; every deferred action
+//! (the guard write, the guard pin, the replacement of a connection to that
+//! static and the cancel of our pending dial to it) fires at the candidate's
 //! confirmation.
 //!
-//! Not ruling text, and pinned here as working calls of the slice: that
-//! the candidates are the UNREAD entries newer than the chain by park
-//! order, that the bound of four is a fixed limit rather than the
-//! per-source cap, that a candidate claiming another static is left
-//! parked, and that no floor is taken over the chain's own timestamp.
+//! Also pinned, as choices of this implementation: that the candidates are
+//! the unread entries newer than the chain by park order, that the bound of
+//! four is a fixed limit rather than the per-source cap, that a candidate
+//! claiming another static is left parked, and that no floor is taken over
+//! the chain's own timestamp.
 //!
-//! **Exhaustion.** Ruling 295 item 4 is built as recorded: candidates
-//! examined and none admitted answers `AcceptError::Stale` and marks
-//! nothing. Every leg that reaches it asserts the decided part first (what
-//! was decapsulated, each candidate's fate, nothing answered to a
-//! candidate) in forms that hold under either exhaustion outcome, and then
-//! calls [`exhaustion_outcome_as_recorded`], the one block that a later
-//! ruling adopting a fall-back on the KEM suites would change. The legs
-//! that end on our own provider's fault call [`local_outcome`] instead.
-//! The forger test's PSK-less leg is the exception by construction: from
-//! its call on, the whole rest of the leg depends on the outcome, and it
-//! says so inline.
+//! **Exhaustion.** When candidates are examined and none is admitted, the call
+//! answers `AcceptError::Stale` and marks nothing. Every leg that reaches it
+//! asserts first the part that does not depend on the outcome (what was
+//! decapsulated, each candidate's fate, nothing answered to a candidate) in
+//! forms that hold under either exhaustion outcome, and then calls
+//! [`exhaustion_outcome_as_recorded`], the one block that a fall-back on the
+//! KEM suites would change. The legs that end on our own provider's fault call
+//! [`local_outcome`] instead. The forger test's PSK-less leg is the exception
+//! by construction: from its call on, the whole rest of the leg depends on the
+//! outcome, and it says so inline.
+//!
+//! The sections below carry short labels (T1 to T20) that refer to each
+//! other within this file.
 //!
 //! # How they drive
 //!
@@ -164,7 +162,7 @@ fn v4(a: u8, b: u8, c: u8, d: u8, port: u16) -> SocketAddr {
 }
 
 /// `10.5.0.1:p`: the chain's IP, one per-source cap key; distinct ports
-/// because §6.3 replaces an unconsumed entry from the same address.
+/// because a new message 1 from the same address replaces an unconsumed entry.
 fn at(p: u16) -> SocketAddr {
     v4(10, 5, 0, 1, p)
 }
@@ -184,8 +182,8 @@ fn key<S: Fx>(id: &Id<S>) -> Vec<u8> {
 }
 
 /// The first seed `[n; 32]`, `n` from 3 upward, whose public static sorts
-/// after (`greater`) or before B's, byte-wise. Ruling 294's comparison:
-/// B wins the tie-break when its own static is the smaller.
+/// after (`greater`) or before B's, byte-wise. The comparison is
+/// that B wins the tie-break when its own static is the smaller.
 fn seed_against_b<S: Fx>(b: &[u8], greater: bool) -> [u8; 32] {
     for n in 3u8..=255 {
         let k = key(&Id::<S>::seeded([n; 32]));
@@ -548,11 +546,11 @@ impl Call {
     }
 }
 
-/// **EXHAUSTION OUTCOME (as recorded; ruling 295 item 4).** Candidates were
-/// examined and none was admitted: `Stale`, no encapsulation, nothing sent,
-/// and no unconfirmed session added (`unconfirmed` is the set's size the
-/// call must leave). This block, and only this block, is what a fall-back
-/// to the chain's own initiation on the KEM suites would change.
+/// **EXHAUSTION OUTCOME.** Candidates were examined and none was admitted:
+/// `Stale`, no encapsulation, nothing sent, and no unconfirmed session added
+/// (`unconfirmed` is the set's size the call must leave). This block, and only
+/// this block, is what a fall-back to the chain's own initiation on the KEM
+/// suites would change.
 fn exhaustion_outcome_as_recorded<S: Fx>(call: &Call, rig: &Rig<S>, unconfirmed: usize) {
     assert_eq!(call.r, Err(AcceptError::Stale), "exhaustion answers Stale");
     assert_eq!(call.encaps, 0, "exhaustion writes no message 2");
@@ -566,7 +564,7 @@ fn exhaustion_outcome_as_recorded<S: Fx>(call: &Call, rig: &Rig<S>, unconfirmed:
 
 /// **LOCAL OUTCOME.** Our own provider failed on a candidate: `Stale`, no
 /// encapsulation, nothing sent, no unconfirmed session added. The same
-/// shape as the exhaustion block, kept apart because a ruling adopting a
+/// shape as the exhaustion block, kept apart because adopting a
 /// fall-back on a local fault would change this block alone.
 fn local_outcome<S: Fx>(call: &Call, rig: &Rig<S>, unconfirmed: usize) {
     assert_eq!(
@@ -880,7 +878,7 @@ fn t4_leg<S: Fx>(forger_psk: PskOfS<S>, forger: Forger) {
     let mut b = Endpoint::new(t0, Config::default(), b_id, [2; 32]);
     let _ = drained(&mut b);
 
-    // A dials B: ruling 90's two halves, never connect().
+    // A dials B: the two halves (`mint_kem_pending`, `start_attempt`), never connect().
     let (dial, mut core) = a
         .mint_kem_pending(t0, b_at, b_pk.clone(), S::k())
         .expect("mint_kem_pending");
@@ -947,9 +945,9 @@ fn t4_leg<S: Fx>(forger_psk: PskOfS<S>, forger: Forger) {
         Forger::PskLess => {
             assert_eq!(to_f, 0, "the PSK-less forger is not answered");
             assert_eq!(b.intro_source(fid), None, "the forger's entry discarded");
-            // EXHAUSTION OUTCOME (as recorded; ruling 295 item 4), and with
-            // it the whole rest of this leg: under a fall-back attempt 1
-            // would be answered here and A would never retry.
+            // EXHAUSTION OUTCOME, and with it the whole rest of this leg: under
+            // a fall-back attempt 1 would be answered here and A would never
+            // retry.
             assert_eq!(r, Err(AcceptError::Stale), "exhaustion answers Stale");
             assert!(d.tx.is_empty(), "exhaustion sends nothing");
             None
@@ -1088,9 +1086,9 @@ fn forger_wins_the_resp_genuine_recovers_on_next_attempt() {
 // T5
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The one test named for ruling 295 item 4. Every leg that reaches
-/// exhaustion calls [`exhaustion_outcome_as_recorded`]: T1 (i), T1 (iii),
-/// T3 (i), T3 (ii), T4 (c), T5, T7 (ii), T12's fourth call and T13.
+/// The one test named for exhaustion. Every leg that reaches exhaustion calls
+/// [`exhaustion_outcome_as_recorded`]: T1 (i), T1 (iii), T3 (i), T3 (ii), T4
+/// (c), T5, T7 (ii), T12's fourth call and T13.
 fn t5<S: Fx>() {
     let mut r = Rig::<S>::new(8);
     let t0 = r.t0;
@@ -1400,14 +1398,14 @@ fn t12<S: Fx>() {
         assert_eq!(
             r.ep.kem_decap_faults(xp),
             u8::try_from(n + 1).expect("small"),
-            "call {}: the walk's fault counted in ruling 293's row",
+            "call {}: the walk's fault counted in the entry's fault count",
             n + 1
         );
         assert!(r.present(xp), "call {}: X' kept", n + 1);
         local_outcome(&call, &r, held);
     }
 
-    // Chain 0: X' is at ruling 293's bound and skipped.
+    // Chain 0: X' is at the decapsulation-fault bound and skipped.
     let held = r.ep.unconfirmed().len();
     let call = r.answer(t0 + ms(20), chains[0]);
     assert_eq!(call.decaps, 0, "call 4: the bound holds on the walk");
@@ -1465,7 +1463,7 @@ fn a_guard_refused_candidate_is_discarded() {
 // T14
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Named for the working call (no floor over the chain's timestamp), so
+/// Named for the choice (no floor over the chain's timestamp), so
 /// that choosing a floor edits this one test.
 fn t14<S: Fx>() {
     // (i) A candidate claiming an older timestamp than C's.
@@ -1896,7 +1894,7 @@ fn fault_count_restarts<S: Fx>() {
     );
 }
 
-/// Ruling 293's count on the walk's reader follows the bytes: a candidate
+/// The fault count on the walk's reader follows the bytes: a candidate
 /// refreshed in place with a distinct message 1 starts again at 1.
 #[test]
 fn a_walk_fault_count_starts_again_at_one_on_new_bytes() {

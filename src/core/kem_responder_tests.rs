@@ -1,19 +1,17 @@
 //! Acceptance tests of the KEM responder in the endpoint core: from a
 //! parked message 1 through the claim read, the guard check, message 2 and
-//! the unconfirmed set to a confirmed, installed connection (rulings 290,
-//! 291, 293, 296, 298, 299, 300, 301, 302).
+//! the unconfirmed set to a confirmed, installed connection.
 //!
-//! Written from the slice contract, blind to the implementation. Each
-//! `#[test]` carries one fixed name and runs on both parameter sets
-//! (ML-KEM-768 pqIK and ML-KEM-1024 pqIKpsk1) unless its contract entry
-//! names one. Every test names the broken build it exists to turn red, and
-//! asserts from the side that separates that build from the correct one.
+//! Each `#[test]` runs on both parameter sets (ML-KEM-768 pqIK and
+//! ML-KEM-1024 pqIKpsk1) unless it names one. Every test names the broken
+//! build it exists to turn red, and asserts from the side that separates
+//! that build from the correct one.
 //! Expected values are literals: the fragment counts and lengths, the
 //! 30 / 31 / 44 / 39 byte datagrams, the 4 s lifetime, the bound of 216,
 //! the 10 s / 25 s keepalive and death instants and the 1.024 s probe.
 //!
-//! No KEM dial exists yet, so the initiator is driven by hand through the
-//! seam: message 1 is written with `HandshakeSteps::write_msg1` and framed
+//! These tests do not use the KEM dial: the initiator is driven by hand
+//! through the seam: message 1 is written with `HandshakeSteps::write_msg1` and framed
 //! with `frame_init_frags`; message 2 is joined from the responder's
 //! `RESP_FRAG` transmits and read with `read_msg2`; records are sealed with
 //! the seam's `seal` under a `DataHeader`.
@@ -77,7 +75,7 @@ type Ep<S> = Endpoint<Id<S>>;
 type Pk<S> = PublicKeyOf<Id<S>>;
 type Sent<S> = <S as Handshake>::InitiatorSent<Prov>;
 
-/// One parameter set: its literals (contract 5.1) and its PSK.
+/// One parameter set: its literals and its PSK.
 trait Fx: KemHandshake {
     /// Message 1's length: 3500 / 4748.
     const L_MSG1: usize;
@@ -196,7 +194,7 @@ fn only_txs<C: SessionKeys>(outs: Vec<EndpointOutput<C>>) -> Vec<Transmit> {
 }
 
 /// No act-on-claim output: no Replaced, Contested, HandshakeFailed or
-/// ToConnection (ruling 290 item 3, ruling 294's no contested mark).
+/// ToConnection (and no contested mark).
 fn assert_no_claim_act<C: SessionKeys>(outs: &[EndpointOutput<C>], when: &str) {
     for o in outs {
         assert!(
@@ -2137,8 +2135,8 @@ fn recency_refreshed_at_every_confirmation_write() {
 
 /// Broken build: eviction by last activity (a failed open counts as
 /// activity and moves a session behind the others). A record that fails
-/// to open changes nothing (ruling 290), so the oldest by creation is
-/// still the one evicted.
+/// to open changes nothing, so the oldest by creation is still the one
+/// evicted.
 fn evict_after_failed_open<S: Fx>() {
     let t0 = Instant::now();
     let (mut ep, _c, rpk) = responder::<S>(t0, Config::default());
@@ -2300,9 +2298,9 @@ impl Identity for FaultDhIdentity {
 }
 
 /// Broken build: a classical read sent through the KEM claim read, whose
-/// provider fault is ruling 293's retried `Local`. On a DH suite the read's
-/// error arm is ruling 72's: the entry is destroyed after one DH and the
-/// verb answers `Malformed`, with no `slither::io` event and no retry.
+/// provider fault is a retried `Local`. On a DH suite the read's error arm
+/// is different: the entry is destroyed after one DH and the verb answers
+/// `Malformed`, with no `slither::io` event and no retry.
 #[test]
 fn a_classical_read_fault_is_not_the_kem_retry() {
     let capture = Capture::install();

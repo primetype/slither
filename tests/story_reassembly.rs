@@ -1,16 +1,17 @@
-//! **Ruling 270 — the reassembly hole-ceiling becomes credit-derived.**
+//! **The reassembly hole-ceiling is derived from the advertised credit.**
 //!
-//! Written from the ratified behaviour and from round 42's committed
-//! evidence (`.spec-v2-clean-slate/round42-C-reassembly-kill.md`) by an
-//! author who never read the fix — CLAUDE.md working rule 6 — in a worktree
-//! cut at `405796e`, verified as this file's first act.
+//! A conforming sender must not be killed by loss, however large the
+//! windows are configured. The tests reconstruct a measured failure: with a
+//! fixed ceiling of 1 024 stored ranges, a transient mass-loss burst at 8
+//! MiB / 16 MiB windows made the receiver close the connection with
+//! `PROTOCOL_VIOLATION`.
 //!
 //! # The property, not the formula
 //!
-//! Ruling 270 states the ceiling as
-//! `max(REASSEMBLY_CHUNKS_MAX = 1024, f(advertised stream window))` and does
-//! **not** publish `f`. Nothing here computes `f`. Every test states one
-//! half of the property instead:
+//! The ceiling is `max(REASSEMBLY_CHUNKS_MAX = 1024, f(advertised stream
+//! window))`, with `f(W) = W / REASSEMBLY_MIN_CONFORMING_FRAME + 1`
+//! (docs/spec/10-flow-control.md, FC-5(3)). Nothing here computes `f`. Every
+//! test states one half of the property instead:
 //!
 //! * **a sender of full-size frames that never exceeds its advertised
 //!   credit cannot be killed by any loss pattern** — this file; and
@@ -23,10 +24,9 @@
 //!
 //! # The loss shape, and why it is `drop_at` and not `lossy`
 //!
-//! round42-C's separation table is the derivation, and it is the reason a
-//! naive loss test proves nothing:
+//! The measurement below is the reason a naive loss test proves nothing:
 //!
-//! | forward-path loss shape | result at base |
+//! | forward-path loss shape | result with a fixed 1 024 ceiling |
 //! |---|---|
 //! | none | completes |
 //! | uniform 1-in-50 | completes — `cwnd_max` 13 317 B, **eleven packets** |
@@ -44,19 +44,14 @@
 //! # No sleep, no kernel
 //!
 //! Two endpoints over `testutil`'s `FlakyWire` on tokio's paused clock; one
-//! seed, carried over from the evidence's reproducer (`0x4200_0001`). Every
+//! seed, carried over from the original reproducer (`0x4200_0001`). Every
 //! wire delay and every timer resolves in virtual time.
 //!
-//! # For the integrator (working rule 15)
+//! # Feature gate
 //!
-//! This target has **no `[[test]]` stanza** in `Cargo.toml` — adding one is
-//! the integrator's job, not a blind author's. The inner
-//! `#![cfg(feature = "test-util")]` below is what keeps a plain `cargo test`
-//! green in the meantime: without it, cargo's auto-discovery compiles this
-//! file with `testutil` gated out and the whole test gate fails to build.
-//! The stanza to add is
-//! `[[test]] name = "story_reassembly" required-features = ["test-util"]`,
-//! after which the `cfg` may be dropped.
+//! The target has a `[[test]]` stanza in `Cargo.toml` that requires the
+//! `test-util` feature. The inner `#![cfg(feature = "test-util")]` below
+//! keeps the file empty when the feature is off.
 
 #![cfg(feature = "test-util")]
 
@@ -71,18 +66,18 @@ use slither::testutil::{FlakyPolicy, Pair, Tap, TestConnection, addr_a, local};
 // FIXTURE
 // ══════════════════════════════════════════════════════════════════════
 
-/// The evidence's seed. Carried verbatim so that a failure here and the
-/// throwaway reproducer in `round42-C` are the same experiment.
+/// The seed of the original reproducer, carried verbatim so that a failure
+/// here and that reproducer are the same experiment.
 const SEED: u64 = 0x4200_0001;
 
-/// One-way fabric delay, both directions: the evidence's 5 ms, i.e. a
-/// 10 ms RTT. Large enough that a flight's worth of holes coexists before
-/// any retransmission can arrive, which is the whole hazard.
+/// One-way fabric delay, both directions: the measured 5 ms, i.e. a 10 ms
+/// RTT. Large enough that a flight's worth of holes coexists before any
+/// retransmission can arrive, which is the whole hazard.
 const ONE_WAY: Duration = Duration::from_millis(5);
 
 /// The A-wire send index at which the burst begins.
 ///
-/// The evidence armed on `cwnd > 2 600 000` — one flight able to carry more
+/// The measurement armed on `cwnd > 2 600 000` — one flight able to carry more
 /// than 2 x 1 024 packets, so more than 1 024 holes can coexist before any
 /// retransmission arrives — and recorded that the trigger fired at **send
 /// index 5502**. `cwnd` is not on the public API, so the index is used
@@ -101,7 +96,7 @@ const ONE_WAY: Duration = Duration::from_millis(5);
 ///   woken once per *driver turn*, and a driver turn at this cwnd carries a
 ///   whole flight. The measured first observation past 5 500 was **9 212**,
 ///   by which point the transfer had too little left to run and the same
-///   burst was survivable at base.
+///   burst was survivable with a fixed ceiling.
 ///
 /// A `drop_at` index set is a pure function of the wire's own send counter,
 /// so installing it up front needs no observation and no RNG, and the
@@ -153,7 +148,7 @@ impl Outcome {
         self.a_sends >= BURST_FROM + BURST
     }
 
-    /// The §10.6 kill, exactly: the receiver tears down with
+    /// The ceiling kill, exactly: the receiver tears down with
     /// `PROTOCOL_VIOLATION` and the sender learns of it as `PeerClosed`.
     fn killed_by_the_ceiling(&self) -> bool {
         matches!(
@@ -222,7 +217,7 @@ async fn burst_run(stream_window: u64, connection_window: u64) -> Outcome {
     // Lossless 10 ms path in both directions, plus — on the forward path
     // only — one transient mass-loss burst: every **even** A-wire send index
     // in `[BURST_FROM, BURST_FROM + BURST)`. Nothing before it is lost and
-    // nothing after it is, which is the shape round42-C measured and the
+    // nothing after it is, which is the shape that was measured and the
     // only shape that reaches the ceiling.
     let mut forward = FlakyPolicy::drop_at((BURST_FROM..BURST_FROM + BURST).step_by(2));
     forward.base_delay = ONE_WAY;
@@ -237,10 +232,10 @@ async fn burst_run(stream_window: u64, connection_window: u64) -> Outcome {
 
     // Both connection handles stay owned by *this* frame. An `async move`
     // block that swallowed `ca` would drop it the moment the writer
-    // finished — §16.3 closes the connection on the last handle's drop, so
-    // the reader would see `PeerClosed { code: 0 }` mid-transfer and every
+    // finished — the connection closes on the last handle's drop, so the
+    // reader would see `PeerClosed { code: 0 }` mid-transfer and every
     // survival assertion would fail for a reason that has nothing to do
-    // with §10.6. (It did, on the first run of this file.)
+    // with the reassembly ceiling.
     let mut s = ca.open_uni().await.expect("open_uni");
 
     // Read **after** the join: a writer stops long before the wire does.
@@ -272,12 +267,7 @@ async fn burst_run(stream_window: u64, connection_window: u64) -> Outcome {
             match r.read(&mut buf).await {
                 Ok(Some(n)) => {
                     for (k, got) in buf[..n].iter().enumerate() {
-                        assert_eq!(
-                            *got,
-                            byte_at(read + k),
-                            "§9.5: byte {} came back wrong",
-                            read + k
-                        );
+                        assert_eq!(*got, byte_at(read + k), "byte {} came back wrong", read + k);
                     }
                     read += n;
                 }
@@ -306,11 +296,11 @@ async fn burst(stream_window: u64, connection_window: u64) -> Outcome {
     }
 }
 
-/// Assert the ratified property at one window pair.
+/// Assert the survival property at one window pair.
 fn assert_survives(o: &Outcome, windows: &str) {
     assert!(
         !o.killed_by_the_ceiling(),
-        "RULING 270 at {windows}: a conforming full-frame sender inside its \
+        "at {windows}: a conforming full-frame sender inside its \
          advertised credit was killed with CLOSE(PROTOCOL_VIOLATION) by a \
          loss pattern. {}",
         o.summary()
@@ -337,13 +327,13 @@ fn assert_survives(o: &Outcome, windows: &str) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// 1. The survival story
+// 1. Survival
 // ══════════════════════════════════════════════════════════════════════
 
 /// **A conforming sender cannot be killed by a loss pattern** — at the
-/// window pair where, at base, it is.
+/// window pair where, with a fixed ceiling, it is.
 ///
-/// This is round42-C's kill reconstructed in virtual time: 8 MiB / 16 MiB
+/// This is the measured kill reconstructed in virtual time: 8 MiB / 16 MiB
 /// on both ends, a saturating writer of full-size frames, a lossless 10 ms
 /// path so the window reaches its flow-control limit, and then one
 /// transient burst that discards every second datagram for 6 000 sends.
@@ -353,11 +343,11 @@ fn assert_survives(o: &Outcome, windows: &str) {
 ///
 /// # What separates the builds
 ///
-/// * **At base** the receive half stores more than 1 024 discontiguous
-///   ranges — the evidence measured 1 025 — and answers by tearing the
+/// * **With a fixed ceiling** the receive half stores more than 1 024
+///   discontiguous ranges (1 025 measured) and answers by tearing the
 ///   connection down with `PROTOCOL_VIOLATION`, blaming the peer for the
-///   network's behaviour. Red, and [`Outcome::killed_by_the_ceiling`]
-///   makes the red *exact*: any other failure reports a different message.
+///   network's behaviour. Red, and [`Outcome::killed_by_the_ceiling`] makes
+///   the red *exact*: any other failure reports a different message.
 /// * **A build whose ceiling scales with the advertised credit** carries
 ///   the same holes and completes.
 /// * **A build that simply raises the constant** passes here and fails
@@ -366,11 +356,10 @@ fn assert_survives(o: &Outcome, windows: &str) {
 ///   in `tests_reassembly_credit.rs`.
 ///
 /// The burst is an index set on the forward wire, and
-/// [`Outcome::traversed`] asserts the whole 6 000-send window was crossed
-/// — 3 000 datagrams really discarded. Working rule 9: a survival
-/// assertion over a burst that never happened is satisfied by every build,
-/// and two earlier arming schemes here produced exactly that (see
-/// [`BURST_FROM`]).
+/// [`Outcome::traversed`] asserts the whole 6 000-send window was crossed —
+/// 3 000 datagrams really discarded. A survival assertion over a burst that
+/// never happened is satisfied by every build, and two earlier arming
+/// schemes here produced exactly that (see [`BURST_FROM`]).
 #[tokio::test(start_paused = true)]
 async fn a_conforming_sender_survives_a_transient_mass_loss_burst_at_eight_mib() {
     local(async {
@@ -384,21 +373,20 @@ async fn a_conforming_sender_survives_a_transient_mass_loss_burst_at_eight_mib()
 // 2. The property at more than one point
 // ══════════════════════════════════════════════════════════════════════
 
-/// **The same property below the base build's crossing** — 2 MiB / 8 MiB,
-/// which round 42 measured as the 100 ms optimum and ruling 269(ii)'s
-/// sizing advice steers operators toward.
+/// **The same property below a fixed-ceiling build's crossing** — 2 MiB / 8
+/// MiB, measured as the 100 ms optimum and the size operators are steered
+/// toward.
 ///
-/// Green at base, by the measured curve: 4 MiB reaches 946 stored ranges
-/// against a ceiling of 1 024, and 2 MiB is half of that again. It must
-/// **stay** green — this is the point ruling 269's own advice lands on, so
-/// a fix that fixed 8 MiB by moving the hazard down here would be worse
-/// than no fix.
+/// Green with a fixed ceiling, by the measured curve: 4 MiB reaches 946
+/// stored ranges against a ceiling of 1 024, and 2 MiB is half of that
+/// again. It must **stay** green: a fix that fixed 8 MiB by moving the
+/// hazard down here would be worse than no fix.
 ///
 /// # What separates the builds
 ///
-/// A ceiling derived from the credit **without** ruling 270's floor —
-/// `f(2 MiB)` alone with no `max(1024, ·)` — is not necessarily red here,
-/// which is why the floor gets its own test at the default windows in
+/// A ceiling derived from the credit **without** the 1 024 floor — `f(2
+/// MiB)` alone with no `max(1024, ·)` — is not necessarily red here, which
+/// is why the floor gets its own test at the default windows in
 /// `tests_reassembly_credit.rs`. What this one catches is a fix that
 /// *lowers* the effective tolerance anywhere in the raised-window range.
 #[tokio::test(start_paused = true)]
@@ -413,12 +401,12 @@ async fn the_property_holds_below_the_base_builds_crossing() {
 /// **The property at a window twice past the failing one** — 16 MiB /
 /// 32 MiB.
 ///
-/// Red at base for the same reason as the 8 MiB story, and it is the test
-/// that separates *credit-derived* from *a bigger constant*: a build that
-/// answers ruling 270 by raising `REASSEMBLY_CHUNKS_MAX` to some new fixed
-/// number passes the 8 MiB story and dies here as soon as the window
-/// exceeds that number's reach. Only a ceiling that moves **with** the
-/// advertised credit passes both.
+/// Red with a fixed ceiling for the same reason as the 8 MiB case, and it
+/// is the test that separates *credit-derived* from *a bigger constant*: a
+/// build that answers the kill by raising `REASSEMBLY_CHUNKS_MAX` to some
+/// new fixed number passes the 8 MiB case and dies here as soon as the
+/// window exceeds that number's reach. Only a ceiling that moves **with**
+/// the advertised credit passes both.
 #[tokio::test(start_paused = true)]
 async fn the_property_holds_at_a_second_raised_window() {
     local(async {
@@ -432,29 +420,29 @@ async fn the_property_holds_at_a_second_raised_window() {
 // 4. The default is untouched
 // ══════════════════════════════════════════════════════════════════════
 
-/// **The ratified default regime does not move.** The identical burst that
-/// kills at 8 MiB completes at `INITIAL_MAX_STREAM_DATA` /
-/// `INITIAL_MAX_DATA` today, and must still complete after.
+/// **The default regime does not move.** The identical burst that kills a
+/// fixed-ceiling build at 8 MiB completes at `INITIAL_MAX_STREAM_DATA` /
+/// `INITIAL_MAX_DATA`, and must keep completing.
 ///
-/// Green at base, and the reason it is green is the 12× margin the
-/// evidence measured: a 256 KiB window admits ~218 packets in flight, so
-/// at most ~83 discontiguous ranges can coexist against a ceiling of
-/// 1 024. This is the regime every other test in the suite runs in, and a
-/// fix that changed behaviour here would be changing behaviour for
-/// everyone who configured nothing.
+/// Green with a fixed ceiling, and the reason it is green is the 12× margin
+/// that was measured: a 256 KiB window admits ~218 packets in flight, so at
+/// most ~83 discontiguous ranges can coexist against a ceiling of 1 024.
+/// This is the regime every other test in the suite runs in, and a fix that
+/// changed behaviour here would be changing behaviour for everyone who
+/// configured nothing.
 ///
 /// # What separates the builds
 ///
-/// A ceiling computed as `f(window)` **without** ruling 270's
-/// `max(1024, ·)` floor lands under 1 024 at the default window; if `f` is
-/// aggressive enough it lands under the ~83 ranges this burst produces,
-/// and this test is red. It is the cheapest guard against a regression
-/// that would only ever be seen by default-window users.
+/// A ceiling computed as `f(window)` **without** the `max(1024, ·)` floor
+/// lands under 1 024 at the default window; if `f` is aggressive enough it
+/// lands under the ~83 ranges this burst produces, and this test is red. It
+/// is the cheapest guard against a regression that would only ever be seen
+/// by default-window users.
 #[tokio::test(start_paused = true)]
 async fn the_ratified_default_completes_the_same_burst() {
     local(async {
         let o = burst(INITIAL_MAX_STREAM_DATA, INITIAL_MAX_DATA).await;
-        assert_survives(&o, "the ratified defaults");
+        assert_survives(&o, "the default windows");
     })
     .await;
 }

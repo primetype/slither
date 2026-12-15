@@ -5,8 +5,8 @@
 //! where every expected value comes from are in `tests/matrix_kem_support`.
 //!
 //! Each suite gets: its protocol name, message lengths, key length and
-//! §3.6's split; one handshake through the KEM accept ladder and one record
-//! each way, with the handshake's datagrams checked on the fabric's tap;
+//! transport-key split; one handshake through the KEM accept ladder and one
+//! record each way, with the handshake's datagrams checked on the fabric's tap;
 //! every one-component sibling (the other cipher, the four other hashes,
 //! the other parameter set, the other pattern) completing no handshake;
 //! and, on pqIKpsk1, a wrong PSK failing at the claim rung. ML-KEM-768's

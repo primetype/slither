@@ -3,8 +3,8 @@
 //!
 //! What this file pins, and from where:
 //!
-//! - **SPEC §2.3** — every per-suite size is derived from `PK` alone
-//!   (`TAG` = 16 on every suite, ruling 68):
+//! - **Sizes (PKT-7)**: every per-suite size is derived from `PK` alone
+//!   (`TAG` = 16 on every suite):
 //!
 //!   ```text
 //!   MSG1_LEN        = PK + (PK + TAG) + (MSG1_PAYLOAD_LEN + TAG)
@@ -14,64 +14,43 @@
 //!   ```
 //!
 //!   i.e. `MSG1 = 2·PK + 44`, `MSG2 = PK + 16`, `INIT = 2·PK + 66`,
-//!   `RESP = PK + 42`. The binding contract's figures (MSG1 / MSG2 / INIT /
-//!   RESP): X25519 `PK` 32 → 108 / 48 / 130 / 74; X448 `PK` 56 → 156 / 72 /
-//!   178 / 98; P-384 `PK` 97 → 238 / 113 /
-//!   260 / 139; P-521 `PK` 133 → 310 / 149 / 332 / 175; reference P-256
-//!   `PK` 65 → 174 / 81 / 196 / 107.
-//! - **SPEC §2.4** — the canonical static encoding is the `AsRef<[u8]>`
-//!   octets of `Curve::PublicKey`: uncompressed SEC1 (`0x04 ‖ X ‖ Y`) on
-//!   the NIST curves, the raw 32-byte u-coordinate on X25519 and the raw
-//!   56-byte u-coordinate on X448.
-//! - **SPEC §2.2** — *"A mismatched-suite packet dies silently: at the
-//!   length gate or at mac1 when the suites differ in curve — the same fate
-//!   as garbage"*; and §6.1's stage-0 row, *"wrong length (§3.1 — exact for
-//!   handshakes) … all silent, before the queue"*, at **0 DH**.
-//! - **The binding contract's B1–B4** for `SoftwareIdentity` (quoted at
-//!   each test).
+//!   `RESP = PK + 42`. The figures (MSG1 / MSG2 / INIT / RESP): X25519
+//!   `PK` 32 → 108 / 48 / 130 / 74; X448 `PK` 56 → 156 / 72 / 178 / 98;
+//!   P-384 `PK` 97 → 238 / 113 / 260 / 139; P-521 `PK` 133 → 310 / 149 /
+//!   332 / 175; reference P-256 `PK` 65 → 174 / 81 / 196 / 107.
+//! - **Canonical static encoding (NZ-2)**: the `AsRef<[u8]>` octets of
+//!   `Curve::PublicKey`: uncompressed SEC1 (`0x04 ‖ X ‖ Y`) on the NIST
+//!   curves, the raw 32-byte u-coordinate on X25519 and the raw 56-byte
+//!   u-coordinate on X448.
+//! - **Mismatched suites (OV-5(5))**: a packet of a mismatched suite fails
+//!   silently, at the length check or at mac1 when the suites differ in
+//!   curve, the same fate as garbage. A wrong-length packet is dropped
+//!   before any queue, at **0 DH**.
+//! - **The identity contract** for `SoftwareIdentity`, in four parts, cited
+//!   as B1 to B4 below: B1, the P-256 regression pins (which RNG bytes
+//!   become the static key and the first ephemeral); B2, `generate` and
+//!   `from_scalar` (the RNG draw, the P-521 top-byte mask, scalar
+//!   validity); B3, the canonical public encoding; B4, `Debug` never
+//!   printing key material.
 //!
-//! # Ratified values are written as literals (working rule 9, ruling 271)
+//! # Known values are written as literals
 //!
 //! A pin written in terms of the constant it pins adapts to the drift it
 //! exists to catch. Every size, protocol name, length and key byte here is
-//! a literal; the §2.3 formulas are written with the spec's own numerals
-//! (6, 10, 12, 16), never with `slither::constants`.
+//! a literal; the size formulas are written with the specification's own
+//! numerals (6, 10, 12, 16), never with `slither::constants`.
 //!
 //! # Known answers are copied, never typed from memory
 //!
-//! Every RFC vector below is copied from the vendored copy hiss pins it in
-//! (hiss commit `746bc3f`, the local checkout the author's tree was
-//! patched onto before hiss 0.5.0 was published; an ancestor of that
-//! release), with `file:line` cited at the constant — except the RFC 7748
-//! §6.1 X25519 vectors, added later, which are copied from hiss 0.5.3 and
-//! cite it at their constants. The shared secrets of section A. 3b, added
-//! after the slice's review, are copied from hiss 0.5.3 too, and checked
-//! against a second file named at each constant; RFC 5903 §8.1 (P-256),
-//! which hiss does not carry, is copied from aws-lc-rs and checked against
-//! snow.
+//! Every RFC vector below is copied from the test vectors of hiss (the
+//! Noise library slither builds on), with the source cited at the constant,
+//! except RFC 5903 §8.1 (P-256), which hiss does not carry: that one is
+//! copied from aws-lc-rs and checked against snow. The shared secrets of
+//! section A. 3b are checked against a second file named at each constant.
 //!
-//! The shared-secret tests (A. 3b) were added by the test author of the
-//! review's fix round, after the implementation had landed — not blind to
-//! it; each was checked by mutating that curve's `dh` in a copy of the
-//! tree (a constant result, and a wrong fixed private key), and each
-//! mutant fails its own curve's test.
-//!
-//! # Authorship (working rule 6)
-//!
-//! Written by the test author from the binding contract, SPEC §2.2–§2.4,
-//! §4.1, §6.1 and the public API at base `b8e17e5` — blind to the
-//! implementation. (The author's tree was `b8e17e5` plus the temporary
-//! `[patch.crates-io]` onto local hiss main; its `src/` is byte-identical
-//! to `b8e17e5`'s, and that patch commit is not in this branch's history.)
-//! The X25519 cases were added later by a second blind test author, from
-//! the X25519 slice's contract (C2/C7) and hiss 0.5.3 at base `0b23af1`,
-//! where `SoftwareCurve` is not implemented for X25519: those instantiations
-//! compile only once the implementation lands.
-//! At `b8e17e5` `SoftwareIdentity` and
-//! `testutil::CountingIdentity` are P-256-only, so every non-P-256
-//! instantiation of an identity test here compiles only once the
-//! implementation lands; the P-256 instantiations of the same bodies ran
-//! green at the base.
+//! Each shared-secret test was checked by mutating that curve's `dh` in a
+//! copy of the tree (a constant result, and a wrong fixed private key), and
+//! each mutant fails its own curve's test.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -223,12 +202,12 @@ impl TryRng for Script {
 impl TryCryptoRng for Script {}
 
 // ══════════════════════════════════════════════════════════════════════
-// A. 1 — §2.3 sizes and protocol names, as literals
+// A. 1 — sizes and protocol names, as literals
 // ══════════════════════════════════════════════════════════════════════
 
-/// Asserts one suite's seven associated consts against literals supplied
-/// at the call site, **and** against §2.3's formulas evaluated on the
-/// literal `PK` with the spec's own numerals.
+/// Asserts one suite's seven associated consts against literals supplied at
+/// the call site, **and** against the size formulas (PKT-7) evaluated on
+/// the literal `PK` with the spec's own numerals.
 #[track_caller]
 fn assert_suite<S: Channel>(
     name: &str,
@@ -238,38 +217,34 @@ fn assert_suite<S: Channel>(
     init: usize,
     resp: usize,
 ) {
-    assert_eq!(S::PROTOCOL_NAME, name, "§2.2: the Noise protocol name");
-    assert_eq!(S::STATIC_PUBLIC_LEN, pk, "§2.3: PK");
+    assert_eq!(S::PROTOCOL_NAME, name, "the Noise protocol name");
+    assert_eq!(S::STATIC_PUBLIC_LEN, pk, "PK");
     assert_eq!(
         S::STATIC_PUBLIC_LEN,
         <S::Curve as hiss::curve::Curve>::PUBLIC_KEY_SIZE,
-        "§2.3: PK = Curve::PUBLIC_KEY_SIZE"
+        "PK = Curve::PUBLIC_KEY_SIZE"
     );
-    assert_eq!(
-        S::AEAD_TAG_LEN,
-        16,
-        "§2.3/ruling 68: TAG = 16 on every suite"
-    );
-    assert_eq!(S::MSG1_LEN, msg1, "§2.3: MSG1_LEN");
-    assert_eq!(S::MSG2_LEN, msg2, "§2.3: MSG2_LEN");
-    assert_eq!(S::INIT_PACKET_LEN, init, "§2.3: INIT_PACKET_LEN");
-    assert_eq!(S::RESP_PACKET_LEN, resp, "§2.3: RESP_PACKET_LEN");
+    assert_eq!(S::AEAD_TAG_LEN, 16, "TAG = 16 on every suite");
+    assert_eq!(S::MSG1_LEN, msg1, "MSG1_LEN");
+    assert_eq!(S::MSG2_LEN, msg2, "MSG2_LEN");
+    assert_eq!(S::INIT_PACKET_LEN, init, "INIT_PACKET_LEN");
+    assert_eq!(S::RESP_PACKET_LEN, resp, "RESP_PACKET_LEN");
 
-    // §2.3's formulas, independently, on the literal PK.
-    assert_eq!(msg1, pk + (pk + 16) + (12 + 16), "§2.3 MSG1 formula");
-    assert_eq!(msg2, pk + 16, "§2.3 MSG2 formula");
-    assert_eq!(init, 6 + msg1 + 16, "§2.3 INIT formula");
-    assert_eq!(resp, 10 + msg2 + 16, "§2.3 RESP formula");
-    // …and the contract's closed forms of the same.
+    // The size formulas, independently, on the literal PK.
+    assert_eq!(msg1, pk + (pk + 16) + (12 + 16), "MSG1 formula");
+    assert_eq!(msg2, pk + 16, "MSG2 formula");
+    assert_eq!(init, 6 + msg1 + 16, "INIT formula");
+    assert_eq!(resp, 10 + msg2 + 16, "RESP formula");
+    // …and the closed forms of the same.
     assert_eq!(msg1, 2 * pk + 44);
     assert_eq!(init, 2 * pk + 66);
     assert_eq!(resp, pk + 42);
 }
 
-/// The X25519 slice's contract C2: `PK` 32, IK message 1 108, message 2
-/// 48, INIT 130, RESP 74, and the Noise name `25519` (hiss's
-/// `X25519::NAME`). A stub that reused X448's sizes (56 → 178 / 98), or a
-/// suite that silently picked another curve, fails here.
+/// X25519: `PK` 32, IK message 1 108, message 2 48, INIT 130, RESP 74, and
+/// the Noise name `25519` (hiss's `X25519::NAME`). A stub that reused
+/// X448's sizes (56 → 178 / 98), or a suite that silently picked another
+/// curve, fails here.
 #[test]
 fn x25519_suite_sizes_and_name_are_pinned() {
     assert_suite::<X25519Suite>("Noise_IK_25519_ChaChaPoly_BLAKE2b", 32, 108, 48, 130, 74);
@@ -291,17 +266,17 @@ fn p521_suite_sizes_and_name_are_pinned() {
 }
 
 /// The reference suite through the same assertion — the control that says
-/// the helper itself measures the ratified 174 / 81 / 196 / 107.
+/// the helper itself measures the 174 / 81 / 196 / 107.
 #[test]
 fn reference_suite_sizes_and_name_through_the_same_helper() {
     assert_suite::<ReferenceSuite>("Noise_IK_P256_ChaChaPoly_BLAKE2b", 65, 174, 81, 196, 107);
 }
 
-/// §2.2: the length gate is what separates suites over different curves,
-/// so it only works if no two curves share a handshake length. Every pair
-/// of the five suites must differ in `INIT_PACKET_LEN` **and** in
-/// `RESP_PACKET_LEN` — and, since §3.1's length gate is exact per type,
-/// that is the precondition for every cross-curve mismatch dying pre-DH.
+/// The length gate is what separates suites over different curves, so it
+/// only works if no two curves share a handshake length. Every pair of the
+/// five suites must differ in `INIT_PACKET_LEN` **and** in
+/// `RESP_PACKET_LEN` — and, since the length gate is exact per type, that
+/// is the precondition for every cross-curve mismatch dying pre-DH.
 #[test]
 fn every_curve_pair_differs_in_both_handshake_lengths() {
     let suites: [(&str, usize, usize); 5] = [
@@ -349,9 +324,9 @@ fn every_curve_pair_differs_in_both_handshake_lengths() {
 /// The body of every per-curve `SoftwareIdentity` test, instantiated once
 /// per suite.
 ///
-/// - `secret_len` — the contract's `Secret` length (P-256 32 / P-384 48 /
-///   P-521 66 / X448 56 / X25519 32).
-/// - `public_len` — §2.4's canonical encoding length (65 / 97 / 133 / 56 /
+/// - `secret_len` — the `Secret` length (P-256 32 / P-384 48 / P-521 66 /
+///   X448 56 / X25519 32).
+/// - `public_len` — the canonical encoding length (65 / 97 / 133 / 56 /
 ///   32).
 /// - `sec1` — whether the encoding is SEC1 uncompressed (leading `0x04`).
 /// - `top_mask` — B2's top-byte mask: `0x01` on P-521, `0xFF` (none)
@@ -400,9 +375,9 @@ macro_rules! software_identity_contract {
                 id.public_static().as_ref().to_vec()
             }
 
-            /// B3 / §2.4: the canonical public encoding — its length and, on
-            /// the NIST curves, SEC1's uncompressed tag. A compressed or raw
-            /// `X ‖ Y` encoding fails here.
+            /// The canonical public encoding — its length and, on the NIST
+            /// curves, SEC1's uncompressed tag. A compressed or raw `X ‖ Y`
+            /// encoding fails here.
             #[test]
             fn public_static_is_the_canonical_encoding() {
                 for scalar in [fixed(), {
@@ -411,12 +386,12 @@ macro_rules! software_identity_contract {
                     s
                 }] {
                     let pk = public_of(&ident(scalar));
-                    assert_eq!(pk.len(), $PK, "§2.4: canonical encoding length");
+                    assert_eq!(pk.len(), $PK, "canonical encoding length");
                     assert_eq!(pk.len(), <Suite as Channel>::STATIC_PUBLIC_LEN);
                     if $sec1 {
                         assert_eq!(
                             pk[0], 0x04,
-                            "§2.4: SEC1 uncompressed `0x04 ‖ X ‖ Y`, got leading {:#04x}",
+                            "SEC1 uncompressed `0x04 ‖ X ‖ Y`, got leading {:#04x}",
                             pk[0]
                         );
                     }
@@ -438,9 +413,9 @@ macro_rules! software_identity_contract {
                 assert_ne!(g([0x02; 32]), g([0x03; 32]), "different seeds, same static");
             }
 
-            /// B2: *"fill a Secret from rng with fill_bytes; [P-521: mask the
-            /// top byte with 0x01]; import; return on success. No other
-            /// transformation of the bytes."*
+            /// B2: `generate` fills a Secret from the RNG with `fill_bytes`
+            /// (masking the top byte with 0x01 on P-521), imports it and
+            /// returns on success. No other transformation of the bytes.
             ///
             /// So for a seed whose first draw is valid, `generate` **is**
             /// `from_scalar(first N bytes of the stream, masked)`, and the
@@ -669,7 +644,7 @@ fn p521_generate_succeeds_on_the_first_masked_draw_for_64_seeds() {
 
 // RFC 7748 §6.2 (X448 Diffie–Hellman): Alice's and Bob's private keys and
 // public keys. Copied from hiss `src/curve/x448.rs:239-246` (test
-// `rfc7748_section_6_2_ecdh_known_answer`), hiss commit 746bc3f.
+// `rfc7748_section_6_2_ecdh_known_answer`).
 const RFC7748_X448_ALICE_SK: &str = "9a8f4925d1519f5775cf46b04b5800d4ee9ee8bae8bc5565d498c28d\
                                      d9c9baf574a9419744897391006382a6f127ab1d9ac2d8c0a598726b";
 const RFC7748_X448_ALICE_PK: &str = "9b08f7cc31b7e3e67d22d5aea121074a273bd2b83de09c63faa73d2c\
@@ -682,8 +657,7 @@ const RFC7748_X448_BOB_PK: &str = "3eb7a829b0cd20f5bcfc0b599b6feccf6da4627107bdb
 // RFC 7748 §6.1 (X25519 Diffie–Hellman): Alice's and Bob's private keys and
 // public keys. Copied from hiss `src/curve/x25519.rs:307-310` (test
 // `rfc7748_section_6_1_ecdh_known_answer`), hiss 0.5.3 (tag `v0.5.3`; the
-// file is byte-identical to the crates.io `hiss-0.5.3` package). Alice's
-// pair also matches the X25519 slice's contract C7, which quotes it.
+// file is byte-identical to the crates.io `hiss-0.5.3` package).
 const RFC7748_X25519_ALICE_SK: &str =
     "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
 const RFC7748_X25519_ALICE_PK: &str =
@@ -721,9 +695,8 @@ const RFC5903_P256_GR: &str = "04\
                                56FBF3CA366CC23E8157854C13C58D6AAC23F046ADA30F8353E74F33039872AB";
 const RFC5903_P256_GIRX: &str = "D6840F6B42F6EDAFD13116E0E12565202FEF8E9ECE7DCE03812464D04B9442DE";
 
-// RFC 5903 §8.2 (384-bit random ECP group): i, g^i = (gix, giy), r,
-// g^r = (grx, gry). Copied from hiss `src/curve/p384/mod.rs:344-361`,
-// hiss commit 746bc3f.
+// RFC 5903 §8.2 (384-bit random ECP group): i, g^i = (gix, giy), r, g^r =
+// (grx, gry). Copied from hiss `src/curve/p384/mod.rs:344-361`.
 const RFC5903_P384_I: &str =
     "099F3C70 34D4A2C6 99884D73 A375A67F 7624EF7C 6B3C0F16 0647B674 14DCE655
                               E35B5380 41E649EE 3FAEF896 783AB194";
@@ -751,7 +724,7 @@ const RFC5903_P384_GIRX: &str =
                                 D6031355 69B9E9D0 9CF5D4A2 70F59746";
 
 // RFC 5903 §8.3 (521-bit random ECP group). Copied from hiss
-// `src/curve/p521/mod.rs:350-369`, hiss commit 746bc3f.
+// `src/curve/p521/mod.rs:350-369`.
 const RFC5903_P521_I: &str = "0037ADE9 319A89F4 DABDB3EF 411AACCC A5123C61 ACAB57B5 393DCE47 608172A0
                               95AA85A3 0FE1C295 2C6771D9 37BA9777 F5957B26 39BAB072 462F68C2 7A57382D
                               4A52";
@@ -771,18 +744,17 @@ const RFC5903_P521_GRY: &str = "015C6822 6383956E 3BD066E7 97B623C2 7CE0EAC2 F55
                                 220B6536 C5C408A1 D2AEBB8E 86D678AE 49CB5709 1F473229 6579AB44 FCD17F0F
                                 C56A";
 // RFC 5903 §8.3's shared x-coordinate. Copied from hiss 0.5.3
-// `src/curve/p521/mod.rs:373-375`. No source independent of hiss is on
-// this machine (aws-lc-rs's P-521 agreement test uses another vector); the
+// `src/curve/p521/mod.rs:373-375`. No source independent of hiss was
+// available (aws-lc-rs's P-521 agreement test uses another vector); the
 // second place is the crates.io `hiss-0.5.3` package, whose file is
-// byte-identical — a check against a copying slip here, not an
-// independent derivation.
+// byte-identical: a check against a copying slip here, not an independent
+// derivation.
 const RFC5903_P521_GIRX: &str = "01144C7D 79AE6956 BC8EDB8E 7C787C45 21CB086F A64407F9 7894E5E6 B2D79B04
                                 D1427E73 CA4BAA24 0A347868 59810C06 B3C715A3 A8CC3151 F2BEE417 996D19F3
                                 DDEA";
 
 // The group orders n, big-endian (SEC 2 §2.5.1 / §2.6.1). Copied from hiss
-// `src/curve/p384/mod.rs:337-338` and `src/curve/p521/mod.rs:343-344`,
-// hiss commit 746bc3f.
+// `src/curve/p384/mod.rs:337-338` and `src/curve/p521/mod.rs:343-344`.
 const P384_ORDER: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf\
                           581a0db248b0a77aecec196accc52973";
 const P521_ORDER: &str = "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\
@@ -790,9 +762,9 @@ const P521_ORDER: &str = "01ffffffffffffffffffffffffffffffffffffffffffffffffffff
 
 /// RFC 7748 §6.1: from_scalar(Alice's / Bob's private key) yields the
 /// published public key, byte for byte (the raw 32-byte u-coordinate,
-/// §2.4). Both RFC private keys are unclamped (Alice's first byte `0x77`
-/// has its low three bits set, Bob's last byte `0xeb` its top bit), so
-/// this also pins that the clamp happens at use, inside hiss, and that the
+/// NZ-2). Both RFC private keys are unclamped (Alice's first byte `0x77`
+/// has its low three bits set, Bob's last byte `0xeb` its top bit), so this
+/// also pins that the clamp happens at use, inside hiss, and that the
 /// stored bytes are handed over unchanged: an import that ignored the
 /// bytes, truncated or reversed them, or a public key computed on another
 /// curve, gives a different 32 bytes.
@@ -812,7 +784,7 @@ fn x25519_rfc7748_section_6_1_known_answer() {
 }
 
 /// RFC 7748 §6.2: from_scalar(Alice's / Bob's private key) yields the
-/// published public key, byte for byte (the raw u-coordinate, §2.4).
+/// published public key, byte for byte (the raw u-coordinate, NZ-2).
 #[test]
 fn x448_rfc7748_section_6_2_known_answer() {
     for (sk, pk) in [
@@ -869,17 +841,16 @@ fn p521_rfc5903_section_8_3_known_answer() {
 // The public-key known answers above pin `from_scalar` and `public()`; they
 // say nothing about `dh`. A `dh` that ignored both the key and the peer and
 // returned one constant survived every test in this file and the whole
-// `cargo test --all-features` run (independent review of the X25519 slice,
-// measured on X25519 and X448): both ends of a handshake derive the same
-// constant, so every handshake still completes. Each test below runs the
-// exact path a handshake takes with the static — `Identity::open()`, then
+// `cargo test --all-features` run (found by an independent review, measured
+// on X25519 and X448): both ends of a handshake derive the same constant,
+// so every handshake still completes. Each test below runs the exact path a
+// handshake takes with the static — `Identity::open()`, then
 // `DhProvider::<Curve>::dh` on the opened provider and key handle — and
 // asserts the published shared secret, so a constant other than `K` and a
 // wrong fixed private key both fail. Each then runs the same identity
 // against a second valid peer, its own public key, and asserts the result
 // is *not* `K`: a `dh` returning `K` whatever it is given passes the first
-// half and fails this one (working rule 9 — the degenerate provider must
-// violate the pin).
+// half and fails this one (the degenerate provider must violate the pin).
 
 /// `open()` the identity, parse `peer` as a public key on its curve, and
 /// return `DhProvider::dh(provider, key, peer)`'s bytes.
@@ -1084,11 +1055,11 @@ nist_order_boundary!(
     P521_ORDER
 );
 
-/// B2: the P-521 top-byte mask belongs to `generate` alone — *"No other
-/// transformation of the bytes"*, and from_scalar *"returns InvalidScalar
-/// for an invalid encoding"*. `[0x11; 66]` is ≥ 2⁵²⁸ > n, so it is
-/// invalid; a from_scalar that applied generate's mask would silently turn
-/// it into the valid `0x01 ‖ 0x11…` and accept it.
+/// B2: the P-521 top-byte mask belongs to `generate` alone: `from_scalar`
+/// makes no other transformation of the bytes and returns `InvalidScalar`
+/// for an invalid encoding. `[0x11; 66]` is ≥ 2⁵²⁸ > n, so it is invalid; a
+/// from_scalar that applied generate's mask would silently turn it into the
+/// valid `0x01 ‖ 0x11…` and accept it.
 #[test]
 fn p521_from_scalar_does_not_apply_generates_mask() {
     assert!(
@@ -1106,9 +1077,9 @@ fn p521_from_scalar_does_not_apply_generates_mask() {
     );
 }
 
-/// B2: *"X448 accepts every 56-byte string"* — including zero and
-/// all-ones, which RFC 7748's clamp turns into scalars — and distinct
-/// strings give distinct keys (so "accepts" is not "ignores").
+/// B2: X448 accepts every 56-byte string, including zero and all-ones,
+/// which RFC 7748's clamp turns into scalars — and distinct strings give
+/// distinct keys (so "accepts" is not "ignores").
 #[test]
 fn x448_from_scalar_accepts_every_56_byte_string() {
     let mut keys = Vec::new();
@@ -1124,12 +1095,12 @@ fn x448_from_scalar_accepts_every_56_byte_string() {
     assert_ne!(keys[0], keys[2]);
 }
 
-/// The X25519 slice's contract C2: *"every 32-byte string accepted, the
-/// all-zero string included, clamped by hiss at use, as X448"* — including
-/// all-ones, which the clamp also turns into a scalar — and distinct
-/// strings give distinct keys (so "accepts" is not "ignores"). Zero and
-/// all-ones are the two strings a NIST-style validity check rejects, so a
-/// stub that borrowed the NIST import shape fails the first half.
+/// X25519 `from_scalar` accepts every 32-byte string, the all-zero string
+/// included, clamped by hiss at use as on X448 — including all-ones, which
+/// the clamp also turns into a scalar — and distinct strings give distinct
+/// keys (so "accepts" is not "ignores"). Zero and all-ones are the two
+/// strings a NIST-style validity check rejects, so a stub that borrowed the
+/// NIST import shape fails the first half.
 #[test]
 fn x25519_from_scalar_accepts_every_32_byte_string() {
     let mut keys = Vec::new();
@@ -1140,7 +1111,7 @@ fn x25519_from_scalar_accepts_every_32_byte_string() {
     ] {
         let id =
             SoftwareIdentity::<X25519Suite>::from_scalar(scalar, ChaCha20Rng::from_seed([0; 32]))
-                .unwrap_or_else(|e| panic!("C2: X25519 rejected {}: {e}", to_hex(&scalar)));
+                .unwrap_or_else(|e| panic!("X25519 rejected {}: {e}", to_hex(&scalar)));
         assert_eq!(id.public_static().as_ref().len(), 32);
         keys.push(id.public_static().as_ref().to_vec());
     }
@@ -1150,38 +1121,35 @@ fn x25519_from_scalar_accepts_every_32_byte_string() {
     assert_eq!(
         to_hex(&keys[2]),
         RFC7748_X25519_ALICE_PK,
-        "C2: the accepted bytes are the key"
+        "the accepted bytes are the key"
     );
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// A. 5 — the P-256 regression pins (B1), computed at base b8e17e5
+// A. 5 — the P-256 regression pins (B1)
 // ══════════════════════════════════════════════════════════════════════
 //
 // The point of every literal below: the curve-generic refactor must not
 // change which bytes of the RNG stream become the P-256 static key, or the
 // first handshake ephemeral. These literals were produced by the P-256-only
-// `SoftwareIdentity` of `b8e17e5` (the released-dependency baseline, where
-// `src/identity.rs` still bounds it `Handshake<Curve = P256>`), before any
-// implementation work — measured on that `src/` built against the
-// temporary local-hiss patch, which changes no slither source.
+// `SoftwareIdentity` as it was before the curve-generic refactor, and
+// measured on that code.
 
 /// The seed every A.5 pin is drawn from.
 const PIN_SEED: [u8; 32] = [0x5A; 32];
 
 /// B1: the static public key of
-/// `SoftwareIdentity::<ReferenceSuite>::generate(ChaCha20Rng::from_seed([0x5A; 32]))`
-/// at base b8e17e5.
+/// `SoftwareIdentity::<ReferenceSuite>::generate(ChaCha20Rng::from_seed([0x5A;
+/// 32]))`.
 const P256_GENERATE_PIN: &str = "041a9fb8e17a0222a6c9b89d1cf8adca8868b3e80d5020c0c526ac891dd101cfd1c11109fc312866aef469e639f223f23200c7dceb3e7ec0f6eb88393d17f318e8";
 
-/// B1: the public key of `from_scalar([0x01, 0x02, …, 0x20])` at base
-/// b8e17e5.
+/// B1: the public key of `from_scalar([0x01, 0x02, …, 0x20])`.
 const P256_FROM_SCALAR_PIN: &str = "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354";
 
-/// B1: the ephemeral public key (msg1's first 65 bytes, packet bytes
-/// `[6, 71)`) of the first HandshakeInit an endpoint on
-/// `SoftwareIdentity::<ReferenceSuite>::generate(ChaCha20Rng::from_seed([0x5A; 32]))`
-/// emits, at base b8e17e5.
+/// B1: the ephemeral public key (msg1's first 65 bytes, packet bytes `[6,
+/// 71)`) of the first HandshakeInit an endpoint on
+/// `SoftwareIdentity::<ReferenceSuite>::generate(ChaCha20Rng::from_seed([0x5A;
+/// 32]))` emits.
 const P256_FIRST_EPHEMERAL_PIN: &str = "04caf66a65752778ac744c4e0c05bd20fae5d8a719759cd6d1088730b57817714f1976370c1f1f6b480e585749d6c0742b2b9fb7211769d5add4da210edf01f53f";
 
 fn counting_scalar() -> [u8; 32] {
@@ -1213,11 +1181,11 @@ fn p256_from_scalar_public_key_is_pinned() {
     assert_eq!(to_hex(id.public_static().as_ref()), P256_FROM_SCALAR_PIN);
 }
 
-/// B1: *"generate(rng) … leaves rng in the same state; open() draws one
-/// 32-byte sub-seed per call exactly as before."* Measured on the
-/// ChaCha20 word position (32-bit words): 8 after generate (one 32-byte
-/// draw), +8 per open(). A refactor that drew a wider secret, added a draw,
-/// or changed the sub-seed width moves these.
+/// B1: `generate(rng)` leaves the RNG in the same state as before, and
+/// `open()` draws one 32-byte sub-seed per call. Measured on the ChaCha20
+/// word position (32-bit words): 8 after generate (one 32-byte draw), +8
+/// per open(). A refactor that drew a wider secret, added a draw, or
+/// changed the sub-seed width moves these.
 #[test]
 fn p256_rng_consumption_is_pinned() {
     let mut r = ChaCha20Rng::from_seed(PIN_SEED);
@@ -1322,12 +1290,11 @@ async fn p256_first_initiation_ephemeral_is_pinned() {
 // A. 5b — the X25519 static and first ephemeral, reconstructed from hiss
 // ══════════════════════════════════════════════════════════════════════
 //
-// The X25519 slice's contract C2: `generate_ephemeral`, `generate_static`
-// and `dh` delegate 1:1 to the provider's inner `EphemeralOnly`, exactly as
-// X448's do, and nothing else about the identity changes. These literals
-// are therefore *not* regression pins measured from slither (there was no
-// X25519 slither to measure): each was computed twice, independently, by
-// the X25519 test author before any implementation existed —
+// `generate_ephemeral`, `generate_static` and `dh` delegate 1:1 to the
+// provider's inner `EphemeralOnly`, exactly as X448's do, and nothing else
+// about the identity changes. These literals are therefore *not* regression
+// pins measured from slither: each was computed twice, independently,
+// without slither —
 //
 // 1. by a scratch program over **hiss 0.5.3's public API and rand_chacha
 //    0.10 only** (no slither): the static is
@@ -1338,8 +1305,8 @@ async fn p256_first_initiation_ephemeral_is_pinned() {
 //    `tests/spec_provider_seam.rs`'s X448 literals byte for byte;
 // 2. by a from-scratch Python ChaCha20 block function (RFC 8439 layout with
 //    a 64-bit counter and zero nonce, as rand_chacha) and an RFC 7748
-//    Montgomery ladder (which passes §6.1's vector), sharing no code with
-//    hiss or rand_chacha.
+//    Montgomery ladder (which passes the RFC 7748 §6.1 vector), sharing no
+//    code with hiss or rand_chacha.
 //
 // Both agree byte for byte. The test also reconstructs the ephemeral live
 // from hiss, so a hiss change that moves the literal is told apart from a
@@ -1378,7 +1345,7 @@ async fn x25519_first_initiation_ephemeral_follows_the_sub_seed() {
         assert_eq!(
             to_hex(id.public_static().as_ref()),
             X25519_GENERATE_PIN,
-            "C2/B2: the X25519 static is not X25519(first 32 bytes of the stream)"
+            "B2: the X25519 static is not X25519(first 32 bytes of the stream)"
         );
         let ep = Endpoint::builder()
             .identity(id)
@@ -1398,12 +1365,12 @@ async fn x25519_first_initiation_ephemeral_follows_the_sub_seed() {
 
         let inits = packets_from(&tap, 0x01, a_addr);
         assert!(!inits.is_empty(), "fixture: no HandshakeInit was emitted");
-        assert_eq!(inits[0].bytes.len(), 130, "C2: X25519's INIT_PACKET_LEN");
+        assert_eq!(inits[0].bytes.len(), 130, "X25519's INIT_PACKET_LEN");
         let eph = &inits[0].bytes[6..6 + 32];
         assert_eq!(
             to_hex(eph),
             X25519_FIRST_EPHEMERAL_PIN,
-            "C2: the first X25519 ephemeral is not the literal"
+            "the first X25519 ephemeral is not the literal"
         );
 
         // Live reconstruction from hiss.
@@ -1420,7 +1387,7 @@ async fn x25519_first_initiation_ephemeral_follows_the_sub_seed() {
         assert_eq!(
             to_hex(eph),
             to_hex(e_pub.as_ref()),
-            "C2: the first ephemeral is no longer EphemeralOnly(ChaCha20(second 32 bytes))"
+            "the first ephemeral is no longer EphemeralOnly(ChaCha20(second 32 bytes))"
         );
         drop(dial);
     })
@@ -1434,9 +1401,9 @@ async fn x25519_first_initiation_ephemeral_follows_the_sub_seed() {
 /// Virtual-time budget for something that must (or must not) resolve.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// §4.1, computed here from the spec text rather than imported:
-/// `key = BLAKE2b-256(b"slither mac1" ‖ recipient_static_canonical)`,
-/// `mac1 = keyed-BLAKE2b-128(key, all packet bytes preceding the tag)`.
+/// mac1 (MAC-1), computed here from the specification rather than imported:
+/// `key = BLAKE2b-256(b"slither mac1" ‖ recipient_static_canonical)`, `mac1
+/// = keyed-BLAKE2b-128(key, all packet bytes preceding the tag)`.
 fn mac1(recipient_static: &[u8], preimage: &[u8]) -> [u8; 16] {
     let key: [u8; 32] = Blake2b::<256>::new()
         .update(b"slither mac1")
@@ -1467,15 +1434,15 @@ fn remac(mut packet: Vec<u8>, recipient_static: &[u8]) -> Vec<u8> {
 ///    `INIT_PACKET_LEN`, ≠ B's). It dials with a **decoy** A-curve key: B's
 ///    real static is not even expressible in A's key type — the type-level
 ///    shadow of "no suite on the wire".
-/// 2. That packet is re-sent from a raw socket **with its mac1 re-keyed
-///    for B's real static**, so mac1 alone would pass it. B must still
-///    mint no `Intro`, transmit nothing and spend 0 DH: only the length
-///    gate (§3.1, *"exact for handshakes"*) is left to drop it. A build
+/// 2. That packet is re-sent from a raw socket **with its mac1 re-keyed for
+///    B's real static**, so mac1 alone would pass it. B must still mint no
+///    `Intro`, transmit nothing and spend 0 DH: only the length gate
+///    (handshake lengths are exact, PKT-7) is left to drop it. A build
 ///    without an exact length gate queues it here.
-/// 3. **Positive control** (working rule 9): the same header, padded to
-///    B's own `INIT_PACKET_LEN` and mac1-keyed the same way, **is**
-///    queued — at 0 DH (§6.1 stage 0). Without this, steps 1–2 pass for
-///    free on a fixture whose raw socket never reaches B.
+/// 3. **Positive control**: the same header, padded to B's own
+///    `INIT_PACKET_LEN` and mac1-keyed the same way, **is** queued, at 0
+///    DH. Without this, steps 1–2 pass for free on a fixture whose raw
+///    socket never reaches B.
 macro_rules! cross_curve_length_gate {
     ($name:ident, $A:ty, $a_init:literal, $B:ty, $b_init:literal) => {
         #[tokio::test(start_paused = true)]
@@ -1517,11 +1484,7 @@ macro_rules! cross_curve_length_gate {
                     inits[0].dst, b_addr,
                     "fixture: the initiation was not aimed at B"
                 );
-                assert_eq!(
-                    inits[0].bytes.len(),
-                    $a_init,
-                    "§2.3: suite A's INIT_PACKET_LEN"
-                );
+                assert_eq!(inits[0].bytes.len(), $a_init, "suite A's INIT_PACKET_LEN");
                 assert_ne!(
                     $a_init, $b_init,
                     "fixture: the pair must differ in curve length"
@@ -1537,20 +1500,16 @@ macro_rules! cross_curve_length_gate {
                 let queued = tokio::time::timeout(PATIENCE, b_ep.accept()).await;
                 assert!(
                     queued.is_err(),
-                    "§2.2/§3.1: a {}-byte initiation reached a responder whose \
+                    "a {}-byte initiation reached a responder whose \
                      INIT_PACKET_LEN is {} — the length gate is exact for handshakes, \
                      and a cross-curve packet must die there, before the queue",
                     $a_init,
                     $b_init
                 );
-                assert_eq!(
-                    b_dhs.get(),
-                    0,
-                    "§6.1/§2.2: a cross-curve initiation costs 0 DH"
-                );
+                assert_eq!(b_dhs.get(), 0, "a cross-curve initiation costs 0 DH");
                 assert!(
                     tap.snapshot().iter().all(|s| s.src != b_addr),
-                    "§2.2: a mismatched-suite packet dies silently — B transmitted"
+                    "a mismatched-suite packet dies silently — B transmitted"
                 );
 
                 // ── 3. positive control: B's own length is queued ───────
@@ -1567,7 +1526,7 @@ macro_rules! cross_curve_length_gate {
                     )
                     .expect("accept queue open");
                 assert_eq!(intro.source(), raw_addr);
-                assert_eq!(b_dhs.get(), 0, "§6.1: an Intro is 0 DH");
+                assert_eq!(b_dhs.get(), 0, "an Intro is 0 DH");
             })
             .await;
         }
@@ -1651,14 +1610,14 @@ cross_curve_length_gate!(
 
 /// `CountingIdentity::<S>::seeded(seed)` is a `SoftwareIdentity` drawn from
 /// `seed`: two seeds give two statics, one seed twice gives one. Every
-/// cross-curve story above builds its responder and its decoy from
-/// different seeds and relies on the two keys differing.
+/// cross-curve test above builds its responder and its decoy from different
+/// seeds and relies on the two keys differing.
 ///
 /// Broken builds: a counting identity whose static is derived from a
 /// constant (every seed yields one key — the `assert_ne!` fires; a decoy
-/// dial would then name the responder's real key and the fail-closed
-/// stories would stop measuring a mismatch), or one that draws its static
-/// from OS entropy (the `assert_eq!` fires).
+/// dial would then name the responder's real key and the fail-closed tests
+/// would stop measuring a mismatch), or one that draws its static from OS
+/// entropy (the `assert_eq!` fires).
 macro_rules! counting_identity_seed_reaches_the_static {
     ($name:ident, $S:ty) => {
         #[test]
@@ -1709,8 +1668,8 @@ counting_identity_seed_reaches_the_static!(
 /// msg2, but one the length gate and mac1 cannot tell from one.
 fn forged_resp(init: &[u8], len: usize, recipient_static: &[u8]) -> Vec<u8> {
     let mut p = vec![0u8; len];
-    p[0] = 0x02; // §3.1: HandshakeResp
-    p[1] = 0x01; // §3.1: VERSION
+    p[0] = 0x02; // HandshakeResp
+    p[1] = 0x01; // VERSION
     p[2..6].copy_from_slice(&[0x5E, 0x4D, 0x3C, 0x2B]); // our (forged) sender index
     p[6..10].copy_from_slice(&init[2..6]); // receiver index = the dial's sender index
     ChaCha20Rng::from_seed([0x9F; 32]).fill_bytes(&mut p[10..len - 16]);
@@ -1718,22 +1677,21 @@ fn forged_resp(init: &[u8], len: usize, recipient_static: &[u8]) -> Vec<u8> {
 }
 
 /// **An X448 dial is untouched by a P-521-length HandshakeResp that is
-/// otherwise as good as a forger can make it** — right type, right
-/// version, the dial's own sender index as receiver index, mac1 keyed for
-/// the initiator's static, sent from the address the dial targets. Only
-/// the length (175, P-521's `RESP_PACKET_LEN`, against X448's 98) is
-/// wrong, so §3.1's exact length gate is the only thing left to drop it:
-/// the dial stays pending and the initiator spends **0 DH** on it.
+/// otherwise as good as a forger can make it** — right type, right version,
+/// the dial's own sender index as receiver index, mac1 keyed for the
+/// initiator's static, sent from the address the dial targets. Only the
+/// length (175, P-521's `RESP_PACKET_LEN`, against X448's 98) is wrong, so
+/// the exact length gate is the only thing left to drop it: the dial stays
+/// pending and the initiator spends **0 DH** on it.
 ///
-/// **Positive control** (working rule 9): the same injection at X448's own
-/// length, 98, is *processed* — it passes the length gate and mac1, the
-/// index lookup finds the pending, and the initiator runs msg2's `ee` and
-/// `se` before the AEAD open fails on the filler: **+2 DH**, measured.
-/// That is the observable that separates "dropped at the gate" from
-/// "never arrived": without it the negative half passes for free on a
-/// fabric whose raw socket does not reach the initiator. The dial
-/// survives the failed open too (§6.1: a forgery cannot kill a pending),
-/// measured below rather than assumed.
+/// **Positive control**: the same injection at X448's own length, 98, is
+/// *processed* — it passes the length gate and mac1, the index lookup finds
+/// the pending, and the initiator runs msg2's `ee` and `se` before the AEAD
+/// open fails on the filler: **+2 DH**, measured. That is the observable
+/// that separates "dropped at the gate" from "never arrived": without it
+/// the negative half passes for free on a fabric whose raw socket does not
+/// reach the initiator. The dial survives the failed open too (a forgery
+/// cannot kill a pending dial), measured below rather than assumed.
 ///
 /// Broken builds, measured by mutation rather than argued:
 ///
@@ -1773,7 +1731,7 @@ async fn x448_dial_ignores_a_p521_length_handshake_resp_at_0_dh() {
         settle().await;
         let inits = packets_from(&tap, 0x01, a_addr);
         assert_eq!(inits.len(), 1, "fixture: one initiation, no retransmit yet");
-        assert_eq!(inits[0].bytes.len(), 178, "§2.3: X448's INIT_PACKET_LEN");
+        assert_eq!(inits[0].bytes.len(), 178, "X448's INIT_PACKET_LEN");
         assert!(
             tokio::time::timeout(Duration::ZERO, &mut dial)
                 .await
@@ -1789,14 +1747,14 @@ async fn x448_dial_ignores_a_p521_length_handshake_resp_at_0_dh() {
         assert_eq!(
             a_dhs.get(),
             before,
-            "§2.2/§3.1: a 175-byte HandshakeResp at an X448 initiator (RESP 98) \
+            "a 175-byte HandshakeResp at an X448 initiator (RESP 98) \
              must die at the exact length gate, before any DH"
         );
         assert!(
             tokio::time::timeout(Duration::ZERO, &mut dial)
                 .await
                 .is_err(),
-            "§2.2: a foreign-curve response must not resolve the dial"
+            "a foreign-curve response must not resolve the dial"
         );
 
         // ── positive control: X448's own length is processed ────────────
@@ -1814,7 +1772,7 @@ async fn x448_dial_ignores_a_p521_length_handshake_resp_at_0_dh() {
             tokio::time::timeout(Duration::ZERO, &mut dial)
                 .await
                 .is_err(),
-            "§6.1: an unopenable msg2 is a silent drop; the dial stays pending"
+            "an unopenable msg2 is a silent drop; the dial stays pending"
         );
         assert!(
             tap.snapshot()

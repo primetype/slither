@@ -1,4 +1,4 @@
-//! Acceptance tests for checked monotonic-deadline arithmetic (ruling 284).
+//! Acceptance tests for checked monotonic-deadline arithmetic.
 //!
 //! These tests deliberately manufacture the last future [`Instant`] this
 //! platform can represent.  They never sleep: the clock horizon is found

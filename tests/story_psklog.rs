@@ -2,11 +2,8 @@
 //! the connection fails, and the **responder** logs it, once, through the
 //! public API, on tokio's paused clock.
 //!
-//! The maintainer's instruction, as ruling 314 records it: a PSK rotated on
-//! the initiator's side and not yet on the responder's makes the connection
-//! fail, and the responder logs it at `tracing` error or warning level. The
-//! line's shape pinned here is the build's working call, provisional, not
-//! his decision: `target: "slither::policy"`, `event = "psk_tag_failure"`,
+//! The responder logs the failure at `tracing` warning level. The line's
+//! shape pinned here: `target: "slither::policy"`, `event = "psk_tag_failure"`,
 //! `WARN`, `route = "staged"` for the application's `authenticate_with`,
 //! `src` the message 1's source address, `claimed` the first 8 bytes of the
 //! claimed static in hex then `..(N bytes)`.
@@ -54,7 +51,7 @@ struct Node {
 }
 
 impl Node {
-    /// Must be called inside a `LocalSet` (§16.3: `spawn_local`).
+    /// Must be called inside a `LocalSet` (it uses `spawn_local`).
     fn spawn(net: &Network, seed: u8, addr: SocketAddr) -> Node {
         let id: Id = CountingIdentity::seeded([seed; 32]);
         let pk = *Identity::public_static(&id);

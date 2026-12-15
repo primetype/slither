@@ -1,19 +1,18 @@
 //! KEM golden-wire vectors: one seeded handshake per pattern and parameter
-//! set on AES-256-GCM with SHA-512 (ruling 288: *"the KEM test vectors use
-//! AES-256-GCM with SHA-512"*), from the first `INIT_FRAG` to the first
-//! application record each way, driven from public items on the paused
-//! clock.
+//! set on AES-256-GCM with SHA-512 (the suite the KEM test vectors use),
+//! from the first `INIT_FRAG` to the first application record each way,
+//! driven from public items on the paused clock.
 //!
 //! # Two kinds of expected value, kept apart
 //!
-//! **Derived from SPEC.md's text, in this file** (the provenance rule of
-//! `src/packet/golden_vectors.rs`: never read back from the code): every
-//! fragment's header (§3.6: type, version, `sender_index`,
-//! `receiver_index`, `frag_index`), every chunk length (§3.6's near-equal
-//! split), every fragment's mac1 recomputed here with BLAKE2b keyed on the
-//! recipient's encapsulation key (§4.1: the responder's on an `INIT_FRAG`,
-//! the initiator's on a `RESP_FRAG`), and the reassembled message lengths
-//! (§2.3). These bytes are checked, not snapshot.
+//! **Derived from the specification's text, in this file** (the provenance
+//! rule of `src/packet/golden_vectors.rs`: never read back from the code):
+//! every fragment's header (type, version, `sender_index`, `receiver_index`,
+//! `frag_index`), every chunk length (the near-equal split), every
+//! fragment's mac1 recomputed here with BLAKE2b keyed on the recipient's
+//! encapsulation key (the responder's on an `INIT_FRAG`, the initiator's on
+//! a `RESP_FRAG`), and the reassembled message lengths. These bytes are
+//! checked, not snapshot.
 //!
 //! **Snapshot: a regression lock, not a vector.** The Noise message bytes
 //! inside the chunks, the indices' values and the Data packets are a
@@ -41,8 +40,8 @@
 //!
 //! # What an outside implementation could cross-check
 //!
-//! The framing and mac1, from SPEC.md alone, as this file does. The Noise
-//! bytes only by replaying the same coins, prologue (`b"slither\x01"`) and
+//! The framing and mac1, from the specification alone, as this file does.
+//! The Noise bytes only by replaying the same coins, prologue (`b"slither\x01"`) and
 //! payload, which needs slither's sub-seed derivation: no outside vector
 //! carries slither's prologue today.
 //!
@@ -84,30 +83,31 @@ mod psk1024 {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// SPEC.md, written out
+// The specification's constants, written out
 // ═══════════════════════════════════════════════════════════════════════
 
-/// §3.1.
+/// The version byte.
 const VERSION: u8 = 0x01;
 const PKT_DATA: u8 = 0x03;
 const PKT_INIT_FRAG: u8 = 0x06;
 const PKT_RESP_FRAG: u8 = 0x07;
-/// §3.6: header lengths; §4.1: `MAC1_LEN`.
+/// Fragment header lengths, and the mac1 length.
 const INIT_FRAG_HEADER: usize = 7;
 const RESP_FRAG_HEADER: usize = 11;
 const MAC1: usize = 16;
-/// §3.5.
+/// The largest datagram.
 const MAX_DATAGRAM: usize = 1200;
 
-/// §3.6's split: `len mod n` chunks of `⌈len / n⌉` first, then `⌊len / n⌋`,
-/// `n` the fewest that fit `MAX_DATAGRAM` with `overhead`. Chunk lengths.
+/// The fragment split: `len mod n` chunks of `⌈len / n⌉` first, then
+/// `⌊len / n⌋`, `n` the fewest that fit `MAX_DATAGRAM` with `overhead`.
+/// Chunk lengths.
 fn split(len: usize, overhead: usize) -> Vec<usize> {
     let n = len.div_ceil(MAX_DATAGRAM - overhead);
     let (base, extra) = (len / n, len % n);
     (0..n).map(|i| base + usize::from(i < extra)).collect()
 }
 
-/// §4.1: `key = BLAKE2b-256(b"slither mac1" ‖ recipient_static)`,
+/// `key = BLAKE2b-256(b"slither mac1" ‖ recipient_static)`,
 /// `mac1 = keyed-BLAKE2b-128(key, preimage)`, both plain.
 fn mac1(recipient_static: &[u8], preimage: &[u8]) -> [u8; MAC1] {
     let key: [u8; 32] = Blake2b::<256>::new()
@@ -265,8 +265,8 @@ where
         .block_on(LocalSet::new().run_until(exchange::<I>(seed_a)))
 }
 
-/// The framing of `trace` against SPEC.md, independently of the code:
-/// headers, chunk lengths, mac1 per fragment, reassembled lengths.
+/// The framing of `trace` against the specification, independently of the
+/// code: headers, chunk lengths, mac1 per fragment, reassembled lengths.
 fn check_framing<I: Golden>(name: &str, trace: &Trace, pk_a: &[u8], pk_b: &[u8]) {
     let msg1 = <I::Suite as Channel>::MSG1_LEN;
     let msg2 = <I::Suite as Channel>::MSG2_LEN;
@@ -277,7 +277,7 @@ fn check_framing<I: Golden>(name: &str, trace: &Trace, pk_a: &[u8], pk_b: &[u8])
     let from_b: Vec<&Vec<u8>> = trace.iter().filter(|t| !t.0).map(|t| &t.1).collect();
 
     let sender_a = &from_a[0][2..6];
-    assert_ne!(sender_a, [0; 4], "{name}: §17.3: a nonzero sender_index");
+    assert_ne!(sender_a, [0; 4], "{name}: a nonzero sender_index");
     let mut m1 = 0;
     for (i, f) in from_a[..n].iter().enumerate() {
         assert_eq!(
@@ -300,7 +300,7 @@ fn check_framing<I: Golden>(name: &str, trace: &Trace, pk_a: &[u8], pk_b: &[u8])
     assert_eq!(m1, msg1, "{name}: the chunks reassemble message 1");
 
     let sender_b = &from_b[0][2..6];
-    assert_ne!(sender_b, [0; 4], "{name}: §17.3: a nonzero sender_index");
+    assert_ne!(sender_b, [0; 4], "{name}: a nonzero sender_index");
     let mut m2 = 0;
     for (i, f) in from_b[..r].iter().enumerate() {
         assert_eq!(

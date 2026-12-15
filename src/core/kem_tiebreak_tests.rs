@@ -1,11 +1,16 @@
 //! KEM simultaneous open and replacement at the endpoint core: the
 //! tie-break and every replacement act at the inbound session's
-//! **confirmation**, never on its claim (ruling 294's RD4 to RD8; ruling
-//! 298's guard check on the internal route; ruling 299's answer-order
-//! discards; ruling 293's eager-read fault; ruling 296's endings).
+//! **confirmation**, never on its claim. Also covered: the guard check on
+//! the internal route, the discards that depend on answer order, the
+//! fault of an eager read, and how each ending is handled.
 //!
-//! Acceptance tests written apart from the code they test, from the
-//! rulings and the slice's build contract alone.
+//! Three rules recur under short labels (also in the test names and in
+//! `kem_rd5_discard` and `kem_rd6_clear_row`): RD4 is the winner's refusal
+//! to answer a message 1 that claims a static it is dialling, RD5 discards
+//! the sessions answered for a peer when our current attempt reads a
+//! message 2 from that peer, and RD6 acts at confirmation (the discards by
+//! answer order, the replacement or cancel). The sections carry labels
+//! (T3, N2 ...) that refer to each other within this file.
 //!
 //! # How they drive
 //!
@@ -1983,9 +1988,9 @@ fn rd5_ignores_a_message2_that_does_not_read() {
 // N8 (pqIKpsk1 only)
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Pins a working call that awaits the maintainer's answer, not a decision
-/// of his: the session L answered under the first dial's PSK confirms into
-/// a later dial whatever that dial's PSK.
+/// Pins current behaviour that is not specified: the session L answered
+/// under the first dial's PSK confirms into a later dial whatever that
+/// dial's PSK.
 #[test]
 fn a_later_dial_receives_the_kept_session_whatever_its_psk() {
     type S = k1024p::Suite;
@@ -2157,7 +2162,7 @@ fn an_internal_session_confirming_after_our_ack_replaces_our_connection() {
 /// hold, fails message 1's tail tag under the dial's PSK. It is not
 /// answered, and the dial, its attempt, its retry schedule and its
 /// PENDING row stay exactly as they were: a claim writes nothing and
-/// cancels nothing (rulings 294 and 298).
+/// cancels nothing.
 #[test]
 fn a_claim_failing_its_tail_tag_leaves_the_dial_pending() {
     type S = k1024p::Suite;
@@ -2376,8 +2381,8 @@ fn rd4_stale_at_the_final_verb_ends_the_chain() {
 /// the same bytes again (a network duplicate) refresh the entry without a
 /// second surfacing and add one; the dialler's retry, fresh bytes from the
 /// same source, replaces the entry's bytes and the count starts again at
-/// 1 (ruling 293: "When §6.3 replaces the entry's bytes with a newer
-/// same-source initiation, the count resets, as for a new entry").
+/// 1: a newer same-source initiation replaces the entry's bytes, so the
+/// count resets, as for a new entry.
 fn eager_fault_count_same_and_newer_bytes<S: Fx>() {
     let t0 = Instant::now();
     let mut a = Node::<S>::new(t0, [3; 32], [4; 32], addr(2), Config::default());

@@ -1,32 +1,26 @@
-//! Acceptance tests for **ruling 302's endpoint-wide token bucket** on
-//! inbound message 1s (slice S3, T1–T14 of its contract).
+//! Acceptance tests for the endpoint-wide token bucket on inbound message 1s.
 //!
-//! # Authorship (CLAUDE.md working rule 6)
-//!
-//! Written blind, from the slice contract's decisions, item signatures and
-//! acceptance list alone, against the tree before the slice. The author has
-//! not read the implementation. The fixtures below are this file's own: the
-//! fixtures of `src/core/endpoint/tests.rs` and `src/core/tests.rs` are
-//! private to their modules, and no code is shared.
+//! The fixtures below are this file's own: the fixtures of
+//! `src/core/endpoint/tests.rs` and `src/core/tests.rs` are private to their
+//! modules, and no code is shared.
 //!
 //! # What is driven
 //!
 //! The core [`Endpoint`] only: `handle_datagram`, `poll_output` drained to
-//! the terminal `Timeout` (§16.4), `next_deadline`, `handle_timeout`, the
+//! the terminal `Timeout`, `next_deadline`, `handle_timeout`, the
 //! dial and staged verbs, and the two crate-private bucket functions
 //! `charge_message1` and `intro_rate_drops`. Never the bucket struct itself:
 //! a test of the struct would pass a build that keyed one bucket per source
 //! in the endpoint. Time is a base `Instant` plus arithmetic; nothing here
 //! sleeps and the core reads no clock.
 //!
-//! # Working rule 9, applied
+//! # How the tests are shaped
 //!
-//! Every test names, in its doc comment, the broken build it separates.
-//! Every count is a literal (16, 48, 116 ...), never derived from the
-//! constants under test (ruling 271's valve-pin lesson), except where a
-//! test asserts the constant itself. Where an upper bound would pass a
-//! degenerate build for free, the test also asserts the side that build
-//! fails.
+//! Every test names, in its doc comment, the broken build it separates. Every
+//! count is a literal (16, 48, 116 ...), never derived from the constants under
+//! test, except where a test asserts the constant itself. Where an upper bound
+//! would pass a degenerate build for free, the test also asserts the side that
+//! build fails.
 
 #![allow(clippy::items_after_statements)]
 
@@ -55,8 +49,8 @@ type Pk = PublicKeyOf<Id>;
 const KEY_B: u8 = 0x22;
 /// The third party that mints REAL message 1s.
 const KEY_C: u8 = 0x5B;
-/// An identity nobody runs: its static keys the wrong mac1 (T6) and stands
-/// in for a dialled remote (T2 (b)).
+/// An identity nobody runs: its static keys the wrong mac1 and stands
+/// in for a dialled remote.
 const KEY_OTHER: u8 = 0x44;
 
 /// INTRO_TTL's 15 s, as a literal: the deadline a parked entry carries.
@@ -123,7 +117,7 @@ impl Ep {
         Self::new(now, config, KEY_B, 0x02, own_addr(2))
     }
 
-    /// §16.4's drain contract, mechanised.
+    /// Drain to the terminal `Timeout`.
     fn drain(&mut self) -> Drained {
         let mut d = Drained::default();
         for _ in 0..100_000 {
@@ -135,7 +129,7 @@ impl Ep {
                 other => d.outs.push(other),
             }
         }
-        panic!("poll_output() did not reach the terminal Timeout (§16.4)");
+        panic!("poll_output() did not reach the terminal Timeout");
     }
 
     fn feed(&mut self, now: Instant, src: SocketAddr, dgram: &[u8]) -> Drained {
@@ -163,7 +157,7 @@ fn unlimited() -> Config {
         .with_intro_burst(u32::MAX)
 }
 
-/// One distinct IPv4 source per `n` (10.0.0.0/8, port 4000), so §6.3's
+/// One distinct IPv4 source per `n` (10.0.0.0/8, port 4000), so the stage-0 queue's
 /// per-source cap and same-address dedup never interfere.
 fn ip(n: u32) -> SocketAddr {
     assert!(n < 0x00FF_0000, "fixture: source space exhausted");
@@ -232,10 +226,10 @@ fn flood(e: &mut Ep, now: Instant, first: u32, count: u32) -> usize {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// T1–T14
+// Tests
 // ═══════════════════════════════════════════════════════════════════════
 
-/// **T1.** Refill is computed from the arrival's `now`; the bucket arms no
+/// Refill is computed from the arrival's `now`; the bucket arms no
 /// deadline.
 ///
 /// Broken: a timer-driven refill arms a deadline at t + 20 ms, so X's
@@ -297,7 +291,7 @@ fn bucket_refills_lazily_without_a_timer() {
     assert_eq!(x.drops(), 3);
 }
 
-/// **T2.** A flood of copies of one genuine message 1 costs the responder
+/// A flood of copies of one genuine message 1 costs the responder
 /// exactly burst static-key reads, parked or eager.
 ///
 /// Broken: no bucket reads 64 in (a) and 40 in (b); a bucket charged only
@@ -365,11 +359,12 @@ fn flood_reads_exactly_burst_on_a_dh_suite() {
     assert_eq!(u.drops(), 0);
 }
 
-/// **T3.** One source or many, the endpoint-wide bucket drains the same.
+/// One source or many, the endpoint-wide bucket drains the same.
 ///
-/// Broken: a bucket keyed on the source address or IP (§6.1's forbidden
-/// form) leaves Y at 0 drops and admits the genuine message on Y; no bucket
-/// reads 0 and 0, and the genuine message surfaces.
+/// Broken: a bucket keyed on the source address or IP (durable state keyed on
+/// an unauthenticated field, which AD-1(3) forbids) leaves Y at 0 drops and
+/// admits the genuine message on Y; no bucket reads 0 and 0, and the genuine
+/// message surfaces.
 #[test]
 fn spoofed_single_source_and_many_sources_drain_identically() {
     let t = Instant::now();
@@ -393,7 +388,7 @@ fn spoofed_single_source_and_many_sources_drain_identically() {
     assert_eq!(y.drops(), 25);
 }
 
-/// **T4.** The initiator's message 2 and its own outbound message 1 are not
+/// The initiator's message 2 and its own outbound message 1 are not
 /// charged: a dial completes on an empty bucket.
 ///
 /// Broken: charging the Resp arm drops message 2 on a's empty bucket (no
@@ -446,7 +441,7 @@ fn dial_completes_with_an_empty_bucket() {
     );
 }
 
-/// **T5.** The counter counts drops and only drops.
+/// The counter counts drops and only drops.
 ///
 /// Broken: a counter of admissions reads 16 after the first batch; one of
 /// all arrivals reads 25; one never incremented reads 0; one touched by
@@ -476,7 +471,7 @@ fn the_drop_counter_counts_drops_and_only_drops() {
     assert_eq!(e.drops(), 9, "a refilled admission is not a drop");
 }
 
-/// **T6.** A mac1-invalid message 1 is not charged: mac1 comes first.
+/// A mac1-invalid message 1 is not charged: mac1 comes first.
 ///
 /// Broken: charging before mac1 lets the 100 invalid messages empty the
 /// bucket; none of the 17 valid ones surfaces and the count is far above 1.
@@ -495,7 +490,7 @@ fn a_mac1_invalid_message_1_is_not_charged() {
     assert_eq!(e.drops(), 1);
 }
 
-/// **T7.** A datagram §3.1's classification drops is not charged.
+/// A datagram the packet gate drops at classification is not charged.
 ///
 /// Broken: a charge before classification (on every datagram, or on every
 /// 0x01-typed one) empties the bucket on the rejects; none of the 17
@@ -536,7 +531,7 @@ fn a_message_dropped_by_an_earlier_tier_is_not_charged() {
     assert_eq!(e.drops(), 1);
 }
 
-/// **T8.** The builder settings reach the core, with 1/7 s's rounding.
+/// The builder settings reach the core, with 1/7 s's rounding.
 ///
 /// Broken: settings not passed (defaults used) or rate and burst swapped in
 /// the wiring surface 5 at t; a builder ignoring its argument fails the
@@ -564,7 +559,7 @@ fn the_builder_settings_reach_the_core() {
     assert_eq!(e.drops(), 3);
 }
 
-/// **T9.** The provisional defaults: 50 per second, burst 16.
+/// The default settings: 50 per second, burst 16.
 ///
 /// Broken: swapped defaults (16/s, burst 50) surface 17 at t; any other
 /// default fails the literals; a `Default` impl that skips the two fields
@@ -586,7 +581,7 @@ fn the_defaults_are_50_per_second_and_burst_16() {
     assert_eq!(e.drops(), 2);
 }
 
-/// A tiny deterministic generator for T10 (c)'s schedules.
+/// A tiny deterministic generator for the randomised schedules below.
 struct XorShift(u64);
 
 impl XorShift {
@@ -600,15 +595,16 @@ impl XorShift {
     }
 }
 
-/// **T10.** Admissions over a window equal burst + rate × t, exactly when
+/// Admissions over a window equal burst + rate × t, exactly when
 /// offered at every instant, and never more.
 ///
 /// Broken: a refill that drops the fractional remainder (moves the refill
-/// instant to `now` when it credits) admits 111 in (b) while passing (a);
-/// no refill admits 16 in (a); a bucket without the burst cap, or one that
-/// banks credit while full, can break (c)'s bound (T11 is the named test);
-/// a counter of admissions breaks (c)'s last line; a bucket that never
-/// refills passes (c)'s upper bound but not its lower side.
+/// instant to `now` when it credits) admits 111 in (b) while passing (a); no
+/// refill admits 16 in (a); a bucket without the burst cap, or one that banks
+/// credit while full, can break (c)'s bound
+/// (`a_long_idle_never_fills_past_burst` names it); a counter of admissions
+/// breaks (c)'s last line; a bucket that never refills passes (c)'s upper bound
+/// but not its lower side.
 #[test]
 fn admissions_over_a_window_equal_burst_plus_rate_times_t() {
     let t = Instant::now();
@@ -683,7 +679,7 @@ fn admissions_over_a_window_equal_burst_plus_rate_times_t() {
     }
 }
 
-/// **T11.** A long idle never fills the bucket past its burst.
+/// A long idle never fills the bucket past its burst.
 ///
 /// Broken: refill without the cap admits all 40; a bucket that does not
 /// move its refill instant while full (banks idle time) admits more than 16
@@ -712,8 +708,8 @@ fn a_long_idle_never_fills_past_burst() {
     assert_eq!(f.drops(), 24);
 }
 
-/// **T12.** A dropped retransmit does not refresh its parked entry: the
-/// charge comes before §6.3's dedup.
+/// A dropped retransmit does not refresh its parked entry: the
+/// charge comes before the stage-0 queue's dedup.
 ///
 /// Broken: a charge after the dedup refreshes the entry to t + 25 s; so
 /// does no bucket.
@@ -742,7 +738,7 @@ fn a_dropped_retransmit_does_not_refresh_its_parked_entry() {
     );
 }
 
-/// **T13.** The staged verbs are never charged.
+/// The staged verbs are never charged.
 ///
 /// Broken: charging a staged verb fails it on the empty bucket or moves
 /// the count; refunding a token on accept admits the last INIT.
@@ -777,7 +773,7 @@ fn staged_verbs_are_never_charged() {
     assert_eq!(e.drops(), 2);
 }
 
-/// **T14.** The degenerate settings mean what they say.
+/// The degenerate settings mean what they say.
 ///
 /// Broken: a bucket treating 0 as "unlimited" fails (a) and (b); one
 /// without the burst cap fails (a); an overflow at `u32::MAX` panics or
@@ -815,7 +811,7 @@ fn degenerate_settings_burst_zero_and_rate_zero() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Added after the slice's mutation run (not written blind)
+// Tests added after a mutation run
 // ═══════════════════════════════════════════════════════════════════════
 //
 // Each test below kills one mutation that the whole suite let through:
@@ -823,7 +819,7 @@ fn degenerate_settings_burst_zero_and_rate_zero() {
 // mutation in a throwaway copy of the tree.
 
 /// The crossing message 1 of a simultaneous open is charged, and the token
-/// is not given back when it reaches §6.6's tie-break.
+/// is not given back when it reaches the tie-break.
 ///
 /// Broken: a refund on the tie-break path leaves the token for the forged
 /// INIT that follows, which then surfaces; every copy of a crossing message
@@ -904,7 +900,7 @@ impl Identity for FaultyIdentity {
 /// A message 1 parked after a local provider fault on the eager path keeps
 /// its charge.
 ///
-/// Broken: a refund when the eager read faults (ruling 72's park fallback)
+/// Broken: a refund when the eager read faults (the park fallback)
 /// leaves the token for the forged INIT that follows, which then surfaces.
 #[test]
 fn a_message_1_parked_after_a_local_fault_stays_charged() {
@@ -929,7 +925,7 @@ fn a_message_1_parked_after_a_local_fault_stays_charged() {
                 other => outs.push(other),
             }
         }
-        panic!("poll_output() did not reach the terminal Timeout (§16.4)");
+        panic!("poll_output() did not reach the terminal Timeout");
     };
     let intros = |outs: &[EndpointOutput<Suite>]| {
         outs.iter()
@@ -939,7 +935,7 @@ fn a_message_1_parked_after_a_local_fault_stays_charged() {
 
     // The dialled peer `h`: its address is hinted, so its message 1 takes
     // the eager path, and its static is a pending outbound remote, so a
-    // read that succeeded would route it to §6.6's tie-break and surface
+    // read that succeeded would route it to the tie-break and surface
     // nothing. An `IntroReady` therefore means the read faulted.
     let mut h = Ep::new(t, unlimited(), KEY_C, 0x03, own_addr(3));
     let (dial, _conn) = ep.mint_pending(t, h.addr, h.pk, ()).expect("dial h");
@@ -992,7 +988,7 @@ fn the_second_credit_counts_from_the_rounded_up_token_time() {
     assert_eq!(e.drops(), 1);
 }
 
-/// A drop emits no trace event (ruling 308, answer 3).
+/// A drop emits no trace event.
 ///
 /// Broken: an event per drop, at any level and on any target.
 #[test]

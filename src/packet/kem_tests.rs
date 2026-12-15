@@ -1,14 +1,15 @@
-//! Acceptance tests for the KEM wire family (rulings 288 and 289): the
-//! crate-private suite declarations, their derived sizes, the
-//! `INIT_FRAG`/`RESP_FRAG` fragment codec and the per-family pre-AEAD gate.
+//! Acceptance tests for the KEM wire family: the crate-private suite
+//! declarations, their derived sizes, the `INIT_FRAG`/`RESP_FRAG` fragment
+//! codec and the per-family pre-AEAD gate.
 //!
-//! Written from rulings 288 and 289, whose sentences the tests quote, not
-//! from the implementation. Every expected size, count, per-index length,
-//! offset, code and name below is a **literal** taken from the rulings;
-//! nothing is asserted against the formula the implementation uses to
-//! derive it. Where a value is also computed here (mac1's keyed BLAKE2b,
-//! the reassembled message), it is computed from primitives, never through
-//! the item under test.
+//! Every expected size, count, per-index length, offset, code and name below
+//! is a **literal**; nothing is asserted against the formula the
+//! implementation uses to derive it. Where a value is also computed here
+//! (mac1's keyed BLAKE2b, the reassembled message), it is computed from
+//! primitives, never through the item under test.
+//!
+//! The doc comments label the tests T1 to T21; the labels only let one
+//! comment refer to another test.
 //!
 //! Deterministic throughout: seeded `ChaCha20Rng` only, no clock, no sleep,
 //! no network, no file access beyond `include_str!`.
@@ -83,11 +84,11 @@ mod psk_1024_chacha_sha384 {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Ruling literals, per parameter set
+// Literals, per parameter set
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The parameter set's row of ruling 288 item 7 and ruling 289 item 4,
-/// written out as the rulings print it.
+/// The parameter set's row of sizes, counts and lengths, written out as
+/// literals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Set {
     MlKem768,
@@ -96,31 +97,31 @@ enum Set {
 
 /// One parameter set's literals.
 struct Row {
-    /// Canonical static (ML-KEM encapsulation key) length, 288 item 7.
+    /// Canonical static (ML-KEM encapsulation key) length.
     pk: usize,
-    /// ML-KEM ciphertext length, 288 item 7.
+    /// ML-KEM ciphertext length.
     ct: usize,
-    /// Noise message 1 length, 288 item 7.
+    /// Noise message 1 length.
     msg1: usize,
-    /// Noise message 2 length, 288 item 7.
+    /// Noise message 2 length.
     msg2: usize,
-    /// INIT_FRAG datagram length by frag_index, 289 item 4.
+    /// INIT_FRAG datagram length by frag_index.
     init_lens: &'static [usize],
-    /// RESP_FRAG datagram length by frag_index, 289 item 4.
+    /// RESP_FRAG datagram length by frag_index.
     resp_lens: &'static [usize],
-    /// INIT_FRAG chunk lengths by frag_index, 289 item 4.
+    /// INIT_FRAG chunk lengths by frag_index.
     init_chunks: &'static [usize],
-    /// RESP_FRAG chunk lengths by frag_index, 289 item 4.
+    /// RESP_FRAG chunk lengths by frag_index.
     resp_chunks: &'static [usize],
     /// Offset of each INIT_FRAG chunk within msg1.
     init_offsets: &'static [usize],
     /// Offset of each RESP_FRAG chunk within msg2.
     resp_offsets: &'static [usize],
-    /// Sum of the INIT_FRAG datagrams, 289 item 4.
+    /// Sum of the INIT_FRAG datagrams.
     init_total: usize,
-    /// Sum of the RESP_FRAG datagrams, 289 item 4.
+    /// Sum of the RESP_FRAG datagrams.
     resp_total: usize,
-    /// mac1 key preimage length, `MAC1_LABEL ‖ canonical static`, 289.
+    /// mac1 key preimage length, `MAC1_LABEL ‖ canonical static`.
     mac1_preimage: usize,
 }
 
@@ -165,7 +166,7 @@ impl Set {
     }
 
     /// A real canonical static of this parameter set, from hiss's
-    /// software provider on a seeded RNG (no handshake runs in this slice).
+    /// software provider on a seeded RNG (no handshake runs in these tests).
     fn static_public(self, seed: u64) -> Vec<u8> {
         use hiss::provider::CryptoKeyProvider;
 
@@ -342,28 +343,27 @@ fn has_identifier_starting(code: &str, prefix: &str) -> bool {
 // T1–T5: the type codes and the two gates
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T1. Ruling 288 item 2: "The codes are 0x06 for INIT_FRAG and 0x07 for
-/// RESP_FRAG ... 0x04 stays dead. 0x05 keeps its §3.1 and §19 reservation".
+/// T1. The codes are 0x06 for INIT_FRAG and 0x07 for RESP_FRAG; 0x04 stays
+/// unused and 0x05 stays reserved.
 ///
-/// Broken build: any other code for either KEM packet (0x05 in particular,
-/// mutation M-i), or a reserved code moved to make room.
+/// Broken build: any other code for either KEM packet (0x05 in particular),
+/// or a reserved code moved to make room.
 #[test]
 fn kem_type_codes_and_reservations() {
     assert_eq!(kem::PKT_INIT_FRAG, 0x06);
     assert_eq!(kem::PKT_RESP_FRAG, 0x07);
     assert_eq!(constants::PKT_RESERVED_COOKIE, 0x05);
     assert_eq!(constants::PKT_RESERVED_UNUSED, 0x04);
-    // The DH family's codes do not move (288 item 2).
+    // The DH family's codes do not move.
     assert_eq!(constants::PKT_HANDSHAKE_INIT, 0x01);
     assert_eq!(constants::PKT_HANDSHAKE_RESP, 0x02);
     assert_eq!(constants::PKT_DATA, 0x03);
 }
 
-/// T2. Ruling 288 item 2: the KEM family's handshake packets are INIT_FRAG
-/// (0x06) and RESP_FRAG (0x07), 0x05 "is not assigned to any KEM-family
-/// handshake layout", "every code from 0x08 upward stays reserved: never
-/// emitted"; and ruling 288's decision: "`VERSION` stays `0x01` ... in
-/// every packet ... of both families".
+/// T2. The KEM family's handshake packets are INIT_FRAG (0x06) and
+/// RESP_FRAG (0x07); 0x05 is not assigned to any KEM-family handshake
+/// layout and every code from 0x08 upward stays reserved and is never
+/// emitted; `VERSION` stays `0x01` in every packet of both families.
 ///
 /// Broken build: a writer emitting 0x05, a code at or above 0x08, a
 /// per-parameter-set code, or a version other than 0x01.
@@ -388,8 +388,8 @@ fn kem_writers_emit_only_family_codes() {
     each_suite!(check);
 }
 
-/// T3. Ruling 288 item 3: "A KEM endpoint admits {INIT_FRAG, RESP_FRAG,
-/// 0x03}. Any other type byte is a silent drop at §3.1's gate".
+/// T3. A KEM endpoint admits {INIT_FRAG, RESP_FRAG, 0x03}. Any other type
+/// byte is a silent drop at the pre-AEAD gate.
 ///
 /// Negative side: every other type byte, at every KEM fragment length and
 /// at the Data minimum and the datagram cap, is dropped. Positive side:
@@ -398,7 +398,7 @@ fn kem_writers_emit_only_family_codes() {
 /// 0x01 (196 B) and 0x02 (107 B) are dropped.
 ///
 /// Broken build: a KEM gate that admits the DH set {0x01, 0x02, 0x03}
-/// (mutation M-b) drops every fragment, which the positive side catches;
+/// drops every fragment, which the positive side catches;
 /// a gate admitting an extra code with an arm is caught by the negative
 /// side.
 #[test]
@@ -489,15 +489,14 @@ fn kem_gate_admits_exactly_its_family() {
     each_suite!(check);
 }
 
-/// T4. Ruling 288 item 3: "A DH endpoint admits {0x01, 0x02, 0x03}. That
-/// is exactly what classify admits today ... so the DH endpoint's type
-/// gate does not change." The KEM-family mirror: the DH gate drops 0x06
+/// T4. A DH endpoint admits {0x01, 0x02, 0x03}, and its type gate is
+/// unchanged by the KEM family. The mirror of T3: the DH gate drops 0x06
 /// and 0x07 at every KEM fragment length and at its own exact handshake
 /// lengths 196 and 107, otherwise well-formed. (packet/tests.rs's
-/// `unknown_and_reserved_types_are_dropped` is not edited.)
+/// `unknown_and_reserved_types_are_dropped` covers the DH side.)
 ///
-/// Broken build: 0x06 or 0x07 added to the DH set with a handshake arm
-/// (mutation M-a): a 196-byte 0x06 then classifies as an Init.
+/// Broken build: 0x06 or 0x07 added to the DH set with a handshake arm:
+/// a 196-byte 0x06 then classifies as an Init.
 #[test]
 fn dh_gate_drops_kem_codes_at_kem_lengths() {
     let mut r = rng(0x7204);
@@ -538,14 +537,14 @@ fn dh_gate_drops_kem_codes_at_kem_lengths() {
     each_suite!(check);
 }
 
-/// T5. Ruling 288 item 2: "PKT_DATA 0x03 is common to both families". The
+/// T5. PKT_DATA 0x03 is common to both families. The
 /// KEM gate writes its Data arm again rather than factoring it out of
 /// `classify`, so that the DH gate's text does not change; this pins that
 /// the two copies agree at every length from 0 to one past the datagram
 /// cap.
 ///
 /// Broken build: a diverging copy of the Data rule, e.g. one accepting
-/// `DATA_HEADER_LEN + 15` bytes (mutation M-j) or one splitting the AD at
+/// `DATA_HEADER_LEN + 15` bytes or one splitting the AD at
 /// another offset.
 #[test]
 fn kem_and_dh_data_arms_agree() {
@@ -602,14 +601,12 @@ fn kem_and_dh_data_arms_agree() {
 // T6–T7: the declaration
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T6. Ruling 288 item 7: "PK = 1184 and CT = 1088 for ML-KEM-768, PK =
-/// 1568 and CT = 1568 for ML-KEM-1024"; MSG1_LEN "for ML-KEM-768 ... 3500;
-/// for ML-KEM-1024 ... 4748"; MSG2_LEN "for ML-KEM-768 ... 2208; for
-/// ML-KEM-1024 ... 3168"; "TAG stays 16 on every suite of both families";
-/// item 5: "Within one parameter set the two patterns' wire lengths
-/// coincide". Also equal, at run time, to the stamped machine's own
-/// `MSG1_SIZE`/`MSG2_SIZE` ("The KEM stamp must assert its sizes against
-/// hiss's MSG1_SIZE/MSG2_SIZE").
+/// T6. PK = 1184 and CT = 1088 for ML-KEM-768, PK = 1568 and CT = 1568 for
+/// ML-KEM-1024; MSG1_LEN is 3500 for ML-KEM-768 and 4748 for ML-KEM-1024;
+/// MSG2_LEN is 2208 for ML-KEM-768 and 3168 for ML-KEM-1024; TAG stays 16
+/// on every suite of both families; within one parameter set the two
+/// patterns' wire lengths coincide. Also equal, at run time, to the
+/// stamped machine's own `MSG1_SIZE`/`MSG2_SIZE`.
 ///
 /// Broken build: a DH-formula build (msg2 as `PK + TAG`, with no CT term)
 /// gives msg2 as 1568 + 16 = 1584 on ML-KEM-1024 and 1184 + 16 = 1200 on
@@ -626,7 +623,7 @@ fn kem_sizes_per_parameter_set() {
     }
     each_suite!(check);
 
-    // The rulings' own literals, unrouted through the table.
+    // The literals again, unrouted through the table.
     assert_eq!(<ik_768_chacha_blake2b::Suite as Channel>::MSG1_LEN, 3500);
     assert_eq!(<ik_768_chacha_blake2b::Suite as Channel>::MSG2_LEN, 2208);
     assert_eq!(<psk_1024_aesgcm_sha512::Suite as Channel>::MSG1_LEN, 4748);
@@ -659,17 +656,16 @@ fn kem_sizes_per_parameter_set() {
     machine!(psk_1024_chacha_sha384::PqIKpsk1);
 }
 
-/// T7. Ruling 288 item 5: the names are
-/// "Noise_pqIK_<MLKEM768|MLKEM1024>_<cipher>_<hash> and
-/// Noise_pqIKpsk1_<MLKEM768|MLKEM1024>_<cipher>_<hash>"; item 9: "The KEM
-/// family's declaration takes the cipher and the hash as parameters".
+/// T7. The names are `Noise_pqIK_<MLKEM768|MLKEM1024>_<cipher>_<hash>` and
+/// `Noise_pqIKpsk1_<MLKEM768|MLKEM1024>_<cipher>_<hash>`; the KEM family's
+/// declaration takes the cipher and the hash as parameters.
 ///
 /// Broken build: one name for both patterns, or a hard-coded cipher or
 /// hash (ChaChaPoly/BLAKE2b would mis-name the AESGCM/SHA512 suites).
 #[test]
 fn kem_protocol_names() {
-    // Four names, verbatim: ruling 288 item 10 writes the two AES-GCM /
-    // SHA-512 ML-KEM-1024 ones; the other two follow item 5's name form.
+    // Four names, verbatim: the two AES-GCM / SHA-512 ML-KEM-1024 ones, and
+    // two more that follow the same name form.
     assert_eq!(
         <ik_1024_aesgcm_sha512::Suite as Channel>::PROTOCOL_NAME,
         "Noise_pqIK_MLKEM1024_AESGCM_SHA512"
@@ -728,18 +724,16 @@ fn kem_protocol_names() {
 // T8–T12: the split and the exact length gate
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T8. Ruling 289: "Message 1 (4748 B) is carried in 5 INIT_FRAG packets,
-/// and message 2 (3168 B) in 3 RESP_FRAG packets"; item 2: "3 and 2 on
-/// ML-KEM-768"; item 4's table: ML-KEM-1024 msg1 datagrams "973, 973, 973,
-/// 972, 972 = **4863 B**", msg2 "three datagrams of 1083 = **3249 B**",
-/// ML-KEM-768 msg1 "1190, 1190, 1189 = **3569 B**", msg2 "two datagrams of
-/// 1131 = **2262 B**"; item 2: "A fragment
-/// whose frag_index is at or above the count is a silent drop".
+/// T8. Message 1 (4748 B) is carried in 5 INIT_FRAG packets and message 2
+/// (3168 B) in 3 RESP_FRAG packets; on ML-KEM-768, 3 and 2. The datagrams are,
+/// for ML-KEM-1024, msg1 973, 973, 973, 972, 972 = 4863 B and msg2 three of
+/// 1083 = 3249 B; for ML-KEM-768, msg1 1190, 1190, 1189 = 3569 B and msg2 two
+/// of 1131 = 2262 B. A fragment whose frag_index is at or above the count is a
+/// silent drop.
 ///
 /// Broken build: a fill-first split (1177-byte chunks, 1200-byte
-/// datagrams, M-c); the last fragment absorbing the remainder (M-d); a
-/// length function bounded `<=` that answers `Some(overhead)` at the count
-/// (M-e).
+/// datagrams); the last fragment absorbing the remainder; a
+/// length function bounded `<=` that answers `Some(overhead)` at the count.
 #[test]
 fn kem_fragment_table() {
     // The named constants and the overheads.
@@ -752,7 +746,7 @@ fn kem_fragment_table() {
     assert_eq!(kem::INIT_FRAG_OVERHEAD, 23);
     assert_eq!(kem::RESP_FRAG_OVERHEAD, 27);
 
-    // frag_count: 289 item 5, the fewest fragments that fit.
+    // frag_count: the fewest fragments that fit.
     assert_eq!(fragment::frag_count(4748, 23), 5);
     assert_eq!(fragment::frag_count(3168, 27), 3);
     assert_eq!(fragment::frag_count(3500, 23), 3);
@@ -763,7 +757,7 @@ fn kem_fragment_table() {
     assert_eq!(fragment::frag_count(1173, 27), 1);
     assert_eq!(fragment::frag_count(1174, 27), 2);
 
-    // chunk_len / chunk_offset on the rulings' rows.
+    // chunk_len / chunk_offset on the table's rows.
     let rows: [(usize, &[usize], &[usize]); 4] = [
         (4748, ROW_1024.init_chunks, ROW_1024.init_offsets),
         (3168, ROW_1024.resp_chunks, ROW_1024.resp_offsets),
@@ -852,9 +846,8 @@ fn kem_fragment_table() {
     each_suite!(check);
 }
 
-/// T9. Ruling 289 item 4: "chunk lengths that differ by at most one byte,
-/// with no padding"; and the writers' documented rule that they return
-/// `None` iff the message is not exactly `MSG*_LEN`.
+/// T9. Chunk lengths differ by at most one byte, with no padding; and the
+/// writers return `None` iff the message is not exactly `MSG*_LEN`.
 ///
 /// For 64 seeded messages per (suite, message): the chunks the writers
 /// emit, concatenated, are the message; the longest and shortest chunk
@@ -863,7 +856,7 @@ fn kem_fragment_table() {
 /// Broken build: padding (sum exceeds the message), a fill-first split
 /// (ML-KEM-1024's message 1 as 1177 × 4 + 40: spread 1137), or a last
 /// fragment absorbing the remainder
-/// (950 × 4 + 948: spread 2, M-d).
+/// (950 × 4 + 948: spread 2).
 #[test]
 fn split_is_lossless_near_equal_unpadded() {
     fn check<K: KemChannel>(set: Set) {
@@ -889,8 +882,8 @@ fn split_is_lossless_near_equal_unpadded() {
                     "{}: chunks {min}..={max} are not near-equal",
                     K::PROTOCOL_NAME
                 );
-                // Longer chunks first (289 item 4: "L mod n chunks of ⌈L/n⌉
-                // bytes first").
+                // Longer chunks first: L mod n chunks of ⌈L/n⌉ bytes
+                // come first.
                 assert!(chunks.windows(2).all(|w| w[0].len() >= w[1].len()));
             }
         }
@@ -907,10 +900,10 @@ fn split_is_lossless_near_equal_unpadded() {
     each_suite!(check);
 }
 
-/// T10. Ruling 289's length gate: "A KEM endpoint accepts an INIT_FRAG or
-/// a RESP_FRAG only at the exact length that the endpoint's parameter set
-/// and the fragment's frag_index prescribe (item 4). Any other length is a
-/// silent drop at the pre-AEAD tier".
+/// T10. The length gate: a KEM endpoint accepts an INIT_FRAG or a RESP_FRAG
+/// only at the exact length that the endpoint's parameter set and the
+/// fragment's frag_index prescribe. Any other length is a silent drop at
+/// the pre-AEAD tier.
 ///
 /// Each probe is a well-formed fragment of the probed length (correct
 /// type, version, indices, frag_index; arbitrary chunk and tag).
@@ -981,9 +974,8 @@ fn exact_length_per_index_both_sides() {
     each_suite!(check);
 }
 
-/// T11. Ruling 289 item 2: "frag_index runs from 0 to count − 1 ... A
-/// fragment whose frag_index is at or above the count is a silent drop at
-/// §3.1's gate."
+/// T11. frag_index runs from 0 to count − 1. A fragment whose frag_index
+/// is at or above the count is a silent drop at the pre-AEAD gate.
 ///
 /// Probed at idx == count, count + 1 and 255, at each of: the length of
 /// idx count − 1, the length of idx 0, and the bare overhead (23 B /
@@ -991,7 +983,7 @@ fn exact_length_per_index_both_sides() {
 /// off-by-one bound computes for idx == count).
 ///
 /// Broken build: a `<=` bound in the length function admits the 23/27 B
-/// probe at idx == count (M-e); a gate with no bound at all panics or
+/// probe at idx == count; a gate with no bound at all panics or
 /// admits.
 #[test]
 fn frag_index_at_or_above_count_dropped() {
@@ -1029,10 +1021,9 @@ fn frag_index_at_or_above_count_dropped() {
     each_suite!(check);
 }
 
-/// T12. Ruling 289 item 4: "no fragment length of one parameter set
-/// equals a fragment length of the other for the same type ... so
-/// endpoints of different parameter sets reject each other's fragments at
-/// the exact length gate".
+/// T12. No fragment length of one parameter set equals a fragment length
+/// of the other for the same type, so endpoints of different parameter
+/// sets reject each other's fragments at the exact length gate.
 ///
 /// Every genuine fragment of each ML-KEM-1024 suite is fed to every
 /// ML-KEM-768 suite's gate and the reverse: all dropped. Each also
@@ -1102,12 +1093,11 @@ fn cross_parameter_set_fragments_dropped() {
 // T13–T16: layout, mac1, size
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T13. Ruling 289's grammar: "INIT_FRAG (0x06): type(1) ‖ version(1) ‖
-/// sender_index(4, LE) ‖ frag_index(1) ‖ chunk ‖ mac1(16)"; item 6: "Ruling
-/// 64's little-endian rule reaches the two index fields. frag_index is one
-/// byte"; item 2: "frag_index runs from 0 to count − 1".
+/// T13. The INIT_FRAG (0x06) layout is type(1) ‖ version(1) ‖
+/// sender_index(4, LE) ‖ frag_index(1) ‖ chunk ‖ mac1(16). Index fields are
+/// little-endian, frag_index is one byte and runs from 0 to count − 1.
 ///
-/// Broken build: a big-endian sender_index (M-f; 0x0403_0201 makes the two
+/// Broken build: a big-endian sender_index (0x0403_0201 makes the two
 /// orders differ), a fresh index per fragment, out-of-order frag_index, or
 /// the chunk at another offset.
 #[test]
@@ -1135,9 +1125,9 @@ fn init_frag_layout() {
     each_suite!(check);
 }
 
-/// T14. Ruling 289's grammar: "RESP_FRAG (0x07): type(1) ‖ version(1) ‖
+/// T14. The RESP_FRAG (0x07) layout is type(1) ‖ version(1) ‖
 /// sender_index(4, LE) ‖ receiver_index(4, LE) ‖ frag_index(1) ‖ chunk ‖
-/// mac1(16)"; item 6: both index fields little-endian.
+/// mac1(16); both index fields are little-endian.
 ///
 /// Sender and receiver are distinct asymmetric values, so a swap and a
 /// big-endian encoding are each visible.
@@ -1169,13 +1159,13 @@ fn resp_frag_layout() {
     each_suite!(check);
 }
 
-/// T15. Ruling 289's mac1: "`key = BLAKE2b-256(MAC1_LABEL ‖ recipient's
-/// canonical static)`. The canonical static is the ML-KEM public-key
-/// encoding ... so the key preimage is 12 + 1568 = 1580 B or 12 + 1184 =
-/// 1196 B." "`mac1 = keyed-BLAKE2b-128(key, that fragment's bytes
-/// preceding its tag)`." "An `INIT_FRAG` is keyed on the responder's
-/// static and a `RESP_FRAG` on the initiator's"; ruling 288 item 9: "mac1
-/// does not follow the hash. mac1 is keyed BLAKE2b for every suite".
+/// T15. mac1: `key = BLAKE2b-256(MAC1_LABEL ‖ recipient's canonical
+/// static)`, where the canonical static is the ML-KEM public-key encoding,
+/// so the key preimage is 12 + 1568 = 1580 B or 12 + 1184 = 1196 B; and
+/// `mac1 = keyed-BLAKE2b-128(key, that fragment's bytes preceding its
+/// tag)`. An `INIT_FRAG` is keyed on the responder's static and a
+/// `RESP_FRAG` on the initiator's. mac1 does not follow the suite's hash:
+/// it is keyed BLAKE2b for every suite.
 ///
 /// Computed here with cryptoxide directly over real ML-KEM statics, on
 /// every suite (the SHA-512 and SHA-384 ones are the point).
@@ -1251,12 +1241,12 @@ fn fragment_mac1_is_keyed_blake2b_over_the_recipient_static() {
     each_suite!(check);
 }
 
-/// T16. Ruling 289 item 5: "At 23 B overhead a fragment carries at most
-/// 1200 − 23 = 1177 B of chunk, and at 27 B at most 1200 − 27 = 1173 B" —
-/// no KEM datagram exceeds MAX_DATAGRAM (1200). The const asserts of the
-/// declaration are the compile-time half, and they reject an over-long
-/// fragment first: a suite whose fragments do not fit fails to build, so
-/// this test goes red only if those asserts are removed.
+/// T16. At 23 B overhead a fragment carries at most 1200 − 23 = 1177 B of
+/// chunk, and at 27 B at most 1200 − 27 = 1173 B: no KEM datagram exceeds
+/// MAX_DATAGRAM (1200). The const asserts of the declaration are the
+/// compile-time half, and they reject an over-long fragment first: a suite
+/// whose fragments do not fit fails to build, so this test goes red only if
+/// those asserts are removed.
 ///
 /// Broken build: too few fragments for the message (four 1187-byte
 /// chunks give 1210-byte datagrams).
@@ -1337,11 +1327,10 @@ fn classify_kem_never_panics() {
     each_suite!(check);
 }
 
-/// T18. Ruling 289's naming: new constants must not be named
-/// `REASSEMBLY_*` — that prefix is §10.6's stream reassembly
-/// (`REASSEMBLY_CHUNKS_MAX`). No identifier beginning `REASSEMBLY_` in
-/// constants.rs's `mod kem`, nor in this slice's three KEM files. Comments
-/// are stripped first: prose quoting the rule is not an identifier.
+/// T18. New constants must not be named `REASSEMBLY_*`: that prefix belongs to
+/// stream reassembly (`REASSEMBLY_CHUNKS_MAX`). No identifier beginning
+/// `REASSEMBLY_` in constants.rs's `mod kem`, nor in the three KEM files.
+/// Comments are stripped first: prose quoting the rule is not an identifier.
 ///
 /// Broken build: a `REASSEMBLY_FRAGS`-style constant for the fragment
 /// buffers.
@@ -1374,18 +1363,16 @@ fn no_reassembly_prefixed_kem_constant() {
     }
 }
 
-/// T19. Ruling 288 item 3: "the DH endpoint's type gate does not change."
-/// A cheap tripwire beside the integrator's diff check: `classify`'s
-/// admitted-set expression is still in packet/mod.rs verbatim. (The
-/// behavioural proof is T4 and the unchanged packet/tests.rs.)
+/// T19. The DH endpoint's type gate does not change. A cheap tripwire:
+/// `classify`'s admitted-set expression is still in packet/mod.rs verbatim.
+/// (The behavioural proof is T4 and the unchanged packet/tests.rs.)
 ///
 /// A bare substring check cannot see an *addition*: `... | constants::PKT_DATA
 /// | 0x06` still contains the expression. So the expression must also be
 /// the whole of its line, `classify`'s code (comments stripped) must name
 /// no KEM code, and its three arms must be the three DH codes alone.
 ///
-/// Broken build: the DH set edited, e.g. to admit 0x06 with an Init arm
-/// (mutation M-a).
+/// Broken build: the DH set edited, e.g. to admit 0x06 with an Init arm.
 #[test]
 fn dh_gate_unchanged_fence() {
     const SET: &str =
@@ -1422,16 +1409,15 @@ fn dh_gate_unchanged_fence() {
     }
 }
 
-/// T20. Ruling 289 item 6: "Ruling 64's little-endian rule reaches the
-/// two index fields"; ruling 64's fence (packet/tests.rs's
-/// `no_hand_rolled_byte_order_outside_the_payload_codec`) names five files
-/// and cannot see this slice's three. packtool's derive is the only
-/// encoder: none of the three KEM files contains a hand-rolled byte-order
-/// conversion. (This test file computes both orders inline and is not
-/// fenced.)
+/// T20. The little-endian rule reaches the two index fields; the fence in
+/// packet/tests.rs (`no_hand_rolled_byte_order_outside_the_payload_codec`)
+/// names five files and cannot see the three KEM files. packtool's derive is
+/// the only encoder: none of the three KEM files contains a hand-rolled
+/// byte-order conversion. (This test file computes both orders inline and is
+/// not fenced.)
 ///
 /// Broken build: a hand-rolled `to_le_bytes` of an index in fragment.rs,
-/// even one producing the same wire bytes (M-k).
+/// even one producing the same wire bytes.
 #[test]
 fn no_hand_rolled_byte_order_in_the_kem_files() {
     let files: [(&str, &str); 3] = [
@@ -1448,7 +1434,7 @@ fn no_hand_rolled_byte_order_in_the_kem_files() {
         ] {
             assert!(
                 !src.contains(conv),
-                "{name} contains `{conv}`; packtool's derive is the only encoder (ruling 64)"
+                "{name} contains `{conv}`; packtool's derive is the only encoder"
             );
         }
     }
@@ -1458,13 +1444,12 @@ fn no_hand_rolled_byte_order_in_the_kem_files() {
 // T21: the version byte on the fragments
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T21. Ruling 288's decision: "`VERSION` stays `0x01` and `PROLOGUE`
-/// stays `b"slither\x01"` in every packet and every transcript of both
-/// families." The KEM mirror of packet/tests.rs's
-/// `unknown_version_is_dropped_silently`: every genuine `INIT_FRAG` and
-/// `RESP_FRAG` the writers produce, on every suite, classifies as written
-/// (positive side, so the drops below are not vacuous), and the same
-/// datagram with byte 1 set to 0x00, 0x02 or 0xFF is dropped.
+/// T21. `VERSION` stays `0x01` and `PROLOGUE` stays `b"slither\x01"` in every
+/// packet and every transcript of both families. The KEM mirror of
+/// packet/tests.rs's `unknown_version_is_dropped_silently`: every genuine
+/// `INIT_FRAG` and `RESP_FRAG` the writers produce, on every suite, classifies
+/// as written (positive side, so the drops below are not vacuous), and the
+/// same datagram with byte 1 set to 0x00, 0x02 or 0xFF is dropped.
 ///
 /// Broken build: a gate that checks the version in the Data arm only, or
 /// skips it for one fragment type. T5 sweeps the version on Data alone and

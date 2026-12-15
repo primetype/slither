@@ -2113,7 +2113,7 @@ mod tests {
         a.send_to(b"after", addr(2)).await.expect("send");
         let (n, src) = recv_ok(&b, &mut buf).await;
         assert_eq!(&buf[..n], b"after");
-        assert_eq!(src, addr(9), "§7.3: the source a peer would re-home to");
+        assert_eq!(src, addr(9), "the source a peer would re-home to");
 
         // And the return path reaches us where we now are.
         b.send_to(b"reply", addr(9)).await.expect("send");
@@ -2176,7 +2176,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(10), a.recv_from(&mut buf))
                 .await
                 .is_err(),
-            "ruling 180: the old address's inbox is abandoned, not carried"
+            "the old address's inbox is abandoned, not carried"
         );
 
         // The wire is not broken by the loss — it still works at the new

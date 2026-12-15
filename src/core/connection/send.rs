@@ -834,9 +834,8 @@ mod tests {
         assert!(half.has_pending());
     }
 
-    /// **Ruling 98's separation.** A first transmission is `fresh`; the same
-    /// bytes returned by loss detection are not. A build with one pending
-    /// set cannot tell them apart.
+    /// A first transmission is `fresh`; the same bytes returned by loss
+    /// detection are not. A build with one pending set cannot tell them apart.
     #[test]
     fn a_retransmitted_chunk_is_not_a_first_transmission() {
         let mut half = SendHalf::new();
@@ -847,7 +846,7 @@ mod tests {
 
         half.on_lost_range(0..10, false);
         let again = half.next_chunk(10).unwrap();
-        assert!(!again.fresh, "a retransmission is in §7.4's quiet set");
+        assert!(!again.fresh, "a retransmission is not a first transmission");
         assert_eq!(again.offset, 0);
         assert_eq!(again.data.len(), 10);
     }

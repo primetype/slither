@@ -1245,11 +1245,10 @@ impl Streams {
     /// A lost RESET_STREAM re-queues its identity, and
     /// the retransmission re-reads the **current** value.
     pub(crate) fn on_reset_lost(&mut self, r: StreamRef) {
-        // A retained reset re-owes itself. An implementer who edits
-        // only the send-half path below ships a reset that is never
-        // re-emitted, and the sender's stream wedges for the connection's
-        // life — which is the failure the retain-until-acknowledged rule
-        // exists to forbid.
+        // A retained reset re-owes itself. A change that edits only the
+        // send-half path below ships a reset that is never re-emitted, and
+        // the sender's stream wedges for the connection's life — which is
+        // the failure the retain-until-acknowledged rule exists to forbid.
         if let Some(state) = self.retained_resets.get_mut(&r) {
             state.pending = true;
             return;
@@ -1779,7 +1778,7 @@ mod tests {
         let mut events = Vec::new();
         streams
             .on_stream_frame(&frame, &mut flow, &mut events)
-            .expect("§9.2: processed as acknowledged");
+            .expect("processed as acknowledged");
         assert_eq!(opened(&events), 0, "no phantom StreamOpened");
         assert_eq!(streams.accept(Dir::Uni), None, "never re-opened");
     }
@@ -1984,7 +1983,7 @@ mod tests {
         );
         assert!(
             streams.reassembly_capacity() <= constants::INITIAL_MAX_DATA,
-            "§10.6: the connection window is the memory bound"
+            "the connection window is the memory bound"
         );
         assert!(
             streams.reassembly_capacity() < count * constants::INITIAL_MAX_STREAM_DATA,

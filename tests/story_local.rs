@@ -1,13 +1,12 @@
-//! Ruling 293's surviving handle through the public API, on the classical
+//! The surviving handle through the public API, on the classical
 //! reference suite: after our own identity provider fails at
 //! `Intro::read_identity`, the public verb's error hands the `Intro` back
 //! while the entry is still parked, a retry through it completes the
 //! ladder, and dropping it (directly, through `into_error`, or inside a
-//! boxed error) is §6.2's silent reject.
+//! boxed error) is a silent reject.
 //!
-//! Written from the slice's contract, blind to the implementation, against
-//! public items only. Each test names, in its doc, the broken build it
-//! exists to turn red.
+//! Written against public items only. Each test names, in its doc, the broken build
+//! it exists to turn red.
 //!
 //! Two endpoints over `testutil::Network` on tokio's paused clock: A at
 //! 10.0.0.1:4000 dials B at 10.0.0.2:4000, whose identity's `open()` fails

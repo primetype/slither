@@ -1,30 +1,29 @@
-//! **S23 — a long-lived connection rekeys itself without the user
-//! noticing.**
+//! **A long-lived connection rekeys itself without the user noticing.**
 //!
 //! > **Accepts:** the per-direction epoch ratchet advances every 65 536
 //! > messages with no handshake, no round trip and no application-visible
 //! > event. There is no DH re-handshake; a new handshake from a live static
-//! > means replacement (S3b), not rekey.
-//! > **Anchor:** §7.7. **Paused clock:** yes.
+//! > means replacement, not rekey.
+//! > **Paused clock:** yes.
 //!
-//! # Why this file is separate from `spec_rekey.rs` (rulings 82, 251)
+//! # Why this file is separate from `spec_rekey.rs`
 //!
-//! Ruling 82: *"a configurable epoch pins the boundary **behaviour** and a
-//! separate constant test pins the **value** — independently, which is the
-//! stronger arrangement, since a single test crossing a real boundary would
-//! pass just as well against a wrong constant."* Ruling 251 turned that
-//! into Appendix B's *"pinned at **both triggers**"*, and this file is the
-//! second trigger: the ratified `REKEY_EPOCH_MSGS`, crossed once, by an
-//! endpoint on `Config::new()` — **no knob**. `spec_rekey.rs` carries the
-//! epoch-distance separators at ruling 82's knob, and the `Rekey()` vector.
+//! A configurable epoch pins the boundary **behaviour** and a separate
+//! constant test pins the **value**, independently. That is the stronger
+//! arrangement, since a single test crossing a real boundary would pass just
+//! as well against a wrong constant. The rekey is therefore pinned at **both
+//! triggers**, and this file is the second one: the frozen
+//! `REKEY_EPOCH_MSGS` (SE-1), crossed once, by an endpoint on
+//! `Config::new()` — **no knob**. `spec_rekey.rs` carries the epoch-distance
+//! separators at a configurable epoch, and the `Rekey()` vector.
 //!
 //! The two are complementary and neither subsumes the other: every test in
 //! `spec_rekey.rs` configures its own epoch and so says nothing about the
 //! one a production endpoint uses, which is all this file is about.
 //!
-//! # Working rule 9 — what this test does and does not separate
+//! # What this test does and does not separate
 //!
-//! It **catches**: a boundary at the ratified constant that costs a
+//! It **catches**: a boundary at the frozen constant that costs a
 //! handshake, a DH, a lost byte or a stalled stream; a counter that resets
 //! with the epoch; a receiver that stops opening packets once the sender
 //! has crossed.
@@ -32,7 +31,7 @@
 //! It does **not** catch two things, and neither is an oversight:
 //!
 //! * **The never-rekey build.** Crossing a boundary invisibly is satisfied
-//!   for free by a build in which nothing happens (ruling 251). The
+//!   for free by a build in which nothing happens. The
 //!   assertion that fails it is `spec_rekey.rs`'s
 //!   `rk4_a_packet_two_epochs_back_does_not_open`, and it cannot be made
 //!   here: a packet two epochs back costs 131 072 seals to construct at
@@ -42,8 +41,8 @@
 //!   is pinned where a value belongs: `constants.rs` carries
 //!   `const _: () = assert!(REKEY_EPOCH_MSGS == 1 << 16)`, which fails the
 //!   **build**, and `config.rs`'s `the_default_epoch_size_is_rekey_epoch_msgs`
-//!   ties `Config::new()` to it. Ruling 82's *"a separate constant test pins
-//!   the value"* is those two, not this one. What this test adds is the only
+//!   ties `Config::new()` to it. The separate constant test that pins the
+//!   value is those two, not this one. What this test adds is the only
 //!   thing they cannot show: that the boundary at that value is **reached
 //!   and crossed** by an endpoint on `Config::new()`, with the whole stack
 //!   underneath it.
@@ -51,20 +50,19 @@
 //! # Cost, and why it is gated into the release run
 //!
 //! Crossing a real boundary means sealing 65 666 packets and 75 MiB of
-//! stream data, which is the point — §7.7's constant is only exercised by
-//! paying for it. Measured on the base commit (`5806f12`, Apple silicon):
+//! stream data, which is the point — the epoch constant is only
+//! exercised by paying for it. Measured on Apple silicon:
 //!
 //! | profile | this test | the rest of `--all-features` |
 //! |---|---|---|
 //! | debug | **13.4 s** | ≈ 18 s |
 //! | release | **1.0 s** | — |
 //!
-//! 13.4 s nearly doubles the debug suite, and Appendix B sanctions the
-//! alternative in as many words: *"the production constant […] crossing
-//! once — **in the release run if debug-slow**"* (ruling 251). So it is
-//! `#[cfg_attr(debug_assertions, ignore)]`, and the release gate
-//! (`cargo test --release --all-features`, which every slice ends on) is
-//! where it runs. To run it in debug anyway:
+//! 13.4 s nearly doubles the debug suite, so the production constant is
+//! crossed once, in the release run: the test is
+//! `#[cfg_attr(debug_assertions, ignore)]`, and the release run
+//! (`cargo test --release --all-features`) is where it runs. To run it in
+//! debug anyway:
 //!
 //! ```text
 //! cargo test --all-features --test story_rekey -- --ignored
@@ -121,10 +119,10 @@ struct Watch {
     first: Option<u64>,
     last: Option<u64>,
     packets: u64,
-    /// Counters that did not exceed their predecessor: §7.7's *"the counter
-    /// is never reset by the ratchet"*, violated.
+    /// Counters that did not exceed their predecessor: *"the counter is never
+    /// reset by the ratchet"* (SE-1), violated.
     non_monotonic: u64,
-    /// Handshake packets from **either** peer: S23's *"no handshake"*.
+    /// Handshake packets from **either** peer: the *"no handshake"* promise.
     handshakes: u64,
 }
 
@@ -175,10 +173,10 @@ async fn round_trip(from: &TestConnection, to: &TestConnection, payload: &[u8], 
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// S23
+// The rekey
 // ══════════════════════════════════════════════════════════════════════
 
-/// **S23, at `REKEY_EPOCH_MSGS`.**
+/// **The rekey, at `REKEY_EPOCH_MSGS`.**
 ///
 /// One `Config::new()` pair — the production epoch size, reached the only
 /// way an application reaches it: by sending 65 536 messages. A single
@@ -200,16 +198,17 @@ async fn round_trip(from: &TestConnection, to: &TestConnection, payload: &[u8], 
 ///   assertion in `constants.rs` (see the module docs).
 /// * **No handshake, no DH.** Not one handshake packet on the fabric after
 ///   establishment, and neither peer's cumulative DH count moves. BROKEN
-///   BUILD: WireGuard's periodic re-handshake, which §5.4 and §7.7 override
-///   — *"post-compromise healing within a connection does not exist"*.
+/// BUILD: WireGuard's periodic re-handshake, which one-session-per-connection
+/// (SE-8) and the epoch ratchet (SE-1) override — *"post-compromise healing
+/// within a connection does not exist"*.
 /// * **No application-visible event.** 65 537 packets of stream data arrive
 ///   byte-exact and the stream ends cleanly. BROKEN BUILD: one that drops
 ///   the packets sealed either side of the boundary, or stalls waiting for
 ///   a key that no round trip is coming to deliver.
 /// * **The counter is never reset.** Every counter exceeds its predecessor
 ///   across the boundary. BROKEN BUILD: one that restarts the counter with
-///   the epoch — §7.2's replay window would then swallow the whole of epoch
-///   1, which is the failure this assertion names before it happens.
+///   the epoch — the replay window (SE-3) would then swallow the whole of
+///   epoch 1, which is the failure this assertion names before it happens.
 ///
 /// NOT SEPARATED: the never-rekey build passes this test, by design. See
 /// the module docs, and `spec_rekey.rs`'s `rk4`.
@@ -228,7 +227,7 @@ async fn s23_a_long_lived_connection_rekeys_itself_without_the_user_noticing() {
 
         let tap: Tap = pair.net.tap();
         let a_addr = pair.a.addr();
-        // Establishment's own handshake packets are not S23's subject: the
+        // Establishment's own handshake packets are not this test's subject: the
         // log is emptied here so every packet counted below arrived after
         // the connection was up.
         let _ = tap.drain();
@@ -290,7 +289,7 @@ async fn s23_a_long_lived_connection_rekeys_itself_without_the_user_noticing() {
                         Ok(Some(n)) => {
                             assert!(
                                 buf[..n] == pattern(offset, n)[..],
-                                "S23: the stream is not byte-exact across the \
+                                "the stream is not byte-exact across the \
                                  epoch boundary — the first bad byte is inside \
                                  the {n}-byte read at offset {offset}"
                             );
@@ -320,13 +319,13 @@ async fn s23_a_long_lived_connection_rekeys_itself_without_the_user_noticing() {
         assert_eq!(
             got,
             written.get(),
-            "S23: every byte written crossed the boundary and arrived — {} of \
+            "every byte written crossed the boundary and arrived — {} of \
              {} bytes did",
             got,
             written.get()
         );
 
-        // ── The boundary is where §7.7 says it is, and it was crossed.
+        // ── The boundary is where SE-1 says it is, and it was crossed.
         let first = w.first.expect("A sealed Data packets");
         let last = w.last.expect("A sealed Data packets");
         assert!(
@@ -344,7 +343,7 @@ async fn s23_a_long_lived_connection_rekeys_itself_without_the_user_noticing() {
         assert_eq!(
             last / REKEY_EPOCH_MSGS,
             1,
-            "§7.7: epoch = `counter / REKEY_EPOCH_MSGS`. A's last counter is \
+            "epoch = `counter / REKEY_EPOCH_MSGS`. A's last counter is \
              {last}, which is epoch {} — the transfer was sized for exactly one \
              boundary and the arithmetic must agree",
             last / REKEY_EPOCH_MSGS
@@ -352,7 +351,7 @@ async fn s23_a_long_lived_connection_rekeys_itself_without_the_user_noticing() {
         assert!(
             w.packets >= REKEY_EPOCH_MSGS,
             "{} packets is fewer than the {REKEY_EPOCH_MSGS} a boundary costs: \
-             the counter advanced without packets being sealed, and §7.7's \
+             the counter advanced without packets being sealed, and \
              *messages per epoch* is not what this fixture measured",
             w.packets
         );
@@ -360,7 +359,7 @@ async fn s23_a_long_lived_connection_rekeys_itself_without_the_user_noticing() {
         // ── The counter is never reset by the ratchet.
         assert_eq!(
             w.non_monotonic, 0,
-            "§7.7: *the counter is never reset by the ratchet* — {} of A's \
+            "*the counter is never reset by the ratchet* — {} of A's \
              {} packets carried a counter no higher than its predecessor",
             w.non_monotonic, w.packets
         );
@@ -368,26 +367,27 @@ async fn s23_a_long_lived_connection_rekeys_itself_without_the_user_noticing() {
         // ── No handshake, no DH.
         assert_eq!(
             w.handshakes, 0,
-            "S23: *no handshake* — {} handshake packets crossed the fabric \
+            "*no handshake* — {} handshake packets crossed the fabric \
              after establishment. A new handshake from a live static is \
-             replacement (S3b), never rekey.",
+             replacement, never rekey.",
             w.handshakes
         );
         assert_eq!(
             (pair.a.dhs.get(), pair.b.dhs.get()),
             (dhs_a, dhs_b),
-            "S23: *there is no DH re-handshake* — the ratchet is symmetric-key \
+            "*there is no DH re-handshake* — the ratchet is symmetric-key \
              only, so a single charged DH across 65 537 messages is the \
-             WireGuard design §7.7 overrides"
+             WireGuard design that SE-1 overrides"
         );
 
-        // ── Why §7.7's straggler tolerance is **not** asserted here, and
+        // ── Why straggler tolerance (one epoch back) is **not** asserted here, and
         // is asserted in `spec_rekey.rs` instead.
         //
         // *"The receiver retains the current and immediately preceding epoch
         // keys (straggler tolerance: one epoch back)"* cannot be observed at
-        // this epoch size, and the reason is §7.2, not §7.7: one production
-        // epoch back is 65 536 counters back, and `REPLAY_WINDOW` is 2 048.
+        // this epoch size, and the reason is the replay window, not the epoch ratchet: one
+        // production epoch back is 65 536 counters back, and `REPLAY_WINDOW` is
+        // 2 048.
         // Measured on this fixture at the production epoch, holding a
         // datagram and posting it late with the packet and the receiver's
         // commit inside **one** epoch throughout:

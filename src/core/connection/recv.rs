@@ -1170,7 +1170,7 @@ mod tests {
         assert_eq!(half.capacity(), 200);
         assert_eq!(half.copy_work(), 200);
         half.apply_reset(500, 42);
-        assert_eq!(half.capacity(), 0, "§12.7: the discard is the first moment");
+        assert_eq!(half.capacity(), 0, "the discard is the first moment");
         assert_eq!(
             half.copy_work(),
             200,
@@ -1246,7 +1246,7 @@ mod tests {
         let (delta, newly) = half.apply_reset(500, 42);
         assert!(newly);
         assert_eq!(delta, 300);
-        assert_eq!(half.capacity(), 0, "§12.7: the discard is the first moment");
+        assert_eq!(half.capacity(), 0, "the discard is the first moment");
 
         let mut buf = [0u8; 8];
         assert_eq!(half.read(&mut buf).0, ReadOutcome::Reset(42));

@@ -1,70 +1,51 @@
-//! **S22 over the new curves — X25519, X448, P-384 and P-521 beside the
-//! reference P-256 — driven end to end on the paused clock.**
+//! **Suite selection over the new curves — X25519, X448, P-384 and P-521
+//! beside the reference P-256 — driven end to end on the paused clock.**
 //!
-//! `STORIES.md` §E, S22:
-//!
-//! > ### S22 — a user can pick a crypto suite, and mismatches fail closed
-//! >
-//! > - **Accepts:** the suite is declared once via the macro; a peer on a
-//! >   different suite, or a wrong static, fails the handshake and installs
-//! >   nothing. An unknown version byte is dropped silently — there is no
-//! >   negotiation, ever.
-//! > - **Anchor:** §1.1, §2, §3.1; §4, §6.1. **Paused clock:** yes.
+//! A user can pick a crypto suite, and mismatches fail closed: the suite is
+//! declared once via the macro; a peer on a different suite, or a wrong
+//! static, fails the handshake and installs nothing. An unknown version byte
+//! is dropped silently — there is no negotiation, ever.
 //!
 //! Per curve, every suite `<Curve, ChaChaPoly, Blake2b>` declared with
 //! `slither::channel!` in a module of its own, exactly as a consumer
 //! declares it:
 //!
-//! 1. **It establishes, and the responder's staged ladder costs what §6.1
-//!    says** — 0 DH at `Intro`, 1 after `read_identity()` (`es`), 2 after
-//!    `authenticate()` (`+ ss`), 4 after `accept()` (`+ ee, se`); the
-//!    initiator pays exactly 4. The ladder is the reference suite's
-//!    published price list; asserting it per curve is what says a new curve
-//!    rides the same staged accept rather than a shortcut.
+//! 1. **It establishes, and the responder's staged ladder costs what the
+//!    admission rules say** — 0 DH at `Intro`, 1 after `read_identity()`
+//!    (`es`), 2 after `authenticate()` (`+ ss`), 4 after `accept()`
+//!    (`+ ee, se`); the initiator pays exactly 4. The ladder is the
+//!    reference suite's published price list; asserting it per curve is what
+//!    says a new curve rides the same staged accept rather than a shortcut.
 //! 2. **The tap shows exactly one HandshakeInit and one HandshakeResp of the
-//!    contract's literal lengths** (§2.3: `INIT = 2·PK + 66`,
-//!    `RESP = PK + 42`) — measured on the wire, not read off the consts.
+//!    literal lengths** (`INIT = 2·PK + 66`, `RESP = PK + 42`) — measured on
+//!    the wire, not read off the consts.
 //! 3. **Traffic**: 8 KiB each way over a bidirectional stream (seven times
-//!    §9.1's 1169-byte datagram payload, so packetisation, ACKs, credit and
+//!    the 1169-byte datagram payload, so packetisation, ACKs, credit and
 //!    reassembly all run many times under the new curve's session keys),
 //!    plus one datagram each way.
-//! 4. **Fail closed** — §2.2: *"A mismatched-suite packet dies silently: at
-//!    the length gate or at mac1 when the suites differ in curve — the same
-//!    fate as garbage … Either way nothing installs."* Across the full 90 s
+//! 4. **Fail closed** — a mismatched-suite packet dies silently: at the
+//!    length gate, or at mac1 when the suites differ in curve — the same
+//!    fate as garbage. Either way nothing installs. Across the full 90 s
 //!    `HANDSHAKE_GIVEUP` the responder mints no `Intro`, transmits nothing
 //!    and spends **0 DH**, and the initiator gives up with `TimedOut`.
-//! 5. **IKpsk1** on a non-P-256 curve (`slither::channel_psk!`, ruling 280):
-//!    the shared key establishes; a wrong key is refused at §6.1's 2 DH and
-//!    no HandshakeResp is ever sent.
+//! 5. **IKpsk1** on a non-P-256 curve (`slither::channel_psk!`): the shared
+//!    key establishes; a wrong key is refused at the ordinary 2 DH and no
+//!    HandshakeResp is ever sent.
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! Every test is `#[tokio::test(start_paused = true)]` inside a `LocalSet`
-//! (§16.3's `!Send` actor). `tokio::time::timeout` is the observation
+//! (the shell is a `!Send` actor). `tokio::time::timeout` is the observation
 //! instrument: a resolving future costs no virtual time, a stuck one costs
 //! exactly its budget. There is no `sleep` in this file.
 //!
-//! # Ratified values are written as literals (working rule 9, ruling 271)
+//! # Frozen values are written as literals
 //!
 //! Lengths, packet-type bytes and timer values are spelled as values at
-//! each instantiation; a drift turns this file red, which per `CLAUDE.md`
-//! is a ruling request and not an expectation to update.
+//! each instantiation; a drift turns this file red, which signals a wire
+//! change and not an expectation to update.
 //!
-//! # Authorship (working rule 6)
-//!
-//! Written by the test author from `STORIES.md` S22, SPEC §2.2–§2.4,
-//! §6.1–§6.2, the binding contract for the curve-generic software identity,
-//! and the public API at base `b8e17e5` (built with the temporary
-//! local-hiss patch, which changes no slither source) — blind to the
-//! implementation. At
-//! that base `testutil::CountingIdentity` is P-256-only, so the non-P-256
-//! instantiations compile only once the implementation lands; every story
-//! body here also has a P-256 instantiation, which ran green at the base.
-//!
-//! The X25519 instantiations were added later by a second blind test
-//! author, from the X25519 slice's contract (C2/C7) at base `0b23af1`, where
-//! `SoftwareCurve` is not implemented for X25519: they compile only once the
-//! implementation lands. They reuse the story bodies above unchanged.
+//! The X25519 instantiations reuse the test bodies above unchanged.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -127,14 +108,14 @@ mod x25519_pairing {
 mod p256_pairing {
     slither::channel_psk! {
         /// `IKpsk1` over the reference triple — the control instantiation
-        /// of the same story body.
+        /// of the same test body.
         pub P256Pairing<hiss::noise::P256, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
     }
 }
 
 mod p521_pairing {
     slither::channel_psk! {
-        /// `IKpsk1` over `P521 / ChaChaPoly / Blake2b` — the pairing story on
+        /// `IKpsk1` over `P521 / ChaChaPoly / Blake2b` — the pairing test on
         /// a NIST curve other than the reference.
         pub P521Pairing<hiss::noise::P521, hiss::noise::ChaChaPoly, hiss::noise::Blake2b>;
     }
@@ -158,30 +139,30 @@ use x448_pairing::X448Pairing;
 use x25519::X25519Suite;
 use x25519_pairing::X25519Pairing;
 
-// ── ratified values, as literals ──────────────────────────────────────
+// ── frozen values, as literals ──────────────────────────────────────
 
-/// §3.1: `PKT_HANDSHAKE_INIT` = `0x01`.
+/// `PKT_HANDSHAKE_INIT` = `0x01`.
 const PKT_HANDSHAKE_INIT: u8 = 0x01;
 
-/// §3.1: `PKT_HANDSHAKE_RESP` = `0x02`.
+/// `PKT_HANDSHAKE_RESP` = `0x02`.
 const PKT_HANDSHAKE_RESP: u8 = 0x02;
 
-/// §3.2: the InitHeader is 6 bytes; msg1 (and its ephemeral) follows.
+/// The InitHeader is 6 bytes; msg1 (and its ephemeral) follows.
 const INIT_HEADER: usize = 6;
 
-/// §3.3: the RespHeader is 10 bytes; msg2 (and its ephemeral) follows.
+/// The RespHeader is 10 bytes; msg2 (and its ephemeral) follows.
 const RESP_HEADER: usize = 10;
 
-/// §5.5 step 6: `HANDSHAKE_GIVEUP` = 90 s.
+/// `HANDSHAKE_GIVEUP` = 90 s.
 const GIVEUP: Duration = Duration::from_secs(90);
 
-/// §16.5: `SHELL_LATENESS_BOUND` = 250 ms.
+/// `SHELL_LATENESS_BOUND` = 250 ms.
 const SHELL_LATENESS_BOUND: Duration = Duration::from_millis(250);
 
 /// Virtual-time budget for something that must resolve.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// Seven times §9.1's 1169-byte `MAX_DATAGRAM_PAYLOAD`.
+/// Seven times the 1169-byte `MAX_DATAGRAM_PAYLOAD`.
 const PAYLOAD_LEN: usize = 8 << 10;
 
 // ══════════════════════════════════════════════════════════════════════
@@ -195,14 +176,14 @@ const PAYLOAD_LEN: usize = 8 << 10;
 
 struct Node<I: Identity> {
     ep: Endpoint<I>,
-    /// §6.1's cumulative DH ladder, endpoint-wide.
+    /// The cumulative DH ladder, endpoint-wide.
     dhs: DhCounter,
     pk: PublicKeyOf<I>,
     addr: SocketAddr,
 }
 
 /// One `CountingIdentity<$S>` endpoint on `$net`. Must run inside a
-/// `LocalSet` (§16.3: `spawn_local`).
+/// `LocalSet` (`spawn_local`).
 macro_rules! node {
     ($S:ty, $net:expr, $seed:expr, $addr:expr) => {{
         let id = CountingIdentity::<$S>::seeded([$seed; 32]);
@@ -225,8 +206,8 @@ fn addr(host: u8, port: u16) -> SocketAddr {
         .expect("literal addr")
 }
 
-/// Every datagram of packet type `ty` the fabric carried, in order. §3.1
-/// makes byte 0 the type for every packet, so the filter is exact.
+/// Every datagram of packet type `ty` the fabric carried, in order.
+/// Byte 0 is the type for every packet, so the filter is exact.
 fn packets_of(tap: &Tap, ty: u8) -> Vec<Spied> {
     tap.snapshot()
         .into_iter()
@@ -242,7 +223,7 @@ fn sent_by(tap: &Tap, from: SocketAddr) -> Vec<Spied> {
         .collect()
 }
 
-/// Write the whole buffer, looping over partial writes as §16.2 requires.
+/// Write the whole buffer, looping over partial writes.
 async fn write_all<S: Handshake>(tx: &mut SendStream<S>, buf: &[u8], what: &str) {
     let mut done = 0usize;
     while done < buf.len() {
@@ -301,21 +282,21 @@ fn payload(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8).collect()
 }
 
-/// What one curve must put on the wire, as literals from the contract.
+/// What one curve must put on the wire, as literals.
 #[derive(Clone, Copy)]
 struct WireShape {
-    /// §2.3/§2.4: `PK`, the canonical public-key length.
+    /// `PK`, the canonical public-key length.
     pk: usize,
-    /// §2.3: `INIT_PACKET_LEN`.
+    /// `INIT_PACKET_LEN`.
     init: usize,
-    /// §2.3: `RESP_PACKET_LEN`.
+    /// `RESP_PACKET_LEN`.
     resp: usize,
-    /// §2.4: SEC1 uncompressed (`0x04 ‖ X ‖ Y`) — the NIST curves.
+    /// SEC1 uncompressed (`0x04 ‖ X ‖ Y`) — the NIST curves.
     sec1: bool,
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// B. 1–3 — establish, price the ladder, measure the wire, carry traffic
+// Establish, price the ladder, measure the wire, carry traffic
 // ══════════════════════════════════════════════════════════════════════
 
 /// The body of B.1–B.3 for one suite. Every broken build it separates:
@@ -339,9 +320,9 @@ where
     I::Suite: Handshake<Psk = ()>,
     slither::identity::CurveOf<I>: hiss::curve::DhCurve,
 {
-    assert_eq!(a.pk.as_ref().len(), w.pk, "{label}: §2.4 canonical length");
+    assert_eq!(a.pk.as_ref().len(), w.pk, "{label}: canonical length");
     if w.sec1 {
-        assert_eq!(a.pk.as_ref()[0], 0x04, "{label}: §2.4 SEC1 uncompressed");
+        assert_eq!(a.pk.as_ref()[0], 0x04, "{label}: SEC1 uncompressed");
     }
     assert_ne!(
         a.pk.as_ref(),
@@ -358,7 +339,7 @@ where
         let intro =
             b.ep.accept()
                 .await
-                .expect("§16.2: accept() yields None only when the endpoint is closed");
+                .expect("accept() yields None only when the endpoint is closed");
         assert_eq!(
             intro.source(),
             a.addr,
@@ -367,40 +348,28 @@ where
         assert_eq!(
             b.dhs.get(),
             0,
-            "{label}: §6.1 stage 0 is 0 DH — an Intro that already cost a curve \
+            "{label}: stage 0 is 0 DH — an Intro that already cost a curve \
              operation is an eager read"
         );
 
         let claimed = intro
             .read_identity()
             .await
-            .expect("§6.1: a genuine same-suite msg1 must be readable");
-        assert_eq!(
-            b.dhs.get(),
-            1,
-            "{label}: §6.1 read_identity() is one DH (`es`)"
-        );
+            .expect("a genuine same-suite msg1 must be readable");
+        assert_eq!(b.dhs.get(), 1, "{label}: read_identity() is one DH (`es`)");
         assert!(
             claimed.claimed_static().as_ref() == a_pk.as_ref(),
-            "{label}: §6.1 the claimed static must be the dialler's"
+            "{label}: the claimed static must be the dialler's"
         );
 
         let proven = claimed
             .authenticate()
             .await
-            .expect("§6.1: authenticate() on a genuine msg1");
-        assert_eq!(
-            b.dhs.get(),
-            2,
-            "{label}: §6.1 authenticate() adds `ss` — 2 DH"
-        );
+            .expect("authenticate() on a genuine msg1");
+        assert_eq!(b.dhs.get(), 2, "{label}: authenticate() adds `ss` — 2 DH");
 
-        let conn = proven.accept().await.expect("§6.2: accept()");
-        assert_eq!(
-            b.dhs.get(),
-            4,
-            "{label}: §6.1 accept() adds `ee` + `se` — 4 DH"
-        );
+        let conn = proven.accept().await.expect("accept()");
+        assert_eq!(b.dhs.get(), 4, "{label}: accept() adds `ee` + `se` — 4 DH");
         conn
     };
 
@@ -410,7 +379,7 @@ where
     assert_eq!(
         a.dhs.get(),
         4,
-        "{label}: §6.1 the initiator pays exactly es, ss, ee, se"
+        "{label}: the initiator pays exactly es, ss, ee, se"
     );
     assert!(
         ca.remote_static().as_ref() == b.pk.as_ref(),
@@ -422,7 +391,7 @@ where
     );
     assert!(
         ca.is_established() && cb.is_established(),
-        "{label}: S22 establishes"
+        "{label}: the handshake establishes"
     );
 
     // ── the observed wire ────────────────────────────────────────────
@@ -441,12 +410,12 @@ where
     assert_eq!(
         inits[0].bytes.len(),
         w.init,
-        "{label}: §2.3 INIT_PACKET_LEN on the wire"
+        "{label}: INIT_PACKET_LEN on the wire"
     );
     assert_eq!(
         resps[0].bytes.len(),
         w.resp,
-        "{label}: §2.3 RESP_PACKET_LEN on the wire"
+        "{label}: RESP_PACKET_LEN on the wire"
     );
     if w.sec1 {
         assert_eq!(
@@ -490,22 +459,22 @@ where
 
     // ── one datagram each way ────────────────────────────────────────
     ca.send_datagram(b"curve datagram a->b")
-        .expect("§11: send_datagram");
+        .expect("send_datagram");
     assert_eq!(
         tokio::time::timeout(PATIENCE, cb.recv_datagram())
             .await
             .expect("recv_datagram resolved")
-            .expect("§11: recv_datagram"),
+            .expect("recv_datagram"),
         b"curve datagram a->b".to_vec(),
         "{label}: datagram a->b"
     );
     cb.send_datagram(b"curve datagram b->a")
-        .expect("§11: send_datagram");
+        .expect("send_datagram");
     assert_eq!(
         tokio::time::timeout(PATIENCE, ca.recv_datagram())
             .await
             .expect("recv_datagram resolved")
-            .expect("§11: recv_datagram"),
+            .expect("recv_datagram"),
         b"curve datagram b->a".to_vec(),
         "{label}: datagram b->a"
     );
@@ -580,7 +549,7 @@ establishes!(
 );
 
 // ══════════════════════════════════════════════════════════════════════
-// B. 4 — a cross-curve dial fails closed at 0 DH
+// A cross-curve dial fails closed at 0 DH
 // ══════════════════════════════════════════════════════════════════════
 
 /// The body of B.4 for one ordered pair of suites over different curves.
@@ -598,18 +567,19 @@ establishes!(
 /// | Any DH spent on a cross-curve packet | `dhs == 0`, an equality over the whole run |
 /// | A dial that "succeeds" or errors with something other than giving up | `ConnectError::TimedOut` at `HANDSHAKE_GIVEUP` |
 /// | **The vacuous run** — nothing arrived, which satisfies every negative assertion for free | the 15..=20 initiations measured on the tap, every one addressed to the responder at the initiator's literal length |
-/// | An identity whose `open()` replays one ephemeral (a cloned RNG) — §5.5 requires a fresh ephemeral per retransmit | every initiation's ephemeral is distinct |
+/// | An identity whose `open()` replays one ephemeral (a cloned RNG) — the handshake requires a fresh ephemeral per retransmit | every initiation's ephemeral is distinct |
 /// | **A responder that never reads its socket** — the tap records *sends*, not arrivals, so the count above cannot see it | the positive control: a same-suite third node dials the same responder afterwards and its `Intro` surfaces, at 0 DH |
 ///
-/// **What this story does not isolate: the length gate.** The decoy is a
+/// **What this test does not isolate: the length gate.** The decoy is a
 /// key of the *initiator's* curve, so the initiation's mac1 is keyed for the
 /// decoy, not for the responder: a responder with no length gate at all
 /// still drops every one of these packets at mac1 (a mutation run confirmed
-/// it — the `select!` arm stays silent). That is §2.2's *"at the length gate
-/// or at mac1"*, and it is what this story asserts. The tests that isolate
-/// the exact gate are `tests/spec_curves.rs`' `cross_curve_length_gate!`
-/// instantiations, which re-key mac1 for the responder's real static so
-/// that only the length is left to drop the packet.
+/// it — the `select!` arm stays silent). That is the rule that a
+/// mismatched-suite packet dies at the length gate or at mac1, and it is
+/// what this test asserts. The tests that isolate the exact gate are
+/// `tests/spec_curves.rs`' `cross_curve_length_gate!` instantiations, which
+/// re-key mac1 for the responder's real static so that only the length is
+/// left to drop the packet.
 async fn fails_closed<IA, IB>(
     tap: &Tap,
     a: Node<IA>,
@@ -635,17 +605,17 @@ async fn fails_closed<IA, IB>(
     let outcome = tokio::select! {
         biased;
         intro = b.ep.accept() => panic!(
-            "{label}: S22/§2.2: the responder queued a cross-curve initiation \
+            "{label}: the responder queued a cross-curve initiation \
              (from {:?}) — it must die at the length gate, before the queue",
             intro.map(|i| i.source())
         ),
         r = tokio::time::timeout(GIVEUP + SHELL_LATENESS_BOUND, dialling) => r.unwrap_or_else(|_| {
-            panic!("{label}: §5.5 step 6: the dial had not resolved by HANDSHAKE_GIVEUP + lateness")
+            panic!("{label}: the dial had not resolved by HANDSHAKE_GIVEUP + lateness")
         }),
     };
     assert!(
         matches!(outcome, Err(ConnectError::TimedOut)),
-        "{label}: §5.5 step 6 / §2.2: a cross-curve dial installs nothing — it gives \
+        "{label}: a cross-curve dial installs nothing — it gives \
          up with TimedOut. Got {outcome:?}"
     );
 
@@ -655,7 +625,7 @@ async fn fails_closed<IA, IB>(
         .collect();
     assert!(
         (15..=20).contains(&inits.len()),
-        "{label}: fixture: §5.5's 5 s + jitter train puts 15-20 initiations on the wire \
+        "{label}: fixture: the 5 s + jitter retransmit train puts 15-20 initiations on the wire \
          across HANDSHAKE_GIVEUP; observed {}",
         inits.len()
     );
@@ -668,26 +638,26 @@ async fn fails_closed<IA, IB>(
         assert_eq!(
             init.bytes.len(),
             a_shape.init,
-            "{label}: initiation {n}: §2.3 the initiator's INIT_PACKET_LEN"
+            "{label}: initiation {n}: the initiator's INIT_PACKET_LEN"
         );
         assert!(
             ephemerals.insert(init.bytes[INIT_HEADER..INIT_HEADER + a_shape.pk].to_vec()),
-            "{label}: initiation {n} reused an ephemeral — §5.5 requires a fresh one per \
-             retransmit"
+            "{label}: initiation {n} reused an ephemeral — each retransmit requires a fresh \
+             one"
         );
     }
 
     let responder_sent = sent_by(tap, b.addr);
     assert!(
         responder_sent.is_empty(),
-        "{label}: §2.2: a mismatched-suite packet dies silently; the responder sent {} \
+        "{label}: a mismatched-suite packet dies silently; the responder sent {} \
          datagram(s)",
         responder_sent.len()
     );
     assert_eq!(
         b.dhs.get(),
         0,
-        "{label}: §2.2/§6.1: a cross-curve initiation dies before any DH — {} arrivals, \
+        "{label}: a cross-curve initiation dies before any DH — {} arrivals, \
          0 DH",
         inits.len()
     );
@@ -710,7 +680,7 @@ async fn fails_closed<IA, IB>(
                  measured a responder that was not listening"
             )
         })
-        .expect("§16.2: accept() yields None only when the endpoint is closed");
+        .expect("accept() yields None only when the endpoint is closed");
     assert_eq!(
         intro.source(),
         control.addr,
@@ -719,7 +689,7 @@ async fn fails_closed<IA, IB>(
     assert_eq!(
         b.dhs.get(),
         0,
-        "{label}: positive control: §6.1 stage 0 — the Intro itself is 0 DH"
+        "{label}: positive control: stage 0 — the Intro itself is 0 DH"
     );
     let claimed = intro
         .read_identity()
@@ -863,7 +833,7 @@ fails_closed!(
 );
 
 // ══════════════════════════════════════════════════════════════════════
-// B. 5 — IKpsk1 on a non-P-256 curve
+// IKpsk1 on a non-P-256 curve
 // ══════════════════════════════════════════════════════════════════════
 
 fn paired_key() -> Psk {
@@ -874,7 +844,7 @@ fn wrong_key() -> Psk {
     Psk::from_bytes([0xA5; 32])
 }
 
-/// §2.2: the psk token puts no bytes on the wire, so every §2.3 size equals
+/// The psk token puts no bytes on the wire, so every size equals
 /// the IK suite's over the same curve; only the protocol name differs.
 #[test]
 fn x448_pairing_suite_renames_the_protocol_and_moves_no_wire_byte() {
@@ -893,7 +863,7 @@ fn x448_pairing_suite_renames_the_protocol_and_moves_no_wire_byte() {
     );
 }
 
-/// The shared key establishes: §6.1's ladder at 1 DH after
+/// The shared key establishes: the ladder at 1 DH after
 /// `read_identity()`, 4 after admission (a `psk` token mixes a key and
 /// performs no DH), the measured INIT/RESP lengths are the curve's IK
 /// lengths, and the session carries a round trip both ways.
@@ -911,17 +881,13 @@ where
     let ceremony = async {
         let intro = window.ep.accept().await.expect("the accept queue is open");
         assert_eq!(intro.source(), device.addr);
-        assert_eq!(window.dhs.get(), 0, "{label}: §6.1 stage 0 is 0 DH");
+        assert_eq!(window.dhs.get(), 0, "{label}: stage 0 is 0 DH");
         let claimed = intro.read_identity().await.expect("read_identity");
         assert!(
             claimed.claimed_static().as_ref() == device_pk.as_ref(),
             "{label}: the claimed static is the dialling device's"
         );
-        assert_eq!(
-            window.dhs.get(),
-            1,
-            "{label}: §6.1 the intro read is one `es`"
-        );
+        assert_eq!(window.dhs.get(), 1, "{label}: the intro read is one `es`");
         claimed
             .authenticate_with(paired_key())
             .await
@@ -935,7 +901,7 @@ where
     assert_eq!(
         window.dhs.get(),
         4,
-        "{label}: §6.1 admission is the ordinary four DH"
+        "{label}: admission is the ordinary four DH"
     );
 
     let inits = packets_of(tap, PKT_HANDSHAKE_INIT);
@@ -945,12 +911,12 @@ where
     assert_eq!(
         inits[0].bytes.len(),
         w.init,
-        "{label}: §2.2 the psk token adds no bytes"
+        "{label}: the psk token adds no bytes"
     );
     assert_eq!(
         resps[0].bytes.len(),
         w.resp,
-        "{label}: §2.2 the psk token adds no bytes"
+        "{label}: the psk token adds no bytes"
     );
 
     let want = payload(PAYLOAD_LEN);
@@ -972,7 +938,7 @@ where
 }
 
 /// A dialler holding the wrong key is refused with
-/// [`AuthError::HandshakeFailed`] at §6.1's ordinary 2 DH, and the window
+/// [`AuthError::HandshakeFailed`] at the ordinary 2 DH, and the window
 /// never sends a HandshakeResp. A build that accepted the PSK argument and
 /// ignored it is plain IK under another name: it establishes here.
 async fn psk_refuses_wrong_key<I>(tap: &Tap, uninvited: Node<I>, window: Node<I>, label: &str)
@@ -1004,7 +970,7 @@ where
     assert_eq!(
         window.dhs.get(),
         2,
-        "{label}: the refusal costs §6.1's ordinary 2 DH — no more, and no less"
+        "{label}: the refusal costs the ordinary 2 DH — no more, and no less"
     );
     settle().await;
     assert!(
@@ -1056,7 +1022,7 @@ psk_story!(
     resp = 98,
     sec1 = false
 );
-/// §2.2, over X25519: the psk token moves no wire byte, so the sizes are
+/// Over X25519: the psk token moves no wire byte, so the sizes are
 /// the X25519 IK suite's (32 / 108 / 48 / 130 / 74) and only the name
 /// changes.
 #[test]
@@ -1095,7 +1061,7 @@ psk_story!(
     sec1 = true
 );
 
-/// §2.2 on P-521: the psk token puts no bytes on the wire, so the sizes are
+/// On P-521: the psk token puts no bytes on the wire, so the sizes are
 /// P-521's IK sizes; only the protocol name differs.
 #[test]
 fn p521_pairing_suite_renames_the_protocol_and_moves_no_wire_byte() {
@@ -1121,12 +1087,12 @@ psk_story!(
 );
 
 // ══════════════════════════════════════════════════════════════════════
-// B. 6 — the other cipher and the other hash on a new curve
+// The other cipher and the other hash on a new curve
 // ══════════════════════════════════════════════════════════════════════
 
 /// `P384 / AesGcm / Sha512`: the protocol name the build produces, and the
-/// six §2.3 sizes — which depend on the curve alone (`TAG` = 16 for both
-/// AEADs, ruling 68; the hash moves no wire byte).
+/// six sizes — which depend on the curve alone (`TAG` = 16 for both
+/// AEADs; the hash moves no wire byte).
 #[test]
 fn p384_aes_sha512_suite_name_and_sizes_are_pinned() {
     assert_eq!(
@@ -1153,7 +1119,7 @@ establishes!(
 /// **A same-curve mismatch on P-384: `AesGcm / Sha512` dialling
 /// `ChaChaPoly / Blake2b`.** Modelled on `tests/story_suite.rs`' P-256 AES
 /// sibling test. Same curve, so the initiation has the responder's length
-/// (260) and §4.1's mac1 key carries no suite: both pre-DH gates pass, the
+/// (260) and the mac1 key carries no suite: both pre-DH gates pass, the
 /// `Intro` surfaces at 0 DH, and the mismatch dies at msg1's first AEAD
 /// open, which `read_identity()` reports as `Malformed` at exactly 1 DH
 /// (the `es` paid before the open). Across the whole 90 s give-up window
@@ -1183,17 +1149,17 @@ async fn p384_aes_sha512_initiation_dies_at_a_chacha_blake2b_responders_probe() 
         let intro = tokio::time::timeout(PATIENCE, chacha.ep.accept())
             .await
             .expect(
-                "§2.2: a same-curve sibling's initiation passes the length gate and mac1 \
+                "a same-curve sibling's initiation passes the length gate and mac1 \
                  and must reach the staged queue",
             )
-            .expect("§16.2: accept() yields None only when the endpoint is closed");
+            .expect("accept() yields None only when the endpoint is closed");
         assert_eq!(intro.source(), aes.addr);
         let inits = packets_of(&tap, PKT_HANDSHAKE_INIT);
         assert!(!inits.is_empty(), "fixture: no HandshakeInit on the fabric");
         for init in &inits {
-            assert_eq!(init.bytes.len(), 260, "§2.3: P-384's INIT_PACKET_LEN");
+            assert_eq!(init.bytes.len(), 260, "P-384's INIT_PACKET_LEN");
         }
-        assert_eq!(chacha.dhs.get(), 0, "§6.9: an unprobed Intro is 0 DH");
+        assert_eq!(chacha.dhs.get(), 0, "an unprobed Intro is 0 DH");
 
         let verdict = tokio::time::timeout(PATIENCE, intro.read_identity())
             .await
@@ -1201,22 +1167,18 @@ async fn p384_aes_sha512_initiation_dies_at_a_chacha_blake2b_responders_probe() 
             .map_err(|e| e.into_error());
         assert!(
             matches!(verdict, Err(IntroError::Malformed)),
-            "§2.2: a same-curve sibling's msg1 dies at the first AEAD open, reported \
+            "a same-curve sibling's msg1 dies at the first AEAD open, reported \
              `Malformed`; got {:?}",
             verdict.as_ref().map(|_| "Ok(claimed)")
         );
-        assert_eq!(
-            chacha.dhs.get(),
-            1,
-            "§6.9: the probe costs exactly its `es`"
-        );
+        assert_eq!(chacha.dhs.get(), 1, "the probe costs exactly its `es`");
 
         let outcome = tokio::time::timeout(GIVEUP + SHELL_LATENESS_BOUND, dialling)
             .await
-            .expect("§5.5 step 6: the dial had not resolved by HANDSHAKE_GIVEUP + lateness");
+            .expect("the dial had not resolved by HANDSHAKE_GIVEUP + lateness");
         assert!(
             matches!(outcome, Err(ConnectError::TimedOut)),
-            "§5.5 step 6 / §2.2: a mismatched-suite dial gives up with TimedOut. \
+            "a mismatched-suite dial gives up with TimedOut. \
              Got {outcome:?}"
         );
         let ladder = packets_of(&tap, PKT_HANDSHAKE_INIT).len();
@@ -1226,39 +1188,35 @@ async fn p384_aes_sha512_initiation_dies_at_a_chacha_blake2b_responders_probe() 
         );
         assert!(
             sent_by(&tap, chacha.addr).is_empty(),
-            "§2.2: a mismatched-suite packet dies silently"
+            "a mismatched-suite packet dies silently"
         );
         assert_eq!(
             chacha.dhs.get(),
             1,
-            "§6.9: one probe, one `es` — {ladder} arrivals, one probe"
+            "one probe, one `es` — {ladder} arrivals, one probe"
         );
         let probe = chacha.ep.connect(aes.addr, aes.pk);
-        assert!(
-            probe.is_ok(),
-            "§2.2: nothing installs — got {:?}",
-            probe.err()
-        );
+        assert!(probe.is_ok(), "nothing installs — got {:?}", probe.err());
     })
     .await;
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// B. 7 — simultaneous open on a new curve (§6.6–§6.7, S4)
+// Simultaneous open on a new curve
 // ══════════════════════════════════════════════════════════════════════
 
 /// Two nodes `connect()` to each other with no `.await` between the calls,
-/// so both pendings exist before either initiation is on the wire (ruling
-/// 90: the pending is minted synchronously), and each meets the other's
-/// msg1 with a pending of its own. Modelled on `tests/story_mobility.rs`'
-/// S4 story.
+/// so both pendings exist before either initiation is on the wire (the
+/// pending is minted synchronously), and each meets the
+/// other's msg1 with a pending of its own. Modelled on the simultaneous-open
+/// test in `tests/story_mobility.rs`.
 ///
-/// §6.7: *"the peer with the lexicographically smaller static public key is
-/// the winning initiator"*, compared over §2.4's canonical encoding as
-/// unsigned octet strings. The loser writes msg2 and installs as responder
-/// (§6.6), so the direction is asserted twice: **the only HandshakeResp on
+/// *"the peer with the lexicographically smaller static public key is
+/// the winning initiator"*, compared over the canonical public-key encoding as
+/// unsigned octet strings. The loser writes msg2 and installs as responder,
+/// so the direction is asserted twice: **the only HandshakeResp on
 /// the wire comes from the larger static's address**, and a stream the
-/// smaller side opens carries the connection initiator's parity (§9.1)
+/// smaller side opens carries the connection initiator's parity
 /// while one the larger side opens does not.
 ///
 /// Run with both call orders (`first_is_a`), because a build that lets
@@ -1294,13 +1252,13 @@ where
         tokio::time::timeout(PATIENCE, db)
     );
     let ca = ra
-        .expect("§6.6: a's dial resolved")
-        .expect("§6.6/§6.7: both dials resolve Ok");
+        .expect("a's dial resolved")
+        .expect("both dials resolve Ok");
     let cb = rb
-        .expect("§6.6: b's dial resolved")
-        .expect("§6.6/§6.7: both dials resolve Ok");
+        .expect("b's dial resolved")
+        .expect("both dials resolve Ok");
 
-    // §6.7's ordering, computed here from the canonical octets.
+    // The tie-break ordering, computed here from the canonical octets.
     let a_smaller = a.pk.as_ref() < b.pk.as_ref();
     let (small, large, small_addr, large_addr) = if a_smaller {
         (&ca, &cb, a.addr, b.addr)
@@ -1318,23 +1276,23 @@ where
     assert_eq!(
         resps.len(),
         1,
-        "{label}: §6.6: exactly one msg2 — the tie-break loser's"
+        "{label}: exactly one msg2 — the tie-break loser's"
     );
     assert_eq!(
         resps[0].src, large_addr,
-        "{label}: §6.7: the LARGER static loses and writes msg2; the smaller \
+        "{label}: the LARGER static loses and writes msg2; the smaller \
          ({small_addr}) is the winning initiator"
     );
     for (side, ep) in [("a", &a.ep), ("b", &b.ep)] {
         assert!(
             tokio::time::timeout(PATIENCE, ep.accept()).await.is_err(),
-            "{label}: §6.6: the crossing initiation reached {side}'s application"
+            "{label}: the crossing initiation reached {side}'s application"
         );
     }
     assert!(ca.remote_static().as_ref() == b.pk.as_ref());
     assert!(cb.remote_static().as_ref() == a.pk.as_ref());
 
-    // Stream parity: the smaller static is the connection initiator (§9.1).
+    // Stream parity: the smaller static is the connection initiator.
     for (opener, peer, opener_is_small) in [(small, large, true), (large, small, false)] {
         let bi = tokio::time::timeout(PATIENCE, opener.open_bi())
             .await
@@ -1344,7 +1302,7 @@ where
         assert_eq!(
             id.initiated_by_connection_initiator(),
             opener_is_small,
-            "{label}: §6.7/§9.1: stream parity says the {} static is the initiator",
+            "{label}: stream parity says the {} static is the initiator",
             if opener_is_small { "smaller" } else { "larger" }
         );
         let (mut tx, _rx) = bi.split();
@@ -1410,27 +1368,25 @@ simultaneous_open!(
 );
 
 // ══════════════════════════════════════════════════════════════════════
-// Ruling 306 — the prelude carries all five hashes, and no suite
+// The prelude carries all five hashes, and no suite
 // ══════════════════════════════════════════════════════════════════════
 //
-// Ruling 306: `slither::prelude` exports `Blake2s`, `Sha256`, `Sha384` and
+// `slither::prelude` exports `Blake2s`, `Sha256`, `Sha384` and
 // `Sha512` beside `Blake2b`, so the one `use slither::prelude::*;` line
 // names every parameter a `channel!` / `channel_psk!` invocation can take
 // at hiss 0.5.4 (five curves, two ciphers, five hashes). Nothing else is
 // added; no suite or handshake type is pre-declared or exported, and
-// `slither::packet::ReferenceSuite` stays out of the prelude. Written from
-// the ruling's text, before the export exists (working rule 6).
+// `slither::packet::ReferenceSuite` stays out of the prelude.
 //
 // **A missing hash is a COMPILE failure of this whole file, and that is
 // the pin.** Each `prelude_<hash>` module below imports its suite
 // parameters through `use slither::prelude::*;` and nothing else, and
 // `prelude_hashes_are_hiss_own_types` names each hash by its full
 // `slither::prelude::` path: if any of the five is not exported, the name
-// does not resolve and no test in `story_curves` builds. Before ruling 306
-// is implemented this file is red for exactly that reason.
+// does not resolve and no test in `story_curves` builds.
 //
-// What the broken preludes do (working rule 9), and which assertion
-// separates each from the ruled one:
+// What the broken preludes do, and which assertion
+// separates each from the intended one:
 //
 // - **A hash missing** → unresolved name, compile error (above).
 // - **A hash aliased to another** (`pub use hiss::noise::Sha512 as Sha384;`)
@@ -1455,8 +1411,8 @@ simultaneous_open!(
 // - Note what does **not** separate anything: a local declaration
 //   shadowing a glob compiles whether or not the glob has the name, and
 //   so does an explicit `use` beside a glob. The compatibility module
-//   (`prelude_beside_explicit_hiss_import`) therefore pins the *ruling's
-//   compatibility claim* (it compiles, and names the same type), not the
+//   (`prelude_beside_explicit_hiss_import`) therefore pins the
+//   *compatibility claim* (it compiles, and names the same type), not the
 //   export — the export is pinned by the modules above it.
 
 /// `BLAKE2s` over X25519 and ChaChaPoly.
@@ -1491,7 +1447,7 @@ mod prelude_sha512 {
     }
 }
 
-/// `BLAKE2b` (exported before ruling 306) over P-521 and AES-GCM — the
+/// `BLAKE2b` (exported from the start) over P-521 and AES-GCM — the
 /// fifth hash, so all five go through the one import line.
 mod prelude_blake2b {
     use slither::prelude::*;
@@ -1524,8 +1480,8 @@ mod prelude_sha256_psk {
     }
 }
 
-/// `channel_psk!` over `SHA512`, P-384 and AES-GCM — the pair bubble uses,
-/// on the pairing pattern.
+/// `channel_psk!` over `SHA512`, P-384 and AES-GCM — a pair an application
+/// might use, on the pairing pattern.
 mod prelude_sha512_psk {
     use slither::prelude::*;
     slither::channel_psk! {
@@ -1533,9 +1489,9 @@ mod prelude_sha512_psk {
     }
 }
 
-/// What consumers wrote before ruling 306: the prelude glob beside an
-/// explicit `hiss::noise` import of a hash the prelude now also carries.
-/// The ruling says this keeps compiling (the same item by two paths is not
+/// What consumers wrote before the prelude carried every hash: the prelude
+/// glob beside an explicit `hiss::noise` import of a hash the prelude now
+/// also carries. This keeps compiling (the same item by two paths is not
 /// a conflict) and names the same type.
 mod prelude_beside_explicit_hiss_import {
     use hiss::noise::Sha512;
@@ -1549,8 +1505,8 @@ mod prelude_beside_explicit_hiss_import {
     }
 }
 
-/// Both globs at once. Every hash name below is supplied by *both* globs
-/// after ruling 306; that compiles only because each is the same item. A
+/// Both globs at once. Every hash name below is supplied by *both* globs;
+/// that compiles only because each is the same item. A
 /// prelude exporting a different type under any of these names makes the
 /// name ambiguous here, a compile error.
 mod prelude_and_hiss_globs {
@@ -1571,8 +1527,8 @@ mod prelude_and_hiss_globs {
     }
 
     /// One name only each glob has, so neither glob is an unused import
-    /// whichever one rustc credits with the names they share (before
-    /// ruling 306, `hiss::noise::*` alone supplied every suite parameter
+    /// whichever one rustc credits with the names they share (when the prelude carried
+    /// fewer hashes, `hiss::noise::*` alone supplied every suite parameter
     /// here and the prelude glob was flagged unused).
     pub fn each_glob_in_use() -> [std::any::TypeId; 2] {
         [
@@ -1590,7 +1546,7 @@ mod own_suite_names {
     pub enum IKpsk1 {}
 }
 
-/// Ruling 306: no suite or handshake type is exported from the prelude.
+/// No suite or handshake type is exported from the prelude.
 /// Naming each of these three resolves to `own_suite_names`' type only if
 /// the prelude glob has no item of that name in the type namespace; if it
 /// had one, two globs would supply different items and the use would be
@@ -1614,7 +1570,7 @@ mod prelude_exports_no_suite_or_handshake_name {
     }
 }
 
-/// Ruling 306, through the one import line: each hash names its suite's
+/// Through the one import line: each hash names its suite's
 /// protocol, and the name follows the hash's *type* (`Hash::NAME`), so a
 /// prelude exporting the wrong type under a right name reads wrong here.
 /// Five hashes, five curves, both ciphers, both patterns.
@@ -1658,7 +1614,7 @@ fn prelude_suites_over_every_hash_name_their_protocol() {
     );
 }
 
-/// Ruling 306: each of the five is hiss's own item re-exported, not a
+/// Each of the five is hiss's own item re-exported, not a
 /// slither type and not a sibling under a borrowed name; and the five are
 /// five distinct types. A hash missing from the prelude fails to resolve
 /// here (compile error); one aliased to another fails both assertions.
@@ -1684,7 +1640,7 @@ fn prelude_hashes_are_hiss_own_types() {
     assert_eq!(distinct.len(), 5, "the five hashes are five types");
 }
 
-/// Ruling 306's compatibility claim: pre-ruling consumer code — the
+/// The compatibility claim: older consumer code — the
 /// prelude glob plus an explicit `use hiss::noise::Sha512;` — still
 /// compiles (the module above), names the prelude's own `Sha512`, and its
 /// suite is the SHA-512 suite.
@@ -1700,7 +1656,7 @@ fn prelude_beside_explicit_hiss_import_names_the_same_type() {
     );
 }
 
-/// Ruling 306: `use slither::prelude::*;` beside `use hiss::noise::*;`
+/// `use slither::prelude::*;` beside `use hiss::noise::*;`
 /// compiles while naming every hash (the module above), and what each
 /// name resolves to is hiss's item.
 #[test]
@@ -1729,7 +1685,7 @@ fn prelude_and_hiss_globs_agree_on_every_hash() {
     );
 }
 
-/// Ruling 306: the prelude exports no `ReferenceSuite`, `IK` or `IKpsk1`
+/// The prelude exports no `ReferenceSuite`, `IK` or `IKpsk1`
 /// (the module above compiles only then); each name resolved to this
 /// test's own type, and the prelude glob was in scope while it did.
 #[test]

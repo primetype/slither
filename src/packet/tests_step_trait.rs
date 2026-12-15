@@ -3,8 +3,7 @@
 //! steps on `HandshakeSteps<P>` for both families, and the source fences
 //! on the files where the seam's KEM arms live.
 //!
-//! Written from the slice contract, blind to the implementation. Every
-//! test names the broken build it exists to turn red.
+//! Every test names the broken build it exists to turn red.
 
 use std::any::TypeId;
 use std::marker::PhantomData;
@@ -764,7 +763,7 @@ fn connection_core(src: &str) -> String {
     code_of(&head)
 }
 
-/// A8. Ruling 291's rule, for the files where the seam places KEM claim
+/// A8. The rule, for the files where the seam places KEM claim
 /// handling: nothing in them confirms, vouches for or releases a claim.
 /// Broken: a KEM arm that binds the claim, or releases it with
 /// `.into_unverified()`.
@@ -816,7 +815,7 @@ fn new_seam_files_release_no_claim() {
             assert_eq!(
                 count_calls(code, verb),
                 0,
-                "{file}: `{verb}(` is called; ruling 291 keeps claims unconfirmed here"
+                "{file}: `{verb}(` is called; claims stay unconfirmed here"
             );
         }
         assert_eq!(
@@ -1100,14 +1099,13 @@ fn attributes_above_reexport<'a>(src: &'a str, item: &str, file: &str) -> Vec<&'
         .collect()
 }
 
-/// Answer 21 ("hidden until publication") for every item of the slice
-/// contract's sections 3.1-3.3 that it marks doc-hidden, and for the two
-/// witnesses and their aliases now on the family trait: each one keeps
-/// `#[doc(hidden)]` and the not-public-API sentence, and each packet-root
-/// re-export of a family item keeps `#[doc(hidden)]`. Broken: the
-/// attribute or the sentence dropped from any of them. `packet::suite` is
-/// a public module, so `slither::packet::suite::FamilyKind` renders even
-/// while the packet root's re-export stays hidden; no other gate notices.
+/// Every item of the family seam that is meant to stay hidden until
+/// publication, and the two witnesses and their aliases on the family trait:
+/// each one keeps `#[doc(hidden)]` and the not-public-API sentence, and each
+/// packet-root re-export of a family item keeps `#[doc(hidden)]`. Broken: the
+/// attribute or the sentence dropped from any of them. `packet::suite` is a
+/// public module, so `slither::packet::suite::FamilyKind` renders even while
+/// the packet root's re-export stays hidden; no other gate notices.
 #[test]
 fn the_seam_items_stay_doc_hidden() {
     let suite = ("src/packet/suite.rs", include_str!("suite.rs"));
@@ -1190,7 +1188,7 @@ fn the_seam_items_stay_doc_hidden() {
     }
     assert_eq!(
         checked, 24,
-        "the contract's doc-hidden list with the family witnesses and their aliases, every item"
+        "the doc-hidden list with the family witnesses and their aliases, every item"
     );
     assert_eq!(reexports, 2, "the two aliases' re-exports");
 }
@@ -1207,14 +1205,13 @@ fn without_word(hay: &str, token: &str) -> String {
     out
 }
 
-/// "Exactly the published KEM items are exported" (inverted at the
-/// publication slice): every module that holds a KEM item stays
-/// `pub(crate)`, exactly the six KEM stamp macros are exported (two
-/// documented, four hidden helpers), and the only public re-exports that
+/// "Exactly the published KEM items are exported": every module that holds a
+/// KEM item stays `pub(crate)`, exactly the six KEM stamp macros are exported
+/// (two documented, four hidden helpers), and the only public re-exports that
 /// name a KEM item are the listed ones. Broken: `pub mod kem_suite`,
 /// `pub mod kem`, a seventh `#[macro_export]`, or any other `pub use` of a
-/// KEM item. Only `cargo doc -D warnings` sees the first two, and only
-/// while those modules' docs happen to link private items.
+/// KEM item. Only `cargo doc -D warnings` sees the first two, and only while
+/// those modules' docs happen to link private items.
 ///
 /// One name is exempt, in `src/packet/mod.rs` only: `KemOnlyOf`, the
 /// family's KEM witness. It is defined for every suite of either family
@@ -1278,7 +1275,7 @@ fn no_kem_item_is_exported() {
             "{file}: the set of exported KEM macros changed"
         );
     }
-    // The public KEM re-exports, each exactly (the publication slice).
+    // The public KEM re-exports, each exactly.
     let published = [
         ("src/packet/mod.rs", "pub use self::kem_suite::KemChannel"),
         (

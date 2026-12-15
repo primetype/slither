@@ -1,31 +1,24 @@
-//! **Streams — S12, S13, S14, S17.**
+//! **Streams: ordered delivery, independence, reset and flow control.**
 //!
-//! | Story | What it is |
-//! |---|---|
-//! | **S12** *(maintainer's #5)* | open a stream, write, the peer reads the same bytes in the same order with no gaps or duplicates, `finish()` delivers the FIN, the reader observes end-of-stream. |
-//! | **S13** | concurrent streams are independent — loss on one does not stall another — and stream ids carry the establishment parity fixed at S4. |
-//! | **S14** | reset a stream; the peer surfaces `ReadError::Reset(code)`; siblings and the connection are unaffected. |
-//! | **S17** | flow-control credit bounds unacknowledged data per stream *and* per connection; a slow reader stalls its own stream, not the connection. |
+//! * Open a stream, write; the peer reads the same bytes in the same order
+//!   with no gaps or duplicates, `finish()` delivers the FIN, and the reader
+//!   observes end-of-stream.
+//! * Concurrent streams are independent (loss on one does not stall
+//!   another), and stream ids carry the parity fixed at establishment.
+//! * Reset a stream: the peer surfaces `ReadError::Reset(code)`; siblings
+//!   and the connection are unaffected.
+//! * Flow-control credit bounds unacknowledged data per stream *and* per
+//!   connection; a slow reader stalls its own stream, not the connection.
 //!
-//! # Authorship (CLAUDE.md working rule 6)
-//!
-//! Written by the **blind test author for slice 4b**, from `STORIES.md`
-//! (236–286), `SPEC.md` §9/§10/§16.2/§16.9 and
-//! `.slices/04-streams/CONTRACT-4b.md` **alone**, while the implementer
-//! wrote `src/shell/` concurrently. No file under `src/shell/` and no line
-//! of `src/testutil/mod.rs` was read; the harness names below were taken
-//! from `.slices/00-ground/PLAN.md` §8.3 and from generated rustdoc.
-//!
-//! # Working rule 9 — every test names the build it separates
+//! # Every test names the build it separates
 //!
 //! *A bound is only a test if the degenerate case violates it.* Each test
 //! carries a `BROKEN BUILD:` block naming a concrete implementation that
-//! passes a weaker version of the test while being wrong. Where the plan
-//! asked for an assertion that a **correct** build can fail, the assertion
-//! is dropped and the reason is recorded in `.slices/04-streams/TESTS-4b.md`
-//! §3 rather than written as a flaky red.
+//! passes a weaker version of the test while being wrong. Where an assertion
+//! could fail on a **correct** build, it is not written, rather than
+//! written as a flaky red.
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! `tokio::time::timeout` is the observation instrument in both directions:
 //! [`within`] asserts *it resolved*, [`is_pending`] asserts *it had not
@@ -47,11 +40,8 @@ use slither::testutil::{FlakyPolicy, Pair, TestRecvStream, TestSendStream, local
 // ══════════════════════════════════════════════════════════════════════
 // FIXTURE
 //
-// `Pair` / `Peer` / `local` / `settle` are slice 0+3 harness and are used
-// as shipped. The three stream handles and the four `Connection` verbs are
-// 4b's and are called exactly as `CONTRACT-4b.md` §2/§3/§5 spells them —
-// if a name below does not compile, the contract and the implementation
-// disagree, and that is the finding, not a rename to be made here.
+// `Pair` / `Peer` / `local` / `settle` come from `slither::testutil` and are
+// used as shipped.
 // ══════════════════════════════════════════════════════════════════════
 
 /// Virtual-time budget for something that **must** resolve. Generous: on
@@ -114,11 +104,11 @@ fn assert_same_bytes(got: &[u8], want: &[u8], what: &str) {
     }
 }
 
-/// Write the whole buffer, looping over partial writes as §16.2 requires.
+/// Write the whole buffer, looping over partial writes.
 ///
-/// Asserts the two `write` rows that a shell can get wrong silently
-/// (`CONTRACT-4b.md` §3): `Ok(0)` means *only* that `buf` was empty, and a
-/// write never claims more than it was handed.
+/// Asserts the two `write` rules that a shell can get wrong silently:
+/// `Ok(0)` means *only* that `buf` was empty, and a write never claims more
+/// than it was handed.
 async fn write_all(s: &mut TestSendStream, buf: &[u8], what: &str) {
     let mut done = 0usize;
     while done < buf.len() {
@@ -127,7 +117,7 @@ async fn write_all(s: &mut TestSendStream, buf: &[u8], what: &str) {
             .unwrap_or_else(|e| panic!("{what}: write failed with {e:?}"));
         assert!(
             n >= 1,
-            "{what}: CONTRACT-4b §3 — `Ok(0)` means only that `buf` was empty; \
+            "{what}: `Ok(0)` means only that `buf` was empty; \
              a blocked write is `Pending`"
         );
         assert!(
@@ -152,7 +142,7 @@ async fn read_to_end(r: &mut TestRecvStream, what: &str) -> Vec<u8> {
             Ok(Some(n)) => {
                 assert!(
                     n >= 1,
-                    "{what}: CONTRACT-4b §5 — `Ok(Some(0))` means only that `buf` \
+                    "{what}: `Ok(Some(0))` means only that `buf` \
                      was empty; no data available is `Pending`"
                 );
                 assert!(n <= buf.len(), "{what}: read overran the caller's buffer");
@@ -161,7 +151,7 @@ async fn read_to_end(r: &mut TestRecvStream, what: &str) -> Vec<u8> {
             Ok(None) => break,
             Err(e) => panic!(
                 "{what}: expected a clean end of stream, got {e:?}. \
-                 `Reset(0)` here is CONTRACT-4b §9's named bug: a `Drop` that \
+                 `Reset(0)` here is the likeliest bug: a `Drop` that \
                  resets a stream `finish()` already closed."
             ),
         }
@@ -173,7 +163,7 @@ async fn read_to_end(r: &mut TestRecvStream, what: &str) -> Vec<u8> {
 ///
 /// The buffer is sized to the outstanding remainder on every call, so the
 /// `read` contract's `n <= buf.len()` makes overshoot unrepresentable —
-/// which is what lets the §10.3 re-grant boundary be tested at
+/// which is what lets the re-grant boundary (FC-3) be tested at
 /// `WINDOW/2 - 1` and `WINDOW/2` rather than "somewhere near half".
 async fn drain_exactly(r: &mut TestRecvStream, n: usize, what: &str) {
     let mut done = 0usize;
@@ -206,7 +196,7 @@ async fn fill_until_blocked(s: &mut TestSendStream, buf: &[u8], what: &str) -> (
             Ok(Ok(n)) => {
                 assert!(
                     n >= 1,
-                    "{what}: CONTRACT-4b §3 — a shell must report a blocked write as \
+                    "{what}: a shell must report a blocked write as \
                      `Pending`, never as `Ok(0)`"
                 );
                 done += n;
@@ -217,28 +207,26 @@ async fn fill_until_blocked(s: &mut TestSendStream, buf: &[u8], what: &str) -> (
     }
 }
 
-// ────────────────────────────── S12 ────────────────────────────────────
+// ────────────────────────── ordered delivery ───────────────────────────
 
-/// **S12 — a user can stream, over a path that reorders and duplicates.**
+/// **A user can stream, over a path that reorders and duplicates.**
 ///
-/// > Open a stream, write, the peer reads the same bytes in the same order
-/// > with no gaps or duplicates, `finish()` delivers the FIN, the reader
-/// > observes end-of-stream.
+/// Open a stream, write; the peer reads the same bytes in the same order
+/// with no gaps or duplicates, `finish()` delivers the FIN, and the reader
+/// observes end-of-stream.
 ///
-/// The name carries **`loss_free`** deliberately. Slice 4 has no
-/// retransmission; slice 5 owns the loss half of S12. A name that does not
-/// say so lets slice 5 ship with S12 looking discharged. Reordering and
-/// duplication *are* in scope — they are handled by §9.5's overlap rule and
-/// §7.2's replay window, both of which exist now — so this is materially
-/// stronger than "lossless" suggests.
+/// The name carries **`loss_free`** deliberately: this test does not cover
+/// retransmission, and a name that does not say so would let the loss half
+/// look covered. Reordering and duplication *are* in scope — they are
+/// handled by the overlap rule of ST-3 and the replay window (SE-3) — so
+/// this is materially stronger than "lossless" suggests.
 ///
 /// # BROKEN BUILD — what each assertion separates
 ///
-/// * **A `Drop for SendStream` that resets unconditionally** (`CONTRACT-4b`
-///   §9, the named most-likely bug of the slice). `SendHalf::reset`
-///   early-returns only on an existing reset — a set `fin` does not stop
-///   it — so "reset on drop, the core is idempotent" resets every
-///   *finished* stream and destroys the FIN. **The reader here reads only
+/// * **A `Drop for SendStream` that resets unconditionally** (the most
+///   likely bug here). `SendHalf::reset` early-returns only on an existing
+///   reset — a set `fin` does not stop it — so "reset on drop, the core is
+///   idempotent" resets every *finished* stream and destroys the FIN. **The reader here reads only
 ///   after `drop(send)`**; that ordering is the whole point, and reading
 ///   first is what lets this build ship. It fails in `read_to_end`'s `Err`
 ///   arm with `Reset(0)`.
@@ -250,17 +238,18 @@ async fn fill_until_blocked(s: &mut TestSendStream, buf: &[u8], what: &str) -> (
 ///   failures do not report identically.
 /// * **A single-packet test.** `MAX_PLAINTEXT` is 1170, so 96 KiB is ~84
 ///   datagrams: enough that a uniform jitter draw permutes the whole burst
-///   and §9.5 is actually exercised. `REPLAY_WINDOW` is 2048 packets and
-///   `REASSEMBLY_CHUNKS_MAX` is 1024, so a full permutation of 84 is inside
-///   both bounds by construction and cannot lose a packet on a path
-///   configured for no loss.
+///   and the overlap rule is actually exercised. `REPLAY_WINDOW` is 2048
+///   packets and `REASSEMBLY_CHUNKS_MAX` is 1024, so a full permutation of
+///   84 is inside both bounds by construction and cannot lose a packet on a
+///   path configured for no loss.
 /// * **A non-sticky end of stream.** The second `read()` after `Ok(None)`
 ///   must be `Ok(None)` again, not `Pending` (a reader that hangs on a
 ///   finished stream) and not `Err`.
 ///
 /// The payload is 96 KiB, below `INITIAL_MAX_STREAM_DATA` (262 144), so
-/// nothing here stalls on credit: S12 is about reassembly, S17 is about
-/// flow control, and a test that mixes them cannot say which failed.
+/// nothing here stalls on credit: this test is about reassembly, the flow
+/// control tests are about credit, and a test that mixes them cannot say
+/// which failed.
 #[tokio::test(start_paused = true)]
 async fn s12_loss_free_a_user_can_stream_over_a_reordering_duplicating_path() {
     local(async {
@@ -270,10 +259,10 @@ async fn s12_loss_free_a_user_can_stream_over_a_reordering_duplicating_path() {
         // Reorder and duplicate the **data** phase, with loss off.
         //
         // Installed after establishment on purpose: a handshake that has to
-        // survive a duplicated msg1 is slice 2's story, and folding it in
-        // here would make an S12 red ambiguous between two slices.
-        // `jitter > 0` is where reordering lives (`.slices/00-ground/PLAN.md`
-        // §8.3): two datagrams whose draws cross swap.
+        // survive a duplicated msg1 is a different scenario, and folding it in
+        // here would make a red ambiguous between the two.
+        // `jitter > 0` is where reordering lives (see the `FlakyPolicy`
+        // docs): two datagrams whose draws cross swap.
         let flaky = FlakyPolicy::perfect()
             .with_delay(Duration::from_millis(1), Duration::from_millis(4))
             .with_duplication(0.35);
@@ -307,29 +296,28 @@ async fn s12_loss_free_a_user_can_stream_over_a_reordering_duplicating_path() {
         let got = read_to_end(&mut recv, "S12 read to end").await;
         assert_same_bytes(&got, &want, "S12 stream contents");
 
-        // End of stream is **sticky** (§16.2 / CONTRACT-4b §5).
+        // End of stream is **sticky**.
         assert!(
             matches!(
                 within(recv.read(&mut [0u8; 64]), "S12 second read").await,
                 Ok(None)
             ),
-            "§16.2: every read after the end of stream is `Ok(None)` — a \
+            "every read after the end of stream is `Ok(None)` — a \
              non-sticky build hangs a reader that loops until it sees it twice"
         );
     })
     .await;
 }
 
-// ────────────────────────────── S13 ────────────────────────────────────
+// ──────────────────────── independent streams ──────────────────────────
 
-/// **S13 — a stalled stream does not block a concurrent one.**
+/// **A stalled stream does not block a concurrent one.**
 ///
-/// > Concurrent streams are independent; loss on one does not stall
-/// > another.
+/// Concurrent streams are independent; loss on one does not stall another.
 ///
-/// Slice 4 has no loss recovery, so a datagram dropped here is never
-/// retransmitted and stream A stalls **for ever**. That is the point: the
-/// question is whether B is reachable across a permanent gap in A.
+/// Here the datagram withheld from A is not retransmitted while the gap is
+/// held open, so stream A stalls. That is the point: the question is
+/// whether B is reachable across a gap in A.
 ///
 /// # Construction, and what it is coupled to
 ///
@@ -339,10 +327,10 @@ async fn s12_loss_free_a_user_can_stream_over_a_reordering_duplicating_path() {
 /// unrelated send is added to the test.
 ///
 /// **Coupling to flag.** Withholding *exactly* A's middle chunk works only
-/// because ruling 114 makes a mutating call flush everything the ledger
-/// admits — so two sequential `write()`s never share a packet, and the
-/// blocked window contains chunk 2 and nothing else. **If ruling 114's
-/// reading is ever revisited, this test's construction goes with it.**
+/// because a mutating call flushes everything the ledger admits — so two
+/// sequential `write()`s never share a packet, and the blocked window
+/// contains chunk 2 and nothing else. **If that flushing rule changes, this
+/// test's construction goes with it.**
 ///
 /// # BROKEN BUILD
 ///
@@ -382,23 +370,23 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
         // here is a connection-wide outage.
         pair.net.block_path(pair.a.addr(), pair.b.addr());
         write_all(&mut a1, &chunk2, "A chunk 2 (blackholed)").await;
-        // **The driver must run before the path is healed.** Ruling 114 says
-        // a mutating call *seals* everything the ledger admits — it does not
-        // say the datagram has left. Sealing fills the core's output queue;
-        // the I/O is the driver's, after `mark_dirty` wakes it (§16.3). With
-        // no `settle()` here the blackhole window contains no driver pass at
-        // all, every sealed datagram is sent *after* the heal, nothing is
-        // lost, and this test reads a contiguous 10 530 bytes while claiming
-        // to have made a permanent hole.
+        // **The driver must run before the path is healed.** A mutating call
+        // *seals* everything the ledger admits, which does not mean the
+        // datagram has left. Sealing fills the core's output queue; the I/O
+        // is the driver's, after `mark_dirty` wakes it. With no `settle()`
+        // here the blackhole window contains no driver pass at all, every
+        // sealed datagram is sent *after* the heal, nothing is lost, and this
+        // test reads a contiguous 10 530 bytes while claiming to have made a
+        // permanent hole.
         settle().await;
         pair.net.heal_path(pair.a.addr(), pair.b.addr());
 
-        // **Slice 5 changed what "a permanent gap" costs to build.** §13's
-        // loss detection is *connection*-level: once B acknowledges anything
-        // three counters above the blackholed packets, A declares them lost
-        // and retransmits — so stream B's own traffic would repair stream
-        // A's hole, and this test would read a whole 10 530 bytes while
-        // claiming a gap. That is not a defect; it is §13 working.
+        // **A permanent gap takes care to build.** Loss detection (RC-5) is
+        // *connection*-level: once B acknowledges anything three counters
+        // above the blackholed packets, A declares them lost and retransmits
+        // — so stream B's own traffic would repair stream A's hole, and this
+        // test would read a whole 10 530 bytes while claiming a gap. That is
+        // not a defect; it is loss recovery working.
         //
         // Blocking the **ACK path** instead keeps the gap genuinely open:
         // with no ACK returning, A never learns anything was lost, and
@@ -410,7 +398,7 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
         pair.net.block_path(pair.b.addr(), pair.a.addr());
 
         // Lands beyond the hole: buffered by the reassembler, undeliverable
-        // for ever, because slice 4 never retransmits chunk 2.
+        // while chunk 2 is not retransmitted.
         write_all(&mut a1, &chunk3, "A chunk 3 (past the gap)").await;
 
         let mut a2 = within(ca.open_uni(), "open B").await.expect("open B");
@@ -418,21 +406,20 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
         within(a2.finish(), "B finish").await.expect("B finish");
         settle().await;
 
-        // §16.2 / ruling 112: `accept_*` yields peer-opened streams in open
-        // order. Asserting the ids rather than trusting the order makes a
-        // FIFO violation a named failure instead of a confusing content
-        // mismatch further down.
+        // `accept_*` yields peer-opened streams in open order. Asserting the
+        // ids rather than trusting the order makes a FIFO violation a named
+        // failure instead of a confusing content mismatch further down.
         let mut r1 = within(cb.accept_uni(), "accept A").await.expect("accept A");
         let mut r2 = within(cb.accept_uni(), "accept B").await.expect("accept B");
         assert_eq!(
             r1.id(),
             a1.id(),
-            "ruling 112: the first `accept_uni` yields the first stream opened"
+            "the first `accept_uni` yields the first stream opened"
         );
         assert_eq!(
             r2.id(),
             a2.id(),
-            "ruling 112: the second `accept_uni` yields the second stream opened"
+            "the second `accept_uni` yields the second stream opened"
         );
         assert_ne!(r1.id(), r2.id(), "two streams, two ids");
 
@@ -442,7 +429,7 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
         while a_got.len() < chunk1.len() {
             match within(r1.read(&mut buf), "A prefix").await {
                 Ok(Some(n)) => a_got.extend_from_slice(&buf[..n]),
-                other => panic!("§9.5: A's prefix must be readable across the gap, got {other:?}"),
+                other => panic!("A's prefix must be readable across the gap, got {other:?}"),
             }
         }
         assert_same_bytes(&a_got, &chunk1, "A's prefix before the gap");
@@ -455,7 +442,7 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
             let mut stalled = pin!(r1.read(&mut stalled_buf));
             assert!(
                 poll_once(stalled.as_mut()).await.is_pending(),
-                "§9.5: chunk 3 sits past a permanent hole and must not be delivered \
+                "chunk 3 sits past a permanent hole and must not be delivered \
              out of order"
             );
 
@@ -478,20 +465,19 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
         let mut cb_closed = pin!(cb.closed());
         assert!(
             poll_once(ca_closed.as_mut()).await.is_pending(),
-            "§9: a gap in one stream is not a connection error"
+            "a gap in one stream is not a connection error"
         );
         assert!(
             poll_once(cb_closed.as_mut()).await.is_pending(),
-            "§9: a gap in one stream is not a connection error"
+            "a gap in one stream is not a connection error"
         );
 
-        // **And now §13 is allowed to do its job.** Healing the ACK path
-        // lets A learn its middle chunk was lost, retransmit it, and
-        // complete — which is the other half of what slice 5 added, and
-        // what makes the stall above a *stall* rather than a permanent
-        // loss. Asserting it here also stops the test passing against a
-        // build that never recovers: under slice 4 this read would hang,
-        // and `within` fails rather than hangs.
+        // **And now loss recovery is allowed to do its job.** Healing the
+        // ACK path lets A learn its middle chunk was lost, retransmit it, and
+        // complete — which is what makes the stall above a *stall* rather
+        // than a permanent loss. Asserting it here also stops the test
+        // passing against a build that never recovers: such a read would
+        // hang, and `within` fails rather than hangs.
         pair.net.heal_path(pair.b.addr(), pair.a.addr());
         settle().await;
 
@@ -504,7 +490,7 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
         while a_rest.len() < want_rest {
             match within(r1.read(&mut buf), "A after recovery").await {
                 Ok(Some(n)) => a_rest.extend_from_slice(&buf[..n]),
-                other => panic!("§13: the retransmission must arrive, got {other:?}"),
+                other => panic!("the retransmission must arrive, got {other:?}"),
             }
         }
         let mut want_a = chunk1.clone();
@@ -513,19 +499,19 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
         assert_same_bytes(
             &[&a_got[..], &a_rest[..]].concat(),
             &want_a,
-            "§13: the blackholed chunk is retransmitted and the stream completes",
+            "the blackholed chunk is retransmitted and the stream completes",
         );
     })
     .await;
 }
 
-/// **S13 — stream ids carry the establishment parity fixed at S4.**
+/// **Stream ids carry the parity fixed at establishment.**
 ///
-/// §9.1: bit 0 is the opener (0 = connection initiator), bit 1 is the
+/// ST-1: bit 0 is the opener (0 = connection initiator), bit 1 is the
 /// direction (0 = bidirectional). `Connection` has **no `role()`
-/// accessor** and §16.2 does not give it one, so the claim is phrased
-/// through `StreamId::initiated_by_connection_initiator()`, which is
-/// public and is a property of the id rather than of the asker.
+/// accessor**, so the claim is phrased through
+/// `StreamId::initiated_by_connection_initiator()`, which is public and is
+/// a property of the id rather than of the asker.
 ///
 /// # BROKEN BUILD
 ///
@@ -539,8 +525,8 @@ async fn s13_a_stalled_stream_does_not_block_a_concurrent_one() {
 ///   value fails.
 /// * **A build that computes the parity from the local role rather than
 ///   from the id.** The peer's view of the *same* stream is asserted to
-///   give the *same* answer. Ruling 101's doc says so in words ("not
-///   whether *we* opened it"); this is the assertion that holds it.
+///   give the *same* answer ("not whether *we* opened it", as the
+///   accessor's documentation puts it); this is the assertion that holds it.
 /// * **An id that changes across `split()`.** `BiStream::id()` and both
 ///   halves' `id()` are asserted equal.
 #[tokio::test(start_paused = true)]
@@ -554,24 +540,14 @@ async fn s13_stream_ids_carry_establishment_parity() {
         // ── initiator-opened, unidirectional ───────────────────────────
         let mut a_uni = within(ca.open_uni(), "a.open_uni").await.expect("open_uni");
         write_all(&mut a_uni, b"x", "a_uni probe").await;
-        let a_uni_id = a_uni
-            .id()
-            .expect("ruling 116: a held handle's id() is always Some");
+        let a_uni_id = a_uni.id().expect("a held handle's id() is always Some");
         assert!(
             a_uni_id.initiated_by_connection_initiator(),
-            "§9.1: the connection initiator opened this stream"
+            "the connection initiator opened this stream"
         );
-        assert_eq!(
-            a_uni_id.as_u64() & 0x01,
-            0,
-            "§9.1: opener bit 0 = initiator"
-        );
+        assert_eq!(a_uni_id.as_u64() & 0x01, 0, "opener bit 0 = initiator");
         assert_eq!(a_uni_id.dir(), Dir::Uni);
-        assert_eq!(
-            a_uni_id.as_u64() & 0x02,
-            0x02,
-            "§9.1: direction bit 1 = uni"
-        );
+        assert_eq!(a_uni_id.as_u64() & 0x02, 0x02, "direction bit 1 = uni");
 
         let r_uni = within(cb.accept_uni(), "b.accept_uni")
             .await
@@ -580,22 +556,22 @@ async fn s13_stream_ids_carry_establishment_parity() {
         assert!(
             r_uni
                 .id()
-                .expect("ruling 116")
+                .expect("a held handle's id() is always Some")
                 .initiated_by_connection_initiator(),
-            "§9.1: the answer is a property of the id and is the same on both \
+            "the answer is a property of the id and is the same on both \
              ends — a build that answers from the local role inverts here"
         );
 
         // ── acceptor-opened, unidirectional ────────────────────────────
         let mut b_uni = within(cb.open_uni(), "b.open_uni").await.expect("open_uni");
         write_all(&mut b_uni, b"y", "b_uni probe").await;
-        let b_uni_id = b_uni.id().expect("ruling 116");
+        let b_uni_id = b_uni.id().expect("a held handle's id() is always Some");
         assert!(
             !b_uni_id.initiated_by_connection_initiator(),
-            "§9.1: the acceptor opened this one — the opposite value, on the \
+            "the acceptor opened this one — the opposite value, on the \
              same connection, is what a shared counter cannot produce"
         );
-        assert_eq!(b_uni_id.as_u64() & 0x01, 1, "§9.1: opener bit 1 = acceptor");
+        assert_eq!(b_uni_id.as_u64() & 0x01, 1, "opener bit 1 = acceptor");
         assert_eq!(b_uni_id.dir(), Dir::Uni);
         assert_eq!(b_uni_id.as_u64() & 0x02, 0x02);
 
@@ -606,24 +582,24 @@ async fn s13_stream_ids_carry_establishment_parity() {
         assert!(
             !ra_uni
                 .id()
-                .expect("ruling 116")
+                .expect("a held handle's id() is always Some")
                 .initiated_by_connection_initiator(),
-            "§9.1: same id, same answer, seen from the initiator's end"
+            "same id, same answer, seen from the initiator's end"
         );
 
         // ── initiator-opened, bidirectional ────────────────────────────
         let a_bi = within(ca.open_bi(), "a.open_bi").await.expect("open_bi");
-        let a_bi_id = a_bi.id().expect("ruling 116");
+        let a_bi_id = a_bi.id().expect("a held handle's id() is always Some");
         assert!(a_bi_id.initiated_by_connection_initiator());
         assert_eq!(a_bi_id.as_u64() & 0x01, 0);
         assert_eq!(a_bi_id.dir(), Dir::Bi);
-        assert_eq!(a_bi_id.as_u64() & 0x02, 0, "§9.1: direction bit 0 = bidi");
+        assert_eq!(a_bi_id.as_u64() & 0x02, 0, "direction bit 0 = bidi");
 
         let (mut a_bi_send, a_bi_recv) = a_bi.split();
         assert_eq!(
             a_bi_send.id(),
             Some(a_bi_id),
-            "ruling 120: `split()` does not renumber the stream"
+            "`split()` does not renumber the stream"
         );
         assert_eq!(a_bi_recv.id(), Some(a_bi_id));
         write_all(&mut a_bi_send, b"z", "a_bi probe").await;
@@ -636,13 +612,13 @@ async fn s13_stream_ids_carry_establishment_parity() {
         // ── acceptor-opened, bidirectional ─────────────────────────────
         //
         // One bidi stream per side, far below `INITIAL_MAX_STREAMS_BIDI`
-        // (32): CONTRACT-4b §2 forbids awaiting `open_bi` on an exhausted
-        // bidi space, which parks for ever until slice 5 lands ACKs.
+        // (32): awaiting `open_bi` on an exhausted bidi space parks until the
+        // peer raises the limit.
         let b_bi_own = within(cb.open_bi(), "b.open_bi").await.expect("open_bi");
-        let b_bi_id = b_bi_own.id().expect("ruling 116");
+        let b_bi_id = b_bi_own.id().expect("a held handle's id() is always Some");
         assert!(
             !b_bi_id.initiated_by_connection_initiator(),
-            "§9.1: bidi parity is the acceptor's here"
+            "bidi parity is the acceptor's here"
         );
         assert_eq!(b_bi_id.as_u64() & 0x01, 1);
         assert_eq!(b_bi_id.dir(), Dir::Bi);
@@ -661,33 +637,33 @@ async fn s13_stream_ids_carry_establishment_parity() {
         let all = [a_uni_id, b_uni_id, a_bi_id, b_bi_id];
         for (i, x) in all.iter().enumerate() {
             for y in &all[i + 1..] {
-                assert_ne!(x, y, "§9.1: the four stream spaces are disjoint");
+                assert_ne!(x, y, "the four stream spaces are disjoint");
             }
         }
     })
     .await;
 }
 
-// ────────────────────────────── S14 ────────────────────────────────────
+// ─────────────────────────── reset ─────────────────────────────────────
 
-/// **S14 — a user can abandon a stream without killing the connection.**
+/// **A user can abandon a stream without killing the connection.**
 ///
-/// > Reset a stream; the peer surfaces `ReadError::Reset(code)`; other
-/// > streams and the connection are unaffected.
+/// Reset a stream; the peer surfaces `ReadError::Reset(code)`; other
+/// streams and the connection are unaffected.
 ///
 /// # BROKEN BUILD
 ///
 /// * **A shell that surfaces "some reset".** The code asserted is `0x2a`,
-///   not `0`. Code `0` is §16.2's *drop* default, so a test written with
+///   not `0`. Code `0` is the *drop* default, so a test written with
 ///   `0` cannot tell an explicit `reset(code)` from a dropped handle —
 ///   and both paths are exercised here, with different codes, so the two
 ///   cannot be confused.
-/// * **An unlatched shell** (`CONTRACT-4b` §5, ruling 121). The core is
-///   *not* sticky: after reporting the reset once it returns `Ok(None)` on
-///   the retry. An application that logs the reset and reads again would
-///   then see a clean end of stream for a stream whose data was
-///   abandoned — §9.6's data reported as a complete transfer. The second
-///   `read()` is the only thing that catches it.
+/// * **An unlatched shell** (one that does not remember the reset). The
+///   core is *not* sticky: after reporting the reset once it returns
+///   `Ok(None)` on the retry. An application that logs the reset and reads
+///   again would then see a clean end of stream for a stream whose data was
+///   abandoned, reported as a complete transfer. The second `read()` is the
+///   only thing that catches it.
 /// * **A reset that tears down the connection.** A sibling stream opened
 ///   *after* the reset completes a full write/finish/read round trip, and
 ///   both `closed()` futures are still `Pending`.
@@ -714,14 +690,14 @@ async fn s14_a_reset_stream_leaves_the_connection_and_its_siblings_alive() {
         victim.reset(CODE);
         settle().await;
 
-        // §9.6: the peer surfaces the reset. Any bytes still readable are
+        // The peer surfaces the reset (ST-4). Any bytes still readable are
         // drained first so the assertion is "the stream ends as a reset",
         // not "the reset raced the data".
         let observed = loop {
             match within(r_victim.read(&mut [0u8; 1024]), "victim read").await {
                 Ok(Some(_)) => continue,
                 Ok(None) => panic!(
-                    "§9.6: a reset stream must not end as a clean end-of-stream — \
+                    "a reset stream must not end as a clean end-of-stream — \
                      abandoned data would be reported as a complete transfer"
                 ),
                 Err(e) => break e,
@@ -730,24 +706,24 @@ async fn s14_a_reset_stream_leaves_the_connection_and_its_siblings_alive() {
         assert_eq!(
             observed,
             ReadError::Reset(CODE),
-            "§9.6: the peer surfaces the exact code the application sent"
+            "the peer surfaces the exact code the application sent"
         );
 
-        // Ruling 121's latch. The core answers `Ok(None)` here.
+        // The shell latches the reset. The core answers `Ok(None)` here.
         assert_eq!(
             within(r_victim.read(&mut [0u8; 1024]), "victim second read").await,
             Err(ReadError::Reset(CODE)),
-            "ruling 121: the reset is sticky at the handle — an unlatched shell \
+            "the reset is sticky at the handle — an unlatched shell \
              returns `Ok(None)` on the retry and reports abandoned data as a \
              complete transfer"
         );
 
-        // §16.2: after `reset()`, this handle's write verbs are closed.
+        // After `reset()`, this handle's write verbs are closed.
         assert_eq!(
             within(victim.write(b"more"), "write after reset").await,
             Err(WriteError::Finished),
-            "CONTRACT-4b §3: a reset handle reports `Finished`, not `Reset` — \
-             `WriteError::Reset` has no producer in slice 4"
+            "a locally reset handle reports `Finished`, not `Reset` — \
+             `WriteError::Reset` reports a reset by the peer"
         );
         assert_eq!(
             within(victim.finish(), "finish after reset").await,
@@ -770,7 +746,7 @@ async fn s14_a_reset_stream_leaves_the_connection_and_its_siblings_alive() {
         let got = read_to_end(&mut r_sibling, "sibling read").await;
         assert_same_bytes(&got, &sibling_bytes, "the sibling's contents after a reset");
 
-        // ── §16.2's drop default is a *different* code ──────────────────
+        // ── the drop default is a *different* code ──────────────────
         let mut dropped = within(ca.open_uni(), "open dropped")
             .await
             .expect("open dropped");
@@ -786,7 +762,7 @@ async fn s14_a_reset_stream_leaves_the_connection_and_its_siblings_alive() {
             match within(r_dropped.read(&mut [0u8; 64]), "dropped read").await {
                 Ok(Some(_)) => continue,
                 Ok(None) => panic!(
-                    "§16.2: dropping a `SendStream` **without** `finish()` resets it — \
+                    "dropping a `SendStream` **without** `finish()` resets it — \
                      a `Drop` that does nothing ends the stream cleanly instead"
                 ),
                 Err(e) => break e,
@@ -795,7 +771,7 @@ async fn s14_a_reset_stream_leaves_the_connection_and_its_siblings_alive() {
         assert_eq!(
             observed,
             ReadError::Reset(0),
-            "§16.2: the drop default is code 0, and it is distinct from the \
+            "the drop default is code 0, and it is distinct from the \
              {CODE:#x} an application sends explicitly"
         );
 
@@ -804,23 +780,23 @@ async fn s14_a_reset_stream_leaves_the_connection_and_its_siblings_alive() {
         let mut cb_closed = pin!(cb.closed());
         assert!(
             poll_once(ca_closed.as_mut()).await.is_pending(),
-            "§18.1: a stream reset is not a connection error"
+            "a stream reset is not a connection error"
         );
         assert!(
             poll_once(cb_closed.as_mut()).await.is_pending(),
-            "§18.1: a stream reset is not a connection error"
+            "a stream reset is not a connection error"
         );
     })
     .await;
 }
 
-// ────────────────────────────── S17 ────────────────────────────────────
+// ────────────────────────── flow control ────────────────────────────────
 
-/// **S17 — a slow reader stalls its own stream only.**
+/// **A slow reader stalls its own stream only.**
 ///
-/// > Flow-control credit bounds unacknowledged data per stream and per
-/// > connection; a reader that stops reading stalls its own stream, not
-/// > the connection.
+/// Flow-control credit bounds unacknowledged data per stream and per
+/// connection; a reader that stops reading stalls its own stream, not the
+/// connection.
 ///
 /// # BROKEN BUILD
 ///
@@ -840,8 +816,8 @@ async fn s14_a_reset_stream_leaves_the_connection_and_its_siblings_alive() {
 ///   window (a connection-sized shared ledger fails here).
 ///
 /// The byte counts are asserted with `assert_eq!`, not `<=`. An upper
-/// bound is satisfied for free by build A, which is exactly working rule
-/// 9's failure.
+/// bound is satisfied for free by build A, which is exactly the failure
+/// of an upper-bound-only test.
 #[tokio::test(start_paused = true)]
 async fn s17_a_slow_reader_stalls_its_own_stream_only() {
     local(async {
@@ -859,12 +835,12 @@ async fn s17_a_slow_reader_stalls_its_own_stream_only() {
 
         assert!(
             blocked,
-            "§10.1: with the reader never reading, the sender must park — \
+            "with the reader never reading, the sender must park — \
              a build that grants credit unconditionally never does"
         );
         assert_eq!(
             accepted, window,
-            "§10.2: the park comes at exactly `INITIAL_MAX_STREAM_DATA`. A \
+            "the park comes at exactly `INITIAL_MAX_STREAM_DATA`. A \
              build with any other window still parks, so `blocked` alone \
              asserts nothing about *where*"
         );
@@ -880,13 +856,13 @@ async fn s17_a_slow_reader_stalls_its_own_stream_only() {
             .expect("s2 write");
         assert!(
             n >= 1,
-            "§10.1: stream credit is per stream — a sibling must not inherit \
+            "stream credit is per stream — a sibling must not inherit \
              stream 1's stall"
         );
 
         // ── fill the connection window, then prove it is the binding level ─
         // The handles are held, not dropped: dropping a `SendStream`
-        // without `finish()` resets it, and §10.3's retirement true-up
+        // without `finish()` resets it, and the retirement true-up
         // would hand the credit straight back — collapsing the very
         // exhaustion this test is building.
         let mut held = vec![s2];
@@ -898,7 +874,7 @@ async fn s17_a_slow_reader_stalls_its_own_stream_only() {
             let (got, _) = fill_until_blocked(&mut s, &over, "filler fill").await;
             assert!(
                 got >= 1,
-                "§10.1: {total} of {INITIAL_MAX_DATA} connection bytes are spent, \
+                "{total} of {INITIAL_MAX_DATA} connection bytes are spent, \
                  so a fresh stream must accept at least one byte"
             );
             total += got;
@@ -911,7 +887,7 @@ async fn s17_a_slow_reader_stalls_its_own_stream_only() {
         // The last filler stops at the connection window, not at its own.
         assert_eq!(
             total, INITIAL_MAX_DATA as usize,
-            "§10.1: the connection window bounds the sum over streams, and the \
+            "the connection window bounds the sum over streams, and the \
              sum lands on it exactly"
         );
 
@@ -923,7 +899,7 @@ async fn s17_a_slow_reader_stalls_its_own_stream_only() {
         settle().await;
         assert!(
             is_pending(fresh.write(b"one byte")).await,
-            "§10.1: with the connection window spent, a stream that has never \
+            "with the connection window spent, a stream that has never \
              written a byte is parked by the connection level — the assertion \
              build C fails from the side the sibling probe cannot reach"
         );
@@ -932,7 +908,7 @@ async fn s17_a_slow_reader_stalls_its_own_stream_only() {
         let mut ca_closed = pin!(ca.closed());
         assert!(
             poll_once(ca_closed.as_mut()).await.is_pending(),
-            "§10: backpressure is not a connection error — the sender learns, \
+            "backpressure is not a connection error — the sender learns, \
              it does not die"
         );
         let mut cb_closed = pin!(cb.closed());
@@ -941,20 +917,20 @@ async fn s17_a_slow_reader_stalls_its_own_stream_only() {
     .await;
 }
 
-/// **S17 — the sender resumes when the reader drains.**
+/// **The sender resumes when the reader drains.**
 ///
-/// §10.3's re-grant rule, observed from the only place `tests/` can see
+/// The re-grant rule (FC-3), observed from the only place `tests/` can see
 /// it. With `WINDOW = INITIAL_MAX_STREAM_DATA`, the prospective limit is
 /// `bytes_read + WINDOW` and a MAX_STREAM_DATA is emitted when
 /// `prospective − last_advertised ≥ WINDOW/2` — that is, at
 /// `bytes_read == WINDOW/2` and not one byte earlier.
 ///
-/// `PLAN.md` §11.4 asks for this as a **frame count** (no MAX_STREAM_DATA
+/// The exact statement is a **frame count** (no MAX_STREAM_DATA
 /// at `WINDOW/2 − 1`, exactly one at `WINDOW/2`). `Tap::datagrams()`
 /// yields AEAD ciphertext after establishment, so no integration test can
-/// count frames; that assertion belongs to 4a's in-crate file (ruling
-/// 123). What follows is the behavioural substitute, and it is
-/// **two-sided** — which is what makes it a pin rather than a name.
+/// count frames; that assertion belongs to the in-crate tests. What follows
+/// is the behavioural substitute, and it is **two-sided** — which is what
+/// makes it a pin rather than a name.
 ///
 /// # BROKEN BUILD
 ///
@@ -980,8 +956,8 @@ async fn s17_the_sender_resumes_when_the_reader_drains() {
 
         let mut s = within(ca.open_uni(), "open").await.expect("open");
         let (accepted, blocked) = fill_until_blocked(&mut s, &over, "initial fill").await;
-        assert!(blocked, "§10.1: the reader has read nothing");
-        assert_eq!(accepted, window, "§10.2: parked at the stream window");
+        assert!(blocked, "the reader has read nothing");
+        assert_eq!(accepted, window, "parked at the stream window");
 
         let mut r = within(cb.accept_uni(), "accept").await.expect("accept");
 
@@ -990,7 +966,7 @@ async fn s17_the_sender_resumes_when_the_reader_drains() {
         settle().await;
         assert!(
             is_pending(s.write(&over[..4096])).await,
-            "§10.3: `prospective − last_advertised` is {} at this point, one \
+            "`prospective − last_advertised` is {} at this point, one \
              short of WINDOW/2 ({half}) — no credit is owed yet",
             half - 1
         );
@@ -1003,12 +979,12 @@ async fn s17_the_sender_resumes_when_the_reader_drains() {
             fill_until_blocked(&mut s, &over[..window], "post-regrant fill").await;
         assert!(
             blocked_again,
-            "§10.3: the re-grant moves the ceiling, it does not remove it"
+            "the re-grant moves the ceiling, it does not remove it"
         );
         assert_eq!(
             resumed,
             half,
-            "§10.3: the new limit is `bytes_read + WINDOW` = {} and {window} \
+            "the new limit is `bytes_read + WINDOW` = {} and {window} \
              bytes are already sent, so exactly WINDOW/2 more fit — a build \
              that drops the ceiling on resume accepts everything offered",
             half + window

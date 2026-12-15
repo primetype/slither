@@ -1,4 +1,4 @@
-//! Acceptance tests for checked monotonic-deadline arithmetic (ruling 284).
+//! Acceptance tests for checked monotonic-deadline arithmetic.
 //!
 //! The tests use the actual edge of the platform's monotonic clock rather
 //! than a guessed large duration.  That makes every `None` below evidence

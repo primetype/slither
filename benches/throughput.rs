@@ -702,7 +702,7 @@ fn bench_inmem_stream<S: BenchSuite>(rt: &Runtime, name: &'static str) -> Report
 /// Those two have opposite signatures and this separates them. If the
 /// aggregate here matches `inmem/stream`, the limit is per **connection**
 /// and adding streams buys nothing. If it scales toward the message figure,
-/// the limit was per **stream**, and S13's independent-streams promise is
+/// the limit was per **stream**, and the independence of streams is
 /// also a throughput lever rather than only a head-of-line-blocking one.
 fn bench_inmem_streams_parallel(rt: &Runtime) -> Report {
     let ls = LocalSet::new();
@@ -965,7 +965,7 @@ fn bench_inmem_handshake<S: BenchSuite>(rt: &Runtime, name: &'static str) -> Rep
             let start = Instant::now();
             for i in 0..HANDSHAKES {
                 // A distinct seed per connection: identical seeds would
-                // give identical statics, and S3's supersession rule would
+                // give identical statics, and the one-connection-per-static-key rule would
                 // then make every connection after the first tear down its
                 // predecessor — measuring supersession, not handshaking.
                 let pair = BenchPair::<S>::seeded(0x4144_0000 + (sample * HANDSHAKES + i) as u64);

@@ -1,27 +1,22 @@
-//! Slice 5a acceptance tests for §13 (loss detection, RTT, PTO) and §14
-//! (NewReno congestion control).
-//!
-//! Written by 5a-test-recovery **from `SPEC.md` §13/§14/§8.7,
-//! `.slices/05-reliability/CONTRACT-5a.md` and Round 23's rulings alone**,
-//! in parallel with the implementation and without reading it (CLAUDE.md
-//! working rule 6). The companion report is
-//! `.slices/05-reliability/TESTS-5a-recovery.md`.
+//! Acceptance tests for loss detection, RTT estimation, the probe timeout
+//! (`docs/spec/12-recovery.md` RC-5 and RC-6) and NewReno congestion control
+//! (RC-7).
 //!
 //! # Two levels, and the choice is not cosmetic
 //!
 //! - **Unit level** — `RttEstimator`, `Recovery` and `NewReno` are driven
-//!   directly. §13/§14 are arithmetic, and arithmetic is pinned by exact
-//!   equality on a scripted input, never by an inequality a collapsed
-//!   build satisfies for free. Every value asserted here is computed by
-//!   hand in the test's own comment from the spec's formula, so a build
-//!   that agrees with itself and disagrees with §13 fails.
+//!   directly. Recovery and congestion control are arithmetic, and
+//!   arithmetic is pinned by exact equality on a scripted input, never by
+//!   an inequality a collapsed build satisfies for free. Every value
+//!   asserted here is computed by hand in the test's own comment from the
+//!   spec's formula, so a build that agrees with itself and disagrees with
+//!   the spec fails.
 //! - **Core level** — `Solo` from [`testfix`](super::testfix), for the
 //!   three properties that are *not* arithmetic: what a packet's `size`
-//!   counts (ruling 136), what the admission gate admits (§14.5), and
-//!   whether a probe is exempt from the gate but not from the accounting
-//!   (§13.4, ruling 43).
+//!   counts (the whole datagram), what the admission gate admits, and
+//!   whether a probe is exempt from the gate but not from the accounting.
 //!
-//! # Working rule 9 is the organising principle
+//! # Every test names the build it separates
 //!
 //! Every test carries a `Mutation caught:` line naming what the broken
 //! build does and which assertion separates it. A congestion controller is
@@ -33,9 +28,9 @@
 //!
 //! # No clock, so no runtime
 //!
-//! Sans-io core tests: `now: Instant` is an argument and nothing here
-//! reads a clock. Plain `#[test]`, no `sleep`, no runtime. The
-//! paused-clock obligation lands on 5b's `tests/story_reliability.rs`.
+//! Sans-io core tests: `now: Instant` is an argument and nothing here reads
+//! a clock. Plain `#[test]`, no `sleep`, no runtime. The paused-clock tests
+//! live in `tests/story_reliability.rs`.
 
 #![allow(clippy::items_after_statements)]
 #![allow(clippy::too_many_lines)]
@@ -45,13 +40,9 @@ use std::time::{Duration, Instant};
 use super::*;
 
 // ═══════════════════════════════════════════════════════════════════════
-// The integration seam
+// Imports
 // ═══════════════════════════════════════════════════════════════════════
-//
-// `CONTRACT-5a.md` §2.2/§2.3 pin these type names and their signatures but
-// not the modules they live in beyond the file names in §3's ownership
-// table. **If integration has to touch anything in this file, expect it to
-// be these four lines and the `sent()` helper below.**
+
 use super::congestion::{Controller, NewReno};
 use super::frame::{Ack, Frame};
 use super::recovery::{Recovery, RttEstimator, SentFrame, SentPacket};
@@ -79,9 +70,9 @@ fn us(n: u64) -> Duration {
     Duration::from_micros(n)
 }
 
-/// §13.3's base interval before any RTT sample:
-/// `K_INITIAL_RTT + max(4 · K_INITIAL_RTT/2, K_GRANULARITY) + MAX_ACK_DELAY`
-/// `= 333 + 666 + 25 = 1024 ms`.
+/// The probe interval before any RTT sample (RC-6(1)): `K_INITIAL_RTT +
+/// max(4 · K_INITIAL_RTT/2, K_GRANULARITY) + MAX_ACK_DELAY` `= 333 + 666 +
+/// 25 = 1024 ms`.
 ///
 /// Written out rather than imported so a constant that moves fails here
 /// instead of moving the expectation with it.
@@ -95,12 +86,11 @@ const INITIAL_PTO: Duration = Duration::from_millis(1024);
 ///
 /// The unit tests need *identities* they can assert on by value, and
 /// `SentFrame::Stream { r, range, .. }` is the only variant with enough
-/// room to make each entry distinct. §16.9 makes `open()` legal before
-/// install, so one throwaway core hands out the ref without a session.
+/// room to make each entry distinct. `open()` is legal before install, so
+/// one throwaway core hands out the ref without a session.
 fn tag_ref() -> StreamRef {
     let mut c: Connection<Suite> = Connection::connecting([0x11u8; 32]);
-    c.open(Dir::Uni)
-        .expect("§16.9: open() before install is legal")
+    c.open(Dir::Uni).expect("open() before install is legal")
 }
 
 /// A per-counter frame identity: distinct for every counter, so
@@ -115,14 +105,10 @@ fn tag(r: StreamRef, counter: u64) -> SentFrame {
 
 /// **The one struct literal in this file.**
 ///
-/// Ruling 137 (`CONTRACT-5a.md` §0) says *"`SentPacket` carries a `u32`
-/// path generation from slice 5, held at 0"*, and §2.2's struct listing
-/// **omits the field**. That contradiction is reported in
-/// `TESTS-5a-recovery.md` §4; the ruling is binding and §2.2's list is the
-/// one working rule 8 calls a stated construction with a contradicted
-/// scope, so the field is written here. Every `SentPacket` in the file is
-/// built through this function, so if the implementer named the field
-/// something other than `path_gen` the fix is one token in one place.
+/// `SentPacket` carries a `u32` path generation, held at 0 until the peer
+/// address moves, so the field is written here. Every `SentPacket` in the
+/// file is built through this function, so renaming the field is a one-token
+/// change in one place.
 fn sent(counter: u64, time_sent: Instant, size: u64, r: StreamRef) -> SentPacket {
     SentPacket {
         counter,
@@ -134,13 +120,13 @@ fn sent(counter: u64, time_sent: Instant, size: u64, r: StreamRef) -> SentPacket
     }
 }
 
-/// §12.1's descending encoding of an arbitrary acknowledged set, built
+/// The descending encoding of an arbitrary acknowledged set (RC-1), built
 /// here rather than through the implementation.
 ///
 /// Deliberately **not** `ack::derive`: a derivation that agrees with the
-/// recovery walk about a wrong encoding must fail here. The construction
-/// is §12.1's own — each additional pair starts `gap + 2` below the
-/// previous range's smallest counter.
+/// recovery walk about a wrong encoding must fail here. The construction is
+/// the spec's own: each additional pair starts `gap + 2` below the previous
+/// range's smallest counter.
 fn ack_of(counters: &[u64], ack_delay_us: u64) -> Ack {
     let mut c: Vec<u64> = counters.to_vec();
     c.sort_unstable();
@@ -154,7 +140,7 @@ fn ack_of(counters: &[u64], ack_delay_us: u64) -> Ack {
             _ => runs.push((n, n)),
         }
     }
-    runs.reverse(); // §12.2's order: newest first, descending.
+    runs.reverse(); // newest first, descending.
 
     let (lo0, hi0) = runs[0];
     let mut ranges = Vec::new();
@@ -178,14 +164,14 @@ fn ack_bytes(ack: &Ack) -> Vec<u8> {
     out
 }
 
-/// §3.4's counter, read off the datagram header rather than through the
-/// session — so a test can acknowledge exactly what the core sealed
-/// without decrypting it.
+/// The packet counter, read off the datagram header rather than through the
+/// session — so a test can acknowledge exactly what the core sealed without
+/// decrypting it.
 fn counter_of(dgram: &[u8]) -> u64 {
     u64::from_le_bytes(
         dgram[6..14]
             .try_into()
-            .expect("§3.4: the data header is 14 bytes"),
+            .expect("the data header is 14 bytes"),
     )
 }
 
@@ -198,37 +184,40 @@ fn total_bytes(d: &Drained) -> u64 {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §13.1 — RTT estimation
+// RTT estimation (RC-5)
 // ═══════════════════════════════════════════════════════════════════════
 
 mod rtt {
     use super::*;
 
-    /// §13.1: *"Before any sample the estimator seeds from `K_INITIAL_RTT`
-    /// with `rttvar = K_INITIAL_RTT / 2`."*
+    /// Before any sample the estimator seeds from `K_INITIAL_RTT` with
+    /// `rttvar = K_INITIAL_RTT / 2` (RC-5(1)).
     ///
-    /// Mutation caught: a build seeding `rttvar = 0` — the seed every
-    /// RFC-9002 transcription that forgets §5.3's initial state produces.
-    /// It gives a first PTO of 358 ms instead of 1024 ms, which is still
-    /// "plausible" and which no completion test on a healthy path can
-    /// see. The PTO equality is what separates it; `rttvar()` alone would
-    /// too, but both are asserted because the interval is the observable
-    /// the rest of §13 is built on.
+    /// Mutation caught: a build seeding `rttvar = 0` — the seed every RFC
+    /// 9002 transcription that forgets the initial state produces. It gives
+    /// a first PTO of 358 ms instead of 1024 ms, which is still "plausible"
+    /// and which no completion test on a healthy path can see. The PTO
+    /// equality is what separates it; `rttvar()` alone would too, but both
+    /// are asserted because the interval is the observable the rest of
+    /// recovery is built on.
     #[test]
     fn before_any_sample_the_estimator_reads_the_initial_seed() {
         let e = RttEstimator::new();
 
-        assert!(!e.has_sample(), "§14.4's precondition starts false");
-        assert_eq!(e.smoothed_rtt(), K_INITIAL_RTT, "§13.1: 333 ms");
-        assert_eq!(e.rttvar(), K_INITIAL_RTT / 2, "§13.1: 166.5 ms");
+        assert!(
+            !e.has_sample(),
+            "no sample yet, so persistent congestion cannot be evaluated"
+        );
+        assert_eq!(e.smoothed_rtt(), K_INITIAL_RTT, "333 ms");
+        assert_eq!(e.rttvar(), K_INITIAL_RTT / 2, "166.5 ms");
         assert_eq!(
             e.pto_interval(),
             Some(INITIAL_PTO),
-            "§13.3: 333 + max(4 · 166.5, 1) + 25 = 1024 ms"
+            "333 + max(4 · 166.5, 1) + 25 = 1024 ms"
         );
     }
 
-    /// §13.1's first-sample rule: `smoothed = latest`, `rttvar = latest/2`,
+    /// The first-sample rule: `smoothed = latest`, `rttvar = latest/2`,
     /// `min_rtt = latest`.
     ///
     /// Mutation caught: a build that runs the ⅞/⅛ recurrence from the
@@ -244,11 +233,11 @@ mod rtt {
         e.sample(ms(100), Duration::ZERO);
 
         assert!(e.has_sample());
-        assert_eq!(e.smoothed_rtt(), ms(100), "§13.1: smoothed = latest");
-        assert_eq!(e.rttvar(), ms(50), "§13.1: rttvar = latest / 2");
+        assert_eq!(e.smoothed_rtt(), ms(100), "smoothed = latest");
+        assert_eq!(e.rttvar(), ms(50), "rttvar = latest / 2");
     }
 
-    /// §13.1's later-sample recurrence, to the nanosecond.
+    /// The later-sample recurrence, to the nanosecond.
     ///
     /// Hand-computed from the spec: after a 100 ms first sample,
     /// `smoothed = 100`, `rttvar = 50`. A second sample of 200 ms with no
@@ -276,7 +265,7 @@ mod rtt {
         assert_eq!(e.smoothed_rtt(), us(112_500), "⅞ · 100 + ⅛ · 200");
     }
 
-    /// §13.1: the peer's `ack_delay` *is* subtracted when the result stays
+    /// The peer's `ack_delay` *is* subtracted (RC-5(2)) when the result stays
     /// at or above `min_rtt`.
     ///
     /// 100 ms first sample fixes `min_rtt = 100`. A 200 ms sample with a
@@ -299,8 +288,8 @@ mod rtt {
         assert_eq!(e.smoothed_rtt(), ms(110));
     }
 
-    /// §13.1: *"subtracted **only when** doing so does not push the sample
-    /// below `min_rtt`"*.
+    /// The delay is subtracted **only when** doing so does not push the
+    /// sample below `min_rtt` (RC-5(2)).
     ///
     /// `min_rtt = 100` from the first sample. A 110 ms sample with a 25 ms
     /// delay would give 85 ms — below `min_rtt` — so the delay is **not**
@@ -308,15 +297,15 @@ mod rtt {
     /// `rttvar = 37.5 + ¼·|100 − 110| = 40 ms`,
     /// `smoothed = 87.5 + 13.75 = 101.25 ms`.
     ///
-    /// Mutation caught: a build that always subtracts. It gives
-    /// `adjusted = 85`, `smoothed = 98.125 ms` — **below `min_rtt`**, an
-    /// estimate of a round trip shorter than the shortest round trip ever
-    /// observed. That shortens every PTO for the connection's life and
-    /// manufactures spurious probes; §13.1 wrote the guard for exactly
-    /// this, and a hostile peer that inflates `ack_delay` is the reason it
-    /// is not merely a nicety. The exact value separates them; so does
-    /// `smoothed_rtt() >= ms(100)`, asserted as well because it is the
-    /// property, and the equality is only its witness.
+    /// Mutation caught: a build that always subtracts. It gives `adjusted =
+    /// 85`, `smoothed = 98.125 ms` — **below `min_rtt`**, an estimate of a
+    /// round trip shorter than the shortest round trip ever observed. That
+    /// shortens every PTO for the connection's life and manufactures
+    /// spurious probes; the guard exists for exactly this, and a hostile
+    /// peer that inflates `ack_delay` is the reason it is not merely a
+    /// nicety. The exact value separates them; so does `smoothed_rtt() >=
+    /// ms(100)`, asserted as well because it is the property, and the
+    /// equality is only its witness.
     #[test]
     fn the_peer_ack_delay_is_refused_when_it_would_push_the_sample_below_min_rtt() {
         let mut e = RttEstimator::new();
@@ -327,12 +316,12 @@ mod rtt {
         assert_eq!(e.smoothed_rtt(), us(101_250));
         assert!(
             e.smoothed_rtt() >= ms(100),
-            "§13.1: the estimate never falls below min_rtt through ack_delay"
+            "the estimate never falls below min_rtt through ack_delay"
         );
     }
 
-    /// §13.1: the peer's report is *"capped at `MAX_ACK_DELAY`"* before the
-    /// `min_rtt` guard is consulted.
+    /// The peer's report is capped at `MAX_ACK_DELAY` before the `min_rtt`
+    /// guard is consulted (RC-5(2)).
     ///
     /// A 200 ms sample with a **100 ms** reported delay: the cap makes it
     /// 25 ms, `200 ≥ 100 + 25` holds, `adjusted = 175`, so
@@ -354,7 +343,7 @@ mod rtt {
         assert_eq!(e.smoothed_rtt(), us(109_375), "the cap binds at 25 ms");
     }
 
-    /// §13.2: `loss_delay = max(9/8 · max(smoothed, latest), K_GRANULARITY)`
+    /// `loss_delay = max(9/8 · max(smoothed, latest), K_GRANULARITY)` (RC-5(3))
     /// — the **`max` with `latest`**, which is the clause a build drops.
     ///
     /// After samples of 100 ms then 300 ms: `smoothed = ⅞·100 + ⅛·300 =
@@ -381,7 +370,7 @@ mod rtt {
         assert_eq!(e.loss_delay(), Some(us(337_500)), "9/8 · max(125, 300)");
     }
 
-    /// §13.2's floor: `max(…, K_GRANULARITY)`.
+    /// The floor: `max(…, K_GRANULARITY)`.
     ///
     /// On a 100 µs path `9/8 · 100 µs = 112.5 µs`, below the 1 ms
     /// granularity, so the floor binds.
@@ -397,11 +386,11 @@ mod rtt {
         let mut e = RttEstimator::new();
         e.sample(us(100), Duration::ZERO);
 
-        assert_eq!(e.loss_delay(), Some(K_GRANULARITY), "§13.2's 1 ms floor");
+        assert_eq!(e.loss_delay(), Some(K_GRANULARITY), "the 1 ms floor");
     }
 
-    /// §13.3's interval from a sampled estimator, and §14.4's use of the
-    /// same function with `pto_count = 0`.
+    /// The probe interval from a sampled estimator (RC-6(1)), which is also
+    /// what persistent congestion uses with `pto_count = 0`.
     ///
     /// After a single 100 ms sample: `smoothed = 100`, `rttvar = 50`, so
     /// `PTO = 100 + max(4 · 50, 1) + 25 = 325 ms`.
@@ -419,24 +408,21 @@ mod rtt {
         assert_eq!(e.pto_interval(), Some(ms(325)), "100 + 200 + 25");
     }
 
-    /// §13.1's roam clause: *"`min_rtt` is re-seeded from the first
-    /// post-roam sample — it MUST be allowed to rise"*.
+    /// When the peer address moves, `min_rtt` is re-seeded from the first
+    /// post-move sample: it must be allowed to rise (RC-7(6)).
     ///
-    /// Estimator-level only. §13.6's four fences are slice 7's and are
-    /// deliberately not tested here (see `TESTS-5a-recovery.md` §3), but
-    /// `reseed_min_rtt` is a pure function on a unit-testable struct and
-    /// its arithmetic is assertable today: after a 100 ms sample fixes
-    /// `min_rtt = 100`, a re-seed makes the *next* sample the new floor,
-    /// so a 200 ms sample is no longer eligible for `ack_delay`
-    /// subtraction (`200 ≥ 200 + 25` is false) and `smoothed` becomes
-    /// `⅞·100 + ⅛·200 = 112.5 ms`.
+    /// Estimator-level only: `reseed_min_rtt` is a pure function on a
+    /// unit-testable struct and its arithmetic is assertable here. After a
+    /// 100 ms sample fixes `min_rtt = 100`, a re-seed makes the *next* sample
+    /// the new floor, so a 200 ms sample is no longer eligible for
+    /// `ack_delay` subtraction (`200 ≥ 200 + 25` is false) and `smoothed`
+    /// becomes `⅞·100 + ⅛·200 = 112.5 ms`.
     ///
-    /// Mutation caught: a `reseed_min_rtt` that does nothing — the
-    /// no-op is invisible in slice 5 because nothing calls it, and in
-    /// slice 7 it pins the PTO floor of a new long path under an old
-    /// short one's `min_rtt` for the connection's remaining life, which
-    /// §13.1 names as the failure. Without the re-seed the same script
-    /// gives `adjusted = 175` and `smoothed = 109.375 ms`.
+    /// Mutation caught: a `reseed_min_rtt` that does nothing. The no-op is
+    /// invisible until a roam, and then it pins the PTO floor of a new long
+    /// path under an old short one's `min_rtt` for the connection's
+    /// remaining life. Without the re-seed the same script gives `adjusted
+    /// = 175` and `smoothed = 109.375 ms`.
     #[test]
     fn reseeding_lets_min_rtt_rise() {
         let mut e = RttEstimator::new();
@@ -447,13 +433,13 @@ mod rtt {
         assert_eq!(
             e.smoothed_rtt(),
             us(112_500),
-            "§13.1: the re-seeded min_rtt is 200, so the delay is refused"
+            "the re-seeded min_rtt is 200, so the delay is refused"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §13.2 — ack-based loss detection
+// Ack-based loss detection (RC-5(3))
 // ═══════════════════════════════════════════════════════════════════════
 
 mod loss {
@@ -476,8 +462,8 @@ mod loss {
         (rec, r, t)
     }
 
-    /// §13.2: *"`K_PACKET_THRESHOLD` = 3 or more counters below the largest
-    /// acknowledged"*.
+    /// A packet is lost when it is `K_PACKET_THRESHOLD` = 3 or more counters
+    /// below the largest acknowledged (RC-5(3)).
     ///
     /// Counter 0 is exactly 3 below the acknowledged 3 and is lost;
     /// counters 1 and 2 are 2 and 1 below and survive.
@@ -499,7 +485,7 @@ mod loss {
         assert_eq!(
             out.lost,
             vec![tag(r, 0)],
-            "§13.2: 3 below the largest acked, and nothing else"
+            "3 below the largest acked, and nothing else"
         );
         assert_eq!(
             rec.bytes_in_flight(),
@@ -509,12 +495,12 @@ mod loss {
         assert_eq!(
             rec.loss_deadline(),
             Some(t + us(112_500)),
-            "§13.2: the survivors arm the timer at time_sent + loss_delay"
+            "the survivors arm the timer at time_sent + loss_delay"
         );
     }
 
-    /// The other side of the same boundary (slice 1's lesson: `LEN` and
-    /// `LEN-1` were tested and `LEN+1` was not).
+    /// The other side of the same boundary (testing `LEN` and `LEN-1` but not
+    /// `LEN+1` leaves a bound half-pinned).
     ///
     /// With counter 2 acknowledged, the deepest survivor is 2 below the
     /// largest, and **nothing** may be declared lost.
@@ -531,12 +517,9 @@ mod loss {
 
         assert!(
             out.lost.is_empty(),
-            "§13.2: nothing is 3 or more below the largest acked"
+            "nothing is 3 or more below the largest acked"
         );
-        assert!(
-            out.congestion.is_none(),
-            "§14.3: no loss, no congestion event"
-        );
+        assert!(out.congestion.is_none(), "no loss, no congestion event");
         assert_eq!(rec.bytes_in_flight(), 1000 + 1100 + 1300);
     }
 
@@ -545,10 +528,10 @@ mod loss {
     ///
     /// Counters 0–2 are sent at `t`, counter 3 at `t + 400 ms`, counters 4
     /// and 5 at `t + 401 ms` — counters ascend with send time, as a real
-    /// core's do. The ACK covers 1, 2 and 3 and arrives at `t + 500 ms`,
-    /// so the sample is 100 ms and `loss_delay = 112.5 ms`. Counter 0 is
-    /// 3 below the largest and is lost. **Nothing below `largest_acked`
-    /// survives**, so §13.2's minimum is taken over an empty set.
+    /// core's do. The ACK covers 1, 2 and 3 and arrives at `t + 500 ms`, so
+    /// the sample is 100 ms and `loss_delay = 112.5 ms`. Counter 0 is 3
+    /// below the largest and is lost. **Nothing below `largest_acked`
+    /// survives**, so the loss timer's minimum is taken over an empty set.
     fn transfer_with_newer_packets_outstanding() -> (Recovery, StreamRef, Instant) {
         let t = t0();
         let r = tag_ref();
@@ -562,22 +545,20 @@ mod loss {
         (rec, r, t)
     }
 
-    /// **[AMENDED 2026/08/15 — ruling 131]** §13.2's `Loss` timer arms from
-    /// the minimum across *the survivors below `largest_acked`*, never
-    /// across the whole sent map.
+    /// The `Loss` timer arms from the minimum across *the survivors below
+    /// `largest_acked`*, never across the whole sent map.
     ///
-    /// Mutation caught: *"minimum across in-flight packets"* — the
-    /// parenthetical as it read before ruling 131, and the one an
-    /// RFC-9002 transcription reaches for because the whole map is the
-    /// thing in hand. Here every entry below the largest acked is either
+    /// Mutation caught: "minimum across in-flight packets", which an RFC
+    /// 9002 transcription reaches for because the whole map is the thing in
+    /// hand. Here every entry below the largest acked is either
     /// acknowledged or lost, so the correct walk arms **nothing**, while
-    /// the wide one arms at counter 4's `time_sent + loss_delay` —
-    /// ruling 131's *"a timer that fires and declares nothing"*, verbatim.
-    /// `loss_deadline() == None` is the assertion that separates them, and
-    /// it separates them **only** in this state: with any survivor below
-    /// the largest acked the two readings agree, which is why the fixture
-    /// is built to leave none. Counters 4 and 5 are asserted still in
-    /// flight so the `None` cannot be read as "the map is empty".
+    /// the wide one arms at counter 4's `time_sent + loss_delay`: a timer
+    /// that fires and declares nothing. `loss_deadline() == None` is the
+    /// assertion that separates them, and it separates them **only** in
+    /// this state: with any survivor below the largest acked the two
+    /// readings agree, which is why the fixture is built to leave none.
+    /// Counters 4 and 5 are asserted still in flight so the `None` cannot
+    /// be read as "the map is empty".
     #[test]
     fn packets_above_the_largest_acked_never_arm_the_loss_timer() {
         let (mut rec, r, t) = transfer_with_newer_packets_outstanding();
@@ -598,7 +579,7 @@ mod loss {
         assert_eq!(
             rec.loss_deadline(),
             None,
-            "ruling 131: no survivor below largest_acked, so nothing to arm"
+            "no survivor below largest_acked, so nothing to arm"
         );
     }
 
@@ -606,14 +587,13 @@ mod loss {
     /// same walk*, so it must not judge packets above `largest_acked`
     /// either — however long it has been.
     ///
-    /// Mutation caught: ruling 131's second failure mode — an
-    /// implementation that ranges over the whole map *and acts on it*
-    /// **declares recent packets lost**. Five seconds after the ACK,
-    /// counters 4 and 5 are far older than any `loss_delay`, so a wide
-    /// walk retransmits two packets that were never in doubt and cuts the
-    /// window for them. The narrow walk returns an empty outcome. This
-    /// state is reachable in the ordinary way — a `Loss` timer armed by an
-    /// earlier walk, firing after the map has moved on.
+    /// Mutation caught: an implementation that ranges over the whole map
+    /// *and acts on it* **declares recent packets lost**. Five seconds
+    /// after the ACK, counters 4 and 5 are far older than any `loss_delay`,
+    /// so a wide walk retransmits two packets that were never in doubt and
+    /// cuts the window for them. The narrow walk returns an empty outcome.
+    /// This state is reachable in the ordinary way — a `Loss` timer armed
+    /// by an earlier walk, firing after the map has moved on.
     #[test]
     fn the_loss_timeout_walk_never_judges_packets_above_the_largest_acked() {
         let (mut rec, _r, t) = transfer_with_newer_packets_outstanding();
@@ -623,13 +603,13 @@ mod loss {
 
         assert!(
             out.lost.is_empty(),
-            "ruling 131: entries above largest_acked are not judged at all"
+            "entries above largest_acked are not judged at all"
         );
         assert!(out.congestion.is_none());
         assert_eq!(rec.bytes_in_flight(), 1400 + 1500);
     }
 
-    /// §13.2: the timer arms at the **minimum** over the survivors.
+    /// The timer arms at the **minimum** over the survivors.
     ///
     /// Counter 0 goes at `t` and is lost by the packet threshold;
     /// counters 1 and 2 go at `t + 90 ms` and `t + 95 ms`, the largest at
@@ -660,7 +640,7 @@ mod loss {
         assert_eq!(
             rec.loss_deadline(),
             Some(t + ms(90) + us(112_500)),
-            "§13.2: the minimum over survivors 1 and 2, not the maximum"
+            "the minimum over survivors 1 and 2, not the maximum"
         );
     }
 
@@ -689,22 +669,18 @@ mod loss {
         (rec, r, t)
     }
 
-    /// **[ruling 141, reversing ruling 139(f)]** §13.2's time threshold is
-    /// **`>=`**: a packet exactly `loss_delay` old **is** lost.
+    /// The time threshold is **`>=`**: a packet exactly `loss_delay` old
+    /// **is** lost.
     ///
-    /// This test was written the other way round, against ruling 139(f)'s
-    /// strict `>`, and its author flagged it as "the first to revisit if
-    /// the ruling moves". It moved. §13.2 arms the `Loss` timer at
-    /// `time_sent + loss_delay`, so at the firing instant the age *equals*
-    /// `loss_delay` — under `>` the walk the firing triggers declares
-    /// nothing and re-arms at the same instant, and this core's
-    /// `sync_recovery_timers` then announces a deadline at or before
+    /// The `Loss` timer arms at `time_sent + loss_delay`, so at the firing
+    /// instant the age *equals* `loss_delay`. Under `>` the walk the firing
+    /// triggers declares nothing and re-arms at the same instant, and this
+    /// core's `sync_recovery_timers` then announces a deadline at or before
     /// `now`, so the shell schedules an immediate wake and **the pair
     /// spins**. Not a wasted timer: a livelock, on every firing.
     ///
-    /// Mutation caught: the strict `>`. It is the form ruling 139(f)
-    /// mandated for one morning, and the form a careless reading of "more
-    /// than `loss_delay`" produces.
+    /// Mutation caught: the strict `>`, which is what a careless reading of
+    /// "more than `loss_delay`" produces.
     #[test]
     fn a_packet_exactly_loss_delay_old_is_lost() {
         let (mut rec, r, t) = at_the_time_threshold(Duration::ZERO);
@@ -714,7 +690,7 @@ mod loss {
         assert_eq!(
             out.lost,
             vec![tag(r, 0)],
-            "ruling 141: at exactly `loss_delay` the packet is lost, or the \
+            "at exactly `loss_delay` the packet is lost, or the \
              `Loss` timer fires on nothing"
         );
         assert_eq!(rec.bytes_in_flight(), 0);
@@ -722,10 +698,8 @@ mod loss {
 
     /// The other side of the boundary, one nanosecond **under**.
     ///
-    /// Under ruling 141 the "at exactly the threshold" case is now the
-    /// *lost* side, so the pair only pins the boundary if this one sits a
-    /// tick below it — slice 1's lesson, where `LEN` and `LEN-1` were
-    /// tested and `LEN+1` was not.
+    /// The "at exactly the threshold" case is the *lost* side, so the pair
+    /// only pins the boundary if this one sits a tick below it.
     ///
     /// Mutation caught: two builds at once. A build that never applies the
     /// time threshold at all fails the test above (every straggler then
@@ -740,13 +714,12 @@ mod loss {
 
         assert!(
             out.lost.is_empty(),
-            "ruling 141: `>=`, so one tick under the threshold is not lost"
+            "`>=`, so one tick under the threshold is not lost"
         );
         assert_eq!(rec.bytes_in_flight(), 1000, "counter 0 survives");
     }
 
-    /// §13.2's `loss_time` is *"recomputed from scratch on every walk"*
-    /// (`CONTRACT-5a.md` §4.2).
+    /// `loss_time` is recomputed from scratch on every walk.
     ///
     /// The first ACK arms the timer for counters 1 and 2; the second
     /// acknowledges both, leaving nothing below the largest acked.
@@ -772,26 +745,25 @@ mod loss {
         assert_eq!(
             rec.loss_deadline(),
             None,
-            "§13.2: nothing below largest_acked survives, so nothing is armed"
+            "nothing below largest_acked survives, so nothing is armed"
         );
         assert!(rec.is_empty(), "the map is empty");
         assert_eq!(rec.bytes_in_flight(), 0);
     }
 
-    /// §13.2's timer firing declares the survivors the ACK walk left.
+    /// The timer firing declares the survivors the ACK walk left.
     ///
-    /// Fired one nanosecond past the armed deadline, because ruling 139's
-    /// `>` is strict at the deadline itself — see
-    /// `the_loss_timer_firing_at_its_own_deadline_declares_nothing`.
+    /// Fired one nanosecond past the armed deadline; the firing exactly at
+    /// the deadline is
+    /// `the_loss_timer_firing_at_its_own_deadline_declares_the_packet`.
     ///
     /// Mutation caught: an `on_loss_timeout` that returns
-    /// `AckOutcome::default()` — the stub an implementer leaves when the
-    /// ACK path is wired first. Every transfer still completes, because
-    /// the PTO eventually retransmits, so only a test that asserts the
-    /// **frames** come back at the loss timer sees it. The congestion
-    /// event is asserted too: a loss declared by the timer is a congestion
-    /// event exactly as one declared by an ACK is (§14.3 says *"any loss
-    /// of an ack-eliciting packet"*).
+    /// `AckOutcome::default()` — the stub left when the ACK path is wired
+    /// first. Every transfer still completes, because the PTO eventually
+    /// retransmits, so only a test that asserts the **frames** come back at
+    /// the loss timer sees it. The congestion event is asserted too: a loss
+    /// declared by the timer is a congestion event exactly as one declared by
+    /// an ACK is (RC-7(3)).
     #[test]
     fn the_loss_timeout_declares_the_survivors_the_ack_walk_left() {
         let (mut rec, r, t) = burst_of_four();
@@ -803,16 +775,13 @@ mod loss {
         assert_eq!(out.lost, vec![tag(r, 1), tag(r, 2)], "ascending order");
         assert_eq!(rec.bytes_in_flight(), 0);
         assert_eq!(rec.loss_deadline(), None, "nothing left to arm");
-        let ev = out.congestion.expect("§14.3: a loss episode");
+        let ev = out.congestion.expect("a loss episode");
         assert_eq!(ev.lost_bytes, 1100 + 1200, "both packets, summed");
         assert_eq!(ev.sent_time, t, "the earliest lost packet's send time");
         assert!(!ev.is_persistent);
     }
 
-    /// The consequence of ruling 139's strict `>` meeting §13.2's arming
-    /// rule, asserted rather than assumed.
-    ///
-    /// **The livelock guard — [ruling 141].**
+    /// **The livelock guard.**
     ///
     /// The timer is armed at `time_sent + loss_delay`, so at exactly that
     /// instant the packet's age *equals* `loss_delay`. The firing must
@@ -821,14 +790,10 @@ mod loss {
     /// `sync_recovery_timers` announces a deadline at or before `now` —
     /// the shell schedules an immediate wake and **the pair spins**.
     ///
-    /// This test was written asserting the opposite, under ruling 139(f)'s
-    /// strict `>`, and its author reported the consequence as a finding
-    /// rather than quietly living with it: *"ruling 131's 'arms a timer
-    /// that fires and declares nothing' reached by a different route"*.
-    /// It is the same defect ruling 131 had just fixed three paragraphs
-    /// earlier in §13.2, arriving by a second route the maintainer did not
-    /// see. Ruling 141 reversed the comparison; this is now the assertion
-    /// that keeps it reversed.
+    /// A timer that fires and declares nothing is the same defect as the
+    /// one `packets_above_the_largest_acked_never_arm_the_loss_timer`
+    /// guards, reached by a different route, and this is the assertion that
+    /// keeps the comparison `>=`.
     ///
     /// Mutation caught: the strict `>`. Under it this firing returns
     /// nothing and the connection livelocks its driver on any path with
@@ -845,7 +810,7 @@ mod loss {
 
         assert!(
             !out.lost.is_empty(),
-            "ruling 141: a `Loss` firing that declares nothing re-arms at its \
+            "a `Loss` firing that declares nothing re-arms at its \
              own deadline and spins the driver"
         );
         assert_eq!(
@@ -856,14 +821,13 @@ mod loss {
         );
     }
 
-    /// §12.5, via `CONTRACT-5a.md` §2.2: an ACK that acknowledges nothing
-    /// new is *"a total no-op"*.
+    /// An ACK that acknowledges nothing new is a total no-op (RC-4(2)).
     ///
     /// Mutation caught: a build that re-reports already-acknowledged
     /// packets. Its `acked` frames go back to the stream layer a second
     /// time, `ack_events` grow the congestion window for bytes that were
-    /// counted once already, and a peer that simply re-sends its last ACK
-    /// — which §12.4 permits and a lossy path guarantees — inflates the
+    /// counted once already, and a peer that simply re-sends its last ACK —
+    /// which is legal and which a lossy path guarantees — inflates the
     /// window without delivering anything. Asserting the outcome is empty
     /// **and** that the window-facing `ack_events` are empty is what
     /// separates it; `acked.is_empty()` alone would not.
@@ -878,13 +842,13 @@ mod loss {
 
         assert!(out.acked.is_empty());
         assert!(out.lost.is_empty());
-        assert!(out.ack_events.is_empty(), "§14: nothing to grow the window");
+        assert!(out.ack_events.is_empty(), "nothing to grow the window");
         assert!(out.congestion.is_none());
         assert_eq!(rec.bytes_in_flight(), flight, "the map did not move");
     }
 
-    /// §12.5's *"ignore whole"*: an ACK whose `largest` exceeds the
-    /// highest counter we have sealed.
+    /// An ACK whose `largest` exceeds the highest counter we have sealed is
+    /// ignored whole (RC-4(1)).
     ///
     /// Mutation caught: a build that trusts the peer's `largest`. It sets
     /// `largest_acked` to a counter that does not exist, and **every**
@@ -906,23 +870,22 @@ mod loss {
         assert_eq!(
             rec.bytes_in_flight(),
             1000 + 1100 + 1200 + 1300,
-            "§12.5: the whole frame is ignored, including its largest"
+            "the whole frame is ignored, including its largest"
         );
         assert_eq!(rec.loss_deadline(), None);
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §13.1 — which ACK yields a sample (ruling 138)
+// Which ACK yields a sample
 // ═══════════════════════════════════════════════════════════════════════
 
 mod sampling {
     use super::*;
 
-    /// **[ruling 138]** *"'newly acknowledged' is load-bearing: if this
-    /// ACK's `largest` was already acknowledged by an earlier ACK, there is
-    /// **no** sample, even when the frame newly acknowledges other
-    /// packets."*
+    /// "Newly acknowledged" is load-bearing (RC-5(2)): if this ACK's
+    /// `largest` was already acknowledged by an earlier ACK, there is **no**
+    /// sample, even when the frame newly acknowledges other packets.
     ///
     /// Three packets in one burst. The first ACK covers counter 2 alone
     /// and lands 100 ms later — a 100 ms sample. The second ACK, 500 ms
@@ -966,13 +929,12 @@ mod sampling {
         assert_eq!(
             rec.rtt().smoothed_rtt(),
             ms(100),
-            "ruling 138: largest was already acknowledged, so no sample"
+            "largest was already acknowledged, so no sample"
         );
     }
 
-    /// §13.1's `latest_rtt`, which §13 never defines (PLAN-5 §8-H3): the
-    /// arrival instant minus the send time **of the largest newly
-    /// acknowledged packet**.
+    /// `latest_rtt` is the arrival instant minus the send time **of the
+    /// largest newly acknowledged packet** (as in RFC 9002 Section 5.1).
     ///
     /// Counter 0 goes at `t`, counter 1 at `t + 50 ms`, and one ACK at
     /// `t + 150 ms` covers both. The sample is 100 ms — measured from
@@ -994,22 +956,18 @@ mod sampling {
 
         let _ = rec.on_ack(t + ms(150), &ack_of(&[0, 1], 0), 1);
 
-        assert_eq!(
-            rec.rtt().smoothed_rtt(),
-            ms(100),
-            "§13.1 with RFC 9002 §5.1: measured from counter 1"
-        );
+        assert_eq!(rec.rtt().smoothed_rtt(), ms(100), "measured from counter 1");
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §13.3 — probe timeout
+// Probe timeout (RC-6)
 // ═══════════════════════════════════════════════════════════════════════
 
 mod pto {
     use super::*;
 
-    /// §13.3's interval before any sample, anchored at the send.
+    /// The interval before any sample, anchored at the send.
     ///
     /// Mutation caught: the `rttvar = 0` seed again, from the timer's side
     /// — `t + 358 ms` instead of `t + 1024 ms`. A first flight that is
@@ -1026,18 +984,18 @@ mod pto {
         assert_eq!(rec.pto_deadline(), Some(t + INITIAL_PTO));
     }
 
-    /// §13.3: *"The `Pto` timer is armed **only while** at least one
-    /// ack-eliciting packet is in the sent map"*.
+    /// The `Pto` timer is armed **only while** at least one ack-eliciting
+    /// packet is in the sent map (RC-6(3)).
     ///
-    /// Mutation caught: a build that arms the PTO from the anchor alone.
-    /// §13.3 states the failure itself: *"an idle connection self-sustains
-    /// a probe train — PTO fires, the bare PING is ack-eliciting, the peer
-    /// ACKs, `pto_count` resets, the timer re-arms — at ~20 packets/s
-    /// against the 10 s keepalive cadence"*. Nothing breaks: the
-    /// connection stays up, every transfer completes, and the endpoint
-    /// emits twenty packets a second forever. Asserting `None` **after**
-    /// the map drains is the only thing that sees it; the `Some` before it
-    /// is asserted so the `None` cannot be read as "never armed at all".
+    /// Mutation caught: a build that arms the PTO from the anchor alone. An
+    /// idle connection then self-sustains a probe train: PTO fires, the bare
+    /// PING is ack-eliciting, the peer ACKs, `pto_count` resets, the timer
+    /// re-arms, at about 20 packets/s against the 10 s keepalive cadence.
+    /// Nothing breaks: the connection stays up, every transfer completes, and
+    /// the endpoint emits twenty packets a second forever. Asserting `None`
+    /// **after** the map drains is the only thing that sees it; the `Some`
+    /// before it is asserted so the `None` cannot be read as "never armed at
+    /// all".
     #[test]
     fn the_pto_is_disarmed_when_the_sent_map_empties() {
         let t = t0();
@@ -1051,16 +1009,11 @@ mod pto {
         let _ = rec.on_ack(t + ms(100), &ack_of(&[0], 0), 0);
 
         assert!(rec.is_empty(), "precondition: the map drained");
-        assert_eq!(
-            rec.pto_deadline(),
-            None,
-            "§13.3: disarmed when the map empties"
-        );
+        assert_eq!(rec.pto_deadline(), None, "disarmed when the map empties");
     }
 
-    /// §13.3's anchor is *"the last ack-eliciting send"* — PLAN-5 §8-H6,
-    /// which the spec leaves unstated and `CONTRACT-5a.md` §4.3 fixes as
-    /// `deadline = last_ack_eliciting + …`.
+    /// The anchor is the last ack-eliciting send (RC-6(3)): `deadline =
+    /// last_ack_eliciting + …`.
     ///
     /// Mutation caught: anchoring at the **oldest unacknowledged** packet,
     /// which is the other natural reading of "the packet we are waiting
@@ -1080,17 +1033,15 @@ mod pto {
         assert_eq!(rec.pto_deadline(), Some(t + ms(200) + INITIAL_PTO));
     }
 
-    /// §13.3: *"doubled per consecutive unanswered probe (`2^pto_count`)"*,
-    /// with ruling 139's increment moment — **at the timer's firing**.
+    /// The interval doubles per consecutive unanswered probe
+    /// (`2^pto_count`, RC-6(1)), with `pto_count` incremented **at the
+    /// timer's firing**.
     ///
-    /// **[Re-derived 2026/08/17 — ruling 254.]** The ladder is unchanged;
-    /// what changed is where the cap sits relative to it. At
-    /// `PTO_BACKOFF_CAP` = 2⁶ the third sample (8×) had five rungs of
-    /// headroom, so it could only be explained by *"still doubling"*. At 2³
-    /// that same sample **is** the cap, and a build that stopped doubling
-    /// after 4× is indistinguishable from one that stopped because the cap
-    /// bound — the assertion stops separating the two hypotheses while
-    /// still passing, which is working rule 9's shape exactly.
+    /// The cap sits at `PTO_BACKOFF_CAP` = 2³, so the third rung (8×) **is**
+    /// the cap: a build that stopped doubling after 4× is indistinguishable
+    /// from one that stopped because the cap bound, and an assertion over
+    /// three samples in a row would stop separating the two hypotheses while
+    /// still passing.
     ///
     /// So the rungs are asserted as **two groups with different content**:
     /// the ones strictly below the cap (2×, 4×), which only doubling
@@ -1131,33 +1082,24 @@ mod pto {
         assert_eq!(
             rec.pto_deadline(),
             Some(t + INITIAL_PTO * 8),
-            "§13.3: the fourth firing is pinned, not 16×"
+            "the fourth firing is pinned, not 16×"
         );
     }
 
-    /// §13.3's `PTO_BACKOFF_CAP` = 2³, **stored as the multiplier 8**
-    /// (**[RATIFIED 2026/08/17 — ruling 254]**; 2⁶ before it).
+    /// `PTO_BACKOFF_CAP` = 2³ (RC-6(1)), **stored as the multiplier 8**.
     ///
-    /// `CONTRACT-5a.md` §4.3 names this *"the single most likely
-    /// mechanical error in the whole slice"*: v0.1 writes
-    /// `1u32 << self.pto_count.min(PTO_BACKOFF_CAP)` with its own
-    /// `PTO_BACKOFF_CAP = 6`, and the same idiom with slither's constant
-    /// shifts by the **multiplier** instead of the exponent.
+    /// A likely mechanical error is the idiom `1u32 <<
+    /// self.pto_count.min(PTO_BACKOFF_CAP)` with the constant stored as the
+    /// **multiplier** rather than the exponent: it shifts by 8 and yields
+    /// **256**.
     ///
-    /// # The hazard sharpened when the cap fell, and this test carries it
+    /// # The hazard
     ///
-    /// At 2⁶ the bad idiom was `1u32 << 64`: a panic in debug, undefined in
-    /// release, and on `u64` an `Instant` addition that overflows. It could
-    /// not be missed, and this test's old body was really asserting that
-    /// *something detonated*.
-    ///
-    /// At 2³ it is `1u32 << 8` = **256** — a legal `u32`, no panic, no
-    /// overflow, and a probe train running at 32× the ratified cadence with
-    /// every packet still going out. Ruling 254 says so in terms: *"the
-    /// compile-time pins are now load-bearing, not belt-and-braces."* So
-    /// this test asserts the **value** rather than the survival, and does it
-    /// past the eighth firing, where the two readings first differ by
-    /// something an equality can see: 8× against 256×.
+    /// `1u32 << 8` = 256 is a legal `u32`: no panic, no overflow, and a probe
+    /// train running at 32× the specified cadence with every packet still
+    /// going out. So this test asserts the **value** rather than the
+    /// survival, and does it past the eighth firing, where the two readings
+    /// first differ by something an equality can see: 8× against 256×.
     ///
     /// Mutation caught (exponent read as multiplier): `INITIAL_PTO * 256`
     /// at the last assertion — 4.4 minutes between probes on a 25 s death
@@ -1172,7 +1114,7 @@ mod pto {
         let mut rec = Recovery::new();
         rec.on_sent(sent(0, t, 1200, r));
 
-        // §13.3's `2^pto_count`: three firings reach 2³, the cap.
+        // `2^pto_count`: three firings reach 2³, the cap.
         for _ in 0..3 {
             rec.on_pto_timeout();
         }
@@ -1182,7 +1124,7 @@ mod pto {
         assert_eq!(
             rec.pto_deadline(),
             Some(t + INITIAL_PTO * 8),
-            "§13.3: the cap holds at the fourth firing"
+            "the cap holds at the fourth firing"
         );
 
         // Well past the cap — and, deliberately, past **eight** firings,
@@ -1199,8 +1141,8 @@ mod pto {
         );
     }
 
-    /// §13.3: *"`pto_count` resets to 0 whenever **any** packet is newly
-    /// acknowledged."*
+    /// `pto_count` resets to 0 whenever **any** packet is newly acknowledged
+    /// (RC-6(3)).
     ///
     /// Two packets at `t`; three PTO firings take the multiplier to 8×;
     /// then counter 1 is acknowledged 100 ms after the send. That ACK is
@@ -1235,26 +1177,25 @@ mod pto {
         assert_eq!(
             rec.pto_deadline(),
             Some(t + ms(325)),
-            "§13.3: pto_count back to 0, on the freshly sampled base"
+            "pto_count back to 0, on the freshly sampled base"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §14.4 — persistent congestion, computed inside §13.2's walk
+// Persistent congestion (RC-7(5)), computed inside the loss walk
 // ═══════════════════════════════════════════════════════════════════════
 
 mod persistent_congestion {
     use super::*;
 
-    /// A recovery with one 100 ms sample already taken, so
-    /// `pto_interval()` is `100 + 200 + 25 = 325 ms` and §14.4's period is
-    /// `3 × 325 = 975 ms` at the moment of the first ACK. The second ACK
-    /// re-samples at the same 100 ms, which leaves `smoothed` at 100 ms
-    /// and shrinks `rttvar` to 37.5 ms, so the period at walk time is
-    /// `3 × 275 = 825 ms`. Every gap used below is 1000 ms, which exceeds
-    /// both — the test does not depend on which instant the period is
-    /// evaluated at.
+    /// A recovery with one 100 ms sample already taken, so `pto_interval()`
+    /// is `100 + 200 + 25 = 325 ms` and the persistent period is `3 × 325 =
+    /// 975 ms` at the moment of the first ACK. The second ACK re-samples at
+    /// the same 100 ms, which leaves `smoothed` at 100 ms and shrinks
+    /// `rttvar` to 37.5 ms, so the period at walk time is `3 × 275 = 825 ms`.
+    /// Every gap used below is 1000 ms, which exceeds both — the test does
+    /// not depend on which instant the period is evaluated at.
     fn sampled() -> (Recovery, StreamRef, Instant) {
         let t = t0();
         let r = tag_ref();
@@ -1264,18 +1205,18 @@ mod persistent_congestion {
         (rec, r, t + ms(100))
     }
 
-    /// §14.4: two ack-eliciting packets more than `PTO × 3` apart, both
-    /// lost, with no packet acknowledged between them.
+    /// Two ack-eliciting packets more than `PTO × 3` apart, both lost, with
+    /// no packet acknowledged between them.
     ///
     /// Counters 1 and 2 are 1000 ms apart and both fall to the time
     /// threshold when counter 3's ACK arrives; nothing lies between them.
     ///
-    /// Mutation caught: a build with no §14.4 at all. Under a total
-    /// blackhole it halves the window per episode instead of collapsing
-    /// it, so the sender keeps a multi-packet window pointed at a path
-    /// that is delivering nothing — the exact condition §14.4 exists to
-    /// detect. It reports `is_persistent: false` here. The event's
-    /// `sent_time` and `lost_bytes` are asserted in the same breath
+    /// Mutation caught: a build with no persistent-congestion rule. Under a
+    /// total blackhole it halves the window per episode instead of
+    /// collapsing it, so the sender keeps a multi-packet window pointed at
+    /// a path that is delivering nothing — the exact condition the rule
+    /// exists to detect. It reports `is_persistent: false` here. The
+    /// event's `sent_time` and `lost_bytes` are asserted in the same breath
     /// because a build that reports the *last* lost packet's send time
     /// escapes its own recovery fence on the next episode.
     #[test]
@@ -1288,16 +1229,16 @@ mod persistent_congestion {
         let out = rec.on_ack(t1 + ms(2100), &ack_of(&[3], 0), 3);
 
         assert_eq!(out.lost, vec![tag(r, 1), tag(r, 2)]);
-        let ev = out.congestion.expect("§14.3: a loss episode");
+        let ev = out.congestion.expect("a loss episode");
         assert!(
             ev.is_persistent,
-            "§14.4: 1000 ms apart, nothing acked between, and a prior sample exists"
+            "1000 ms apart, nothing acked between, and a prior sample exists"
         );
         assert_eq!(ev.sent_time, t1, "the earliest lost packet's send time");
         assert_eq!(ev.lost_bytes, 1100 + 1200);
     }
 
-    /// §14.4's *"with **no packet acknowledged between them**"*.
+    /// The run needs **no packet acknowledged between** the two losses.
     ///
     /// The same 1000 ms spread, but counter 2 — sent between the two lost
     /// packets — is acknowledged by the same ACK. The run is broken, so
@@ -1308,11 +1249,11 @@ mod persistent_congestion {
     /// window to 2 400 B on **any** pattern where two losses straddle a
     /// second of wall time with delivery in between — a connection that is
     /// working, on a path that is merely long or moderately lossy. It is
-    /// the most damaging false positive in §14 and it is invisible to
-    /// every completion test, because the transfer still finishes.
-    /// `is_persistent == false` **with a congestion event still present**
-    /// is the assertion: dropping the event entirely would also make the
-    /// first assertion pass.
+    /// the most damaging false positive in congestion control and it is
+    /// invisible to every completion test, because the transfer still
+    /// finishes. `is_persistent == false` **with a congestion event still
+    /// present** is the assertion: dropping the event entirely would also
+    /// make the first assertion pass.
     #[test]
     fn a_run_broken_by_an_acknowledged_packet_is_not_persistent() {
         let (mut rec, r, t1) = sampled();
@@ -1325,33 +1266,29 @@ mod persistent_congestion {
 
         assert_eq!(out.lost, vec![tag(r, 1), tag(r, 3)]);
         assert_eq!(out.acked, vec![tag(r, 2), tag(r, 4)]);
-        let ev = out.congestion.expect("§14.3: still a loss episode");
+        let ev = out.congestion.expect("still a loss episode");
         assert!(
             !ev.is_persistent,
-            "§14.4: counter 2 was acknowledged between the two losses"
+            "counter 2 was acknowledged between the two losses"
         );
         assert_eq!(ev.lost_bytes, 1100 + 1300);
     }
 
-    /// §14.4: *"`persistent_period` evaluates the §13.3 PTO formula **with
-    /// `pto_count = 0`**"*.
+    /// The persistent period evaluates the probe-timeout formula **with
+    /// `pto_count = 0`** (RC-7(5)).
     ///
     /// Identical to the positive case above, except that three PTO firings
     /// have taken `pto_count` to 3 before the ACK arrives — which is the
     /// ordinary state during a blackhole, since the probes are what keep
     /// firing while nothing is acknowledged.
     ///
-    /// Mutation caught: a build using the backed-off interval. §14.4 says
-    /// what happens in terms: *"with the backoff included, the threshold
-    /// would run up to 2³× too long and persistent congestion would never
-    /// trigger under exactly the sustained loss it exists to detect"*
-    /// (**[ruling 254]** — "2⁶×" until `PTO_BACKOFF_CAP` fell to 2³; the
-    /// conclusion survives and the factor does not). At `pto_count = 3`,
-    /// which is now the cap itself and so the **worst** case rather than a
-    /// sample from the middle of the ladder, the period becomes
-    /// `8 × 275 = 2200 ms`, the 1000 ms spread no longer clears it, and the
-    /// collapse never happens. Note
-    /// this test cannot fail a build that resets `pto_count` before
+    /// Mutation caught: a build using the backed-off interval. With the
+    /// backoff included, the threshold would run up to 2³× too long and
+    /// persistent congestion would never trigger under exactly the sustained
+    /// loss it exists to detect. At `pto_count = 3`, which is the cap itself
+    /// and so the **worst** case, the period becomes `8 × 275 = 2200 ms`, the
+    /// 1000 ms spread no longer clears it, and the collapse never happens.
+    /// Note this test cannot fail a build that resets `pto_count` before
     /// computing the period, because such a build computes the correct
     /// period — an assertion a conforming build cannot fail.
     #[test]
@@ -1366,10 +1303,10 @@ mod persistent_congestion {
 
         let out = rec.on_ack(t1 + ms(2100), &ack_of(&[3], 0), 3);
 
-        let ev = out.congestion.expect("§14.3: a loss episode");
+        let ev = out.congestion.expect("a loss episode");
         assert!(
             ev.is_persistent,
-            "§14.4: the period is a property of the path, not of the probe count"
+            "the period is a property of the path, not of the probe count"
         );
     }
 
@@ -1380,13 +1317,13 @@ mod persistent_congestion {
     /// fourth is acknowledged 500 ms later. The spread is 20 ms, far below
     /// the period.
     ///
-    /// Mutation caught: a build that reads §14.4 as "several packets lost
-    /// at once" and collapses on burst loss — the ordinary case a single
-    /// congestion event is *for*. Also caught: a build that reports the
-    /// congestion event per lost packet rather than once per episode, via
+    /// Mutation caught: a build that reads persistent congestion as "several
+    /// packets lost at once" and collapses on burst loss — the ordinary case
+    /// a single congestion event is *for*. Also caught: a build that reports
+    /// the congestion event per lost packet rather than once per episode, via
     /// `lost_bytes` — the sum of all three, not the last one's size. The
-    /// `sent_time` assertion pins the earliest, which is what §14.3's
-    /// recovery fence needs to be correct.
+    /// `sent_time` assertion pins the earliest, which is what the recovery
+    /// fence needs to be correct.
     #[test]
     fn a_burst_of_close_together_losses_is_one_ordinary_episode() {
         let t = t0();
@@ -1400,7 +1337,7 @@ mod persistent_congestion {
         let out = rec.on_ack(t + ms(600), &ack_of(&[3], 0), 3);
 
         assert_eq!(out.lost, vec![tag(r, 0), tag(r, 1), tag(r, 2)]);
-        let ev = out.congestion.expect("§14.3: one event for the episode");
+        let ev = out.congestion.expect("one event for the episode");
         assert!(
             !ev.is_persistent,
             "20 ms apart is not persistent congestion"
@@ -1408,38 +1345,38 @@ mod persistent_congestion {
         assert_eq!(
             ev.lost_bytes,
             1000 + 1100 + 1200,
-            "§14.3: once per episode, over the whole lost set"
+            "once per episode, over the whole lost set"
         );
         assert_eq!(ev.sent_time, t, "the earliest, not the latest");
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §14.2 / §14.3 — NewReno
+// NewReno (RC-7)
 // ═══════════════════════════════════════════════════════════════════════
 
 mod newreno {
     use super::*;
 
-    /// §14.2's initial state.
+    /// The initial state.
     ///
     /// Mutation caught: `ssthresh` initialised to `INITIAL_WINDOW` rather
-    /// than `u64::MAX`. Such a build starts in **congestion avoidance**,
-    /// so the first flight grows by one MTU per RTT instead of doubling —
-    /// a connection that is correct, complete, and an order of magnitude
-    /// slower to reach the path's capacity. `window()` alone cannot see
-    /// it; `ssthresh()` is `#[cfg(test)]` in §2.3 precisely so it can.
+    /// than `u64::MAX`. Such a build starts in **congestion avoidance**, so
+    /// the first flight grows by one MTU per RTT instead of doubling — a
+    /// connection that is correct, complete, and an order of magnitude
+    /// slower to reach the path's capacity. `window()` alone cannot see it;
+    /// `ssthresh()` is `#[cfg(test)]` precisely so it can.
     #[test]
     fn a_new_controller_starts_at_the_initial_window_in_slow_start() {
         let c = NewReno::new();
 
-        assert_eq!(c.window(), INITIAL_WINDOW, "§14.2: 12 000 B");
-        assert_eq!(c.ssthresh(), u64::MAX, "§14.2: ssthresh starts at u64::MAX");
-        assert_eq!(c.recovery_start(), None, "§14.3: nothing is fenced yet");
+        assert_eq!(c.window(), INITIAL_WINDOW, "12 000 B");
+        assert_eq!(c.ssthresh(), u64::MAX, "ssthresh starts at u64::MAX");
+        assert_eq!(c.recovery_start(), None, "nothing is fenced yet");
     }
 
-    /// §14.2: *"**Slow start** (cwnd < ssthresh): cwnd grows by the bytes
-    /// newly acknowledged."*
+    /// **Slow start** (cwnd < ssthresh): cwnd grows by the bytes newly
+    /// acknowledged (RC-7(2)).
     ///
     /// The three acknowledgements are deliberately **not** MTU-sized.
     ///
@@ -1468,9 +1405,9 @@ mod newreno {
     }
 
     /// A controller already cut once, so `cwnd == ssthresh == 6 000` and
-    /// every subsequent acknowledgement runs §14.2's integer
-    /// appropriate-byte-counting. `recovery_start` is `t`, so the
-    /// acknowledgements below are all stamped strictly after it.
+    /// every subsequent acknowledgement runs the integer
+    /// appropriate-byte-counting of congestion avoidance. `recovery_start` is
+    /// `t`, so the acknowledgements below are all stamped strictly after it.
     fn in_congestion_avoidance(t: Instant) -> NewReno {
         let mut c = NewReno::new();
         c.on_congestion_event(t, t, false, 1200);
@@ -1479,10 +1416,10 @@ mod newreno {
         c
     }
 
-    /// §14.2's congestion avoidance, scripted so that **both** of its
+    /// Congestion avoidance (RC-7(2)), scripted so that **both** of its
     /// failure modes diverge from the correct answer at a named step.
     ///
-    /// Hand-computed against `CONTRACT-5a.md` §4.5, `MAX_DATAGRAM` = 1200:
+    /// Hand-computed with `MAX_DATAGRAM` = 1200:
     ///
     /// | ack | accumulator | cwnd |
     /// |---|---|---|
@@ -1500,7 +1437,7 @@ mod newreno {
     ///
     /// Mutation caught (`if` for `while`): diverges at step four — 9 600
     /// instead of 10 800 — because a 20 000-byte ack crosses the
-    /// accumulator twice. `CONTRACT-5a.md` §4.5 names this one.
+    /// accumulator twice.
     ///
     /// Mutation caught (slow start never exits): step one alone gives
     /// 11 000. Asserting each step rather than only the total is what
@@ -1524,17 +1461,16 @@ mod newreno {
         assert_eq!(c.window(), 10_800, "one ack, two crossings");
     }
 
-    /// §14.3's cut: `cwnd = max(cwnd × 0.5, MINIMUM_WINDOW)`,
+    /// The cut (RC-7(3)): `cwnd = max(cwnd × 0.5, MINIMUM_WINDOW)`,
     /// `ssthresh = cwnd`, recovery starts **at the event**.
     ///
     /// Mutation caught: `ssthresh` left at `u64::MAX` after the cut. That
     /// build re-enters slow start at half the window and doubles straight
-    /// back into the loss it just took — the classic omission, and one
-    /// that looks like fast recovery on a graph. `recovery_start` is
-    /// asserted as `Some(now)` and not `Some(sent_time)`: §14.3 says the
-    /// period starts at the event, and a build anchoring it at the lost
-    /// packet's send time fences nothing, because every packet in flight
-    /// was sent after it.
+    /// back into the loss it just took — the classic omission, and one that
+    /// looks like fast recovery on a graph. `recovery_start` is asserted as
+    /// `Some(now)` and not `Some(sent_time)`: the period starts at the
+    /// event, and a build anchoring it at the lost packet's send time
+    /// fences nothing, because every packet in flight was sent after it.
     #[test]
     fn a_congestion_event_halves_the_window_and_sets_ssthresh_to_it() {
         let t = t0();
@@ -1543,17 +1479,17 @@ mod newreno {
         c.on_congestion_event(t + ms(100), t, false, 1200);
 
         assert_eq!(c.window(), 6_000);
-        assert_eq!(c.ssthresh(), 6_000, "§14.3: ssthresh = the new cwnd");
+        assert_eq!(c.ssthresh(), 6_000, "ssthresh = the new cwnd");
         assert_eq!(
             c.recovery_start(),
             Some(t + ms(100)),
-            "§14.3: the period starts at the event, not at the send"
+            "the period starts at the event, not at the send"
         );
     }
 
-    /// §14.3: *"Subsequent congestion events for packets **sent before**
-    /// the recovery period started are ignored — one loss burst produces
-    /// exactly one window cut."*
+    /// Subsequent congestion events for packets **sent before** the recovery
+    /// period started are ignored: one loss burst produces exactly one window
+    /// cut (RC-7(3)).
     ///
     /// Mutation caught: a build that cuts per congestion event. One burst
     /// of four lost packets takes 12 000 → 6 000 → 3 000 → 2 400 → 2 400
@@ -1577,7 +1513,7 @@ mod newreno {
         assert_eq!(
             c.window(),
             6_000,
-            "§14.3's test is `sent_time <= recovery_start`: the equal case is fenced"
+            "the test is `sent_time <= recovery_start`: the equal case is fenced"
         );
     }
 
@@ -1598,12 +1534,12 @@ mod newreno {
 
         c.on_congestion_event(t + ms(300), t + ms(200), false, 1200);
 
-        assert_eq!(c.window(), 3_000, "§14.3: a fresh episode, a fresh cut");
+        assert_eq!(c.window(), 3_000, "a fresh episode, a fresh cut");
         assert_eq!(c.ssthresh(), 3_000);
         assert_eq!(c.recovery_start(), Some(t + ms(300)));
     }
 
-    /// §14.2's `MINIMUM_WINDOW` floor, approached from above.
+    /// The `MINIMUM_WINDOW` floor, approached from above.
     ///
     /// Four episodes, each for a packet sent after the previous marker:
     /// 12 000 → 6 000 → 3 000 → 2 400 (not 1 500) → 2 400.
@@ -1626,20 +1562,19 @@ mod newreno {
         }
     }
 
-    /// §14.3's symmetric half: *"acknowledgments of packets sent before the
-    /// recovery period started do not grow the window"* — *"the same
-    /// `sent_time ≤ recovery_start` test gates both"*.
+    /// The symmetric half: acknowledgments of packets sent before the
+    /// recovery period started do not grow the window, and the same
+    /// `sent_time <= recovery_start` test gates both (RC-7(3)).
     ///
-    /// Mutation caught: a build implementing only the event half — the
+    /// Mutation caught: a build implementing only the event half, the
     /// overwhelmingly common omission, because RFC 9002 states the growth
-    /// fence in §7.3.2 and the event fence in §7.3.1 and an implementer
-    /// reading only the loss path finds one of them. §14.3 names the
-    /// consequence: *"the pre-cut flight's ACKs keep inflating cwnd
-    /// through the recovery they triggered"* — half a window of
-    /// in-flight bytes, all sent before the cut, all arriving just after
-    /// it, undoing the cut entirely. Asserting `window()` **unchanged**
-    /// across both fenced acks is the pin; the third ack is the positive
-    /// control, without which a controller that never grows also passes.
+    /// fence and the event fence in separate places and reading only the loss
+    /// path finds one of them. The pre-cut flight's ACKs then keep inflating
+    /// cwnd through the recovery they triggered: half a window of in-flight
+    /// bytes, all sent before the cut, all arriving just after it, undoing
+    /// the cut entirely. Asserting `window()` **unchanged** across both
+    /// fenced acks is the pin; the third ack is the positive control, without
+    /// which a controller that never grows also passes.
     #[test]
     fn acknowledgements_of_packets_sent_before_the_recovery_period_do_not_grow_it() {
         let t = t0();
@@ -1663,39 +1598,39 @@ mod newreno {
         );
     }
 
-    /// §14.5's `app_limited`: *"when it is set the controller does not grow
-    /// the window on that acknowledgment — idle connections earn no
-    /// phantom window."*
+    /// When `app_limited` is set the controller does not grow the window on
+    /// that acknowledgment: idle connections earn no phantom window
+    /// (RC-7(4)).
     ///
-    /// Mutation caught: a build that never consults the flag. §14.5 states
-    /// the hazard: *"the dangerous direction is a window that grows while
-    /// the application is idle and later discharges as a burst."* A
-    /// request/response connection sending 100 B a second would otherwise
-    /// accumulate an unbounded window against a path it has never
-    /// measured, and spend it all at once the moment the application has
-    /// something to say. The second acknowledgement is the positive
-    /// control: without it, a controller that never grows at all passes.
+    /// Mutation caught: a build that never consults the flag. The dangerous
+    /// direction is a window that grows while the application is idle and
+    /// later discharges as a burst. A request/response connection sending 100
+    /// B a second would otherwise accumulate an unbounded window against a
+    /// path it has never measured, and spend it all at once the moment the
+    /// application has something to say. The second acknowledgement is the
+    /// positive control: without it, a controller that never grows at all
+    /// passes.
     #[test]
     fn an_app_limited_acknowledgement_does_not_grow_the_window() {
         let t = t0();
         let mut c = NewReno::new();
 
         c.on_ack(t + ms(10), t, 1200, true);
-        assert_eq!(c.window(), INITIAL_WINDOW, "§14.5: app-limited, no growth");
+        assert_eq!(c.window(), INITIAL_WINDOW, "app-limited, no growth");
 
         c.on_ack(t + ms(20), t, 1200, false);
         assert_eq!(c.window(), INITIAL_WINDOW + 1200, "not app-limited, growth");
     }
 
-    /// §14.4's collapse: *"the controller collapses: `cwnd =
-    /// MINIMUM_WINDOW`"* — not the halving §14.3 would otherwise apply.
+    /// Persistent congestion collapses the controller: `cwnd = MINIMUM_WINDOW`,
+    /// not the halving an ordinary loss event applies (RC-7(5)).
     ///
     /// Mutation caught: a build that passes `is_persistent` through and
     /// never reads it. From 12 000 it halves to 6 000, so a path that has
     /// delivered nothing for several PTOs is still probed with five
-    /// datagrams at a time. `ssthresh` is asserted at 6 000 rather than
-    /// 2 400 because §14.4 collapses the *window* and says slow start
-    /// *"effectively restarts"* — with `ssthresh` at the halved value the
+    /// datagrams at a time. `ssthresh` is asserted at 6 000 rather than 2
+    /// 400 because the collapse is of the *window*, and slow start
+    /// effectively restarts: with `ssthresh` at the halved value the
     /// controller does exactly that, and a build that also drags `ssthresh`
     /// to the minimum leaves the connection in congestion avoidance
     /// forever, growing one MTU per RTT from 2 400 B.
@@ -1706,23 +1641,21 @@ mod newreno {
 
         c.on_congestion_event(t + ms(100), t, true, 2400);
 
-        assert_eq!(c.window(), MINIMUM_WINDOW, "§14.4: collapsed, not halved");
-        assert_eq!(c.ssthresh(), 6_000, "§14.3's cut still sets ssthresh");
+        assert_eq!(c.window(), MINIMUM_WINDOW, "collapsed, not halved");
+        assert_eq!(c.ssthresh(), 6_000, "the cut still sets ssthresh");
     }
 
-    /// **[ruling 139]** *"Persistent congestion does **not** clear
-    /// `recovery_start`."*
+    /// Persistent congestion does **not** clear `recovery_start`.
     ///
-    /// Mutation caught: RFC 9002 §7.6.2's behaviour, which additionally
-    /// clears the recovery marker — the reading PLAN-5 §8-H7 raised and
-    /// ruling 139 closed the other way. A build that clears it un-fences
-    /// the entire pre-collapse flight, so the acknowledgements still
-    /// arriving from the blackholed path grow the window straight back out
-    /// of the collapse that was just declared. Both halves are asserted:
-    /// the marker survives, **and** an acknowledgement of a packet sent
-    /// before it does not grow the window — the second is the observable
-    /// the first exists for, and a build could keep the marker and forget
-    /// to consult it.
+    /// Mutation caught: RFC 9002 Section 7.6.2's behaviour, which
+    /// additionally clears the recovery marker. A build that clears it
+    /// un-fences the entire pre-collapse flight, so the acknowledgements
+    /// still arriving from the blackholed path grow the window straight
+    /// back out of the collapse that was just declared. Both halves are
+    /// asserted: the marker survives, **and** an acknowledgement of a
+    /// packet sent before it does not grow the window — the second is the
+    /// observable the first exists for, and a build could keep the marker
+    /// and forget to consult it.
     #[test]
     fn persistent_congestion_does_not_clear_the_recovery_period() {
         let t = t0();
@@ -1732,7 +1665,7 @@ mod newreno {
         assert_eq!(
             c.recovery_start(),
             Some(t + ms(100)),
-            "ruling 139: the marker is not cleared"
+            "the marker is not cleared"
         );
 
         c.on_ack(t + ms(110), t + ms(50), 6_000, false);
@@ -1745,7 +1678,7 @@ mod newreno {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §14.5 — the admission gate, the packet's size, and the probe
+// The admission gate, the packet's size, and the probe (RC-7(1), RC-6(5))
 // ═══════════════════════════════════════════════════════════════════════
 //
 // These are the three properties that are *not* arithmetic, so they are
@@ -1760,31 +1693,31 @@ mod admission {
 
     fn solo_with_uni(t: Instant) -> (Solo, StreamRef) {
         let mut s = Solo::installed_at(t);
-        let r = s.conn.open(Dir::Uni).expect("§9.1: our own uni space");
+        let r = s.conn.open(Dir::Uni).expect("our own uni space");
         (s, r)
     }
 
-    /// §14.5's gate is `bytes_in_flight + candidate_size <= cwnd`, and
-    /// **ruling 136**'s `size` is the full datagram.
+    /// The gate is `bytes_in_flight + candidate_size <= cwnd` (RC-7(1)), and
+    /// `size` is the full datagram.
     ///
     /// With `INITIAL_WINDOW` = 12 000 and 1 200-byte datagrams, exactly ten
     /// fit and the eleventh does not: `10 800 + 1 200 = 12 000` is admitted
     /// and `12 000 + 1 200` is not. 24 000 bytes are written, so the
     /// eleventh packet is queued and waiting rather than absent.
     ///
-    /// Mutation caught (`<` for `<=`): nine packets, not ten. §14.5 writes
-    /// `≤` and a window sized as an exact multiple of the MTU makes the
+    /// Mutation caught (`<` for `<=`): nine packets, not ten. The gate is
+    /// `<=` and a window sized as an exact multiple of the MTU makes the
     /// difference a whole packet — 10 % of the initial window, every
     /// connection, forever.
     ///
-    /// Mutation caught (ruling 136, plaintext accounting): the packet
-    /// **count** is still ten, because 1 170-byte units divide 12 000 the
-    /// same way — which is exactly why the count alone is not the test.
+    /// Mutation caught (plaintext accounting): the packet **count** is
+    /// still ten, because 1 170-byte units divide 12 000 the same way —
+    /// which is exactly why the count alone is not the test.
     /// `bytes_in_flight() == 12 000` is: a build counting plaintext reads
     /// 11 700 and believes it has 300 B of room it does not have. The
     /// overshoot is ~30 B per packet, it never fails, and no functional
-    /// test in the suite can see it. Ruling 136 says so in terms: *"a
-    /// window derived in datagram units is spent in datagram units."*
+    /// test in the suite can see it. A window derived in datagram units is
+    /// spent in datagram units.
     #[test]
     fn the_initial_window_admits_exactly_ten_full_datagrams() {
         let t = t0();
@@ -1794,21 +1727,21 @@ mod admission {
         let d = drain(&mut s.conn);
         let ts = d.transmits();
 
-        assert_eq!(ts.len(), 10, "§14.5: 10 × 1200 fills 12 000 exactly");
+        assert_eq!(ts.len(), 10, "10 × 1200 fills 12 000 exactly");
         for x in &ts {
-            assert_eq!(x.data.len(), MAX_DATAGRAM, "§8.6: the packets are full");
+            assert_eq!(x.data.len(), MAX_DATAGRAM, "the packets are full");
         }
         assert_eq!(total_bytes(&d), INITIAL_WINDOW);
         assert_eq!(
             s.conn.bytes_in_flight(),
             INITIAL_WINDOW,
-            "ruling 136: the datagram, not the plaintext"
+            "the datagram, not the plaintext"
         );
         assert_eq!(s.conn.congestion_window(), INITIAL_WINDOW);
     }
 
     /// The same rule on a single small packet, where the three candidate
-    /// readings of *"size in bytes"* (PLAN-5 §8-H8) are furthest apart.
+    /// readings of "size in bytes" are furthest apart.
     ///
     /// Mutation caught: `size` recorded as the plaintext length, or as the
     /// ciphertext without the header. The equality against the datagram
@@ -1829,7 +1762,7 @@ mod admission {
         assert_eq!(
             s.conn.bytes_in_flight(),
             ts[0].data.len() as u64,
-            "ruling 136: DATA_HEADER_LEN + ciphertext + AEAD_TAG_LEN"
+            "DATA_HEADER_LEN + ciphertext + AEAD_TAG_LEN"
         );
         assert!(
             s.conn.bytes_in_flight() >= 500 + (DATA_HEADER_LEN + AEAD_TAG_LEN) as u64,
@@ -1837,10 +1770,10 @@ mod admission {
         );
     }
 
-    /// §14.5 and §12.5: an acknowledged packet's bytes leave the flight.
+    /// An acknowledged packet's bytes leave the flight (RC-4(3)).
     ///
     /// The RTT assertion rides along because it pins the whole path from a
-    /// sealed ACK frame to §13.1's estimator through the core, which no
+    /// sealed ACK frame to the RTT estimator through the core, which no
     /// unit test can reach: the packet went out at `t` and the ACK arrives
     /// at `t + 50 ms`.
     ///
@@ -1867,7 +1800,7 @@ mod admission {
         assert_eq!(
             s.conn.smoothed_rtt(),
             ms(50),
-            "§13.1: the first sample, measured through the core"
+            "the first sample, measured through the core"
         );
     }
 
@@ -1893,7 +1826,7 @@ mod admission {
         let idle = drain(&mut s.conn);
         assert!(
             idle.transmits().is_empty(),
-            "§14.5: no room, so nothing more is sealed"
+            "no room, so nothing more is sealed"
         );
 
         let after = s.deliver(t + ms(50), &ack_bytes(&ack_of(&counters_of(&d), 0)));
@@ -1901,39 +1834,38 @@ mod admission {
         assert!(!after.transmits().is_empty(), "the window reopened");
         assert!(
             s.conn.bytes_in_flight() <= s.conn.congestion_window(),
-            "§14.5's gate still holds after the reopen"
+            "the gate still holds after the reopen"
         );
     }
 
-    /// §13.4: a PTO probe is *"exempt from the congestion admission gate"*
-    /// — and ruling 43 / §17.5: it is **not** exempt from the accounting.
+    /// A PTO probe is exempt from the congestion admission gate (RC-6(5)),
+    /// but it is **not** exempt from the accounting.
     ///
     /// The window is full to the byte, so nothing else can be sealed. The
-    /// deadline is asserted first, which pins §13.3's arming through the
-    /// core at the same time (a build seeding `rttvar = 0` arms at
-    /// `t + 358 ms`).
+    /// deadline is asserted first, which pins the PTO arming through the
+    /// core at the same time (a build seeding `rttvar = 0` arms at `t + 358
+    /// ms`).
     ///
-    /// Mutation caught (the exemption missing): the probe is refused, the
-    /// map never drains, the PTO re-arms with a doubled interval and
-    /// refuses again — a black-holed path with a full window is
-    /// **permanently** stuck, and `DEAD_TIMEOUT` eventually kills a
-    /// connection that could have recovered. §14.5 states the reason for
-    /// the exemption in exactly these terms. No completion test on a
-    /// *healing* path detects it, because a healing path drains the window
-    /// by acknowledgement.
+    /// Mutation caught (the exemption missing): the probe is refused, the map
+    /// never drains, the PTO re-arms with a doubled interval and refuses
+    /// again — a black-holed path with a full window is **permanently**
+    /// stuck, and `DEAD_TIMEOUT` eventually kills a connection that could
+    /// have recovered. That is the reason for the exemption. No completion
+    /// test on a *healing* path detects it, because a healing path drains the
+    /// window by acknowledgement.
     ///
     /// Mutation caught (exempt from accounting too): `bytes_in_flight`
-    /// unchanged across the probe. §17.5: *"had the exempt probes been left
-    /// untracked, the sent map would have been bounded by cwnd only in the
-    /// sense that it did not contain the packets it was missing."* Such a
-    /// probe is invisible to loss recovery, so its own loss is never
-    /// detected and the frames it carried are never retransmitted.
+    /// unchanged across the probe. Had the exempt probes been left
+    /// untracked, the sent map would be bounded by cwnd only in the sense
+    /// that it did not contain the packets it was missing. Such a probe is
+    /// invisible to loss recovery, so its own loss is never detected and
+    /// the frames it carried are never retransmitted.
     ///
-    /// The count is asserted as **one**: §13.4's *"one ack-eliciting
-    /// packet"* is a deliberate simplification of RFC 9002 §6.2.4's two,
-    /// and a build that flushes the whole backlog on a PTO firing sends
-    /// eleven — un-gating the connection completely, since a PTO always
-    /// eventually fires.
+    /// The count is asserted as **one**: a probe is one ack-eliciting packet,
+    /// a deliberate simplification of RFC 9002 Section 6.2.4's two, and a
+    /// build that flushes the whole backlog on a PTO firing sends eleven —
+    /// un-gating the connection completely, since a PTO always eventually
+    /// fires.
     #[test]
     fn a_pto_probe_is_sent_with_the_window_full_and_is_counted_in_flight() {
         let t = t0();
@@ -1946,36 +1878,35 @@ mod admission {
         assert_eq!(
             d.deadline,
             Some(t + INITIAL_PTO),
-            "§13.3 through the core: the PTO is armed at the send"
+            "the PTO is armed at the send"
         );
 
         s.conn.handle_timeout(t + INITIAL_PTO);
         let probe = drain(&mut s.conn);
         let ts = probe.transmits();
 
-        assert_eq!(ts.len(), 1, "§13.4: one ack-eliciting packet per firing");
+        assert_eq!(ts.len(), 1, "one ack-eliciting packet per firing");
         assert_eq!(
             s.conn.bytes_in_flight(),
             full + ts[0].data.len() as u64,
-            "ruling 43: exempt from admission, never from accounting"
+            "exempt from admission, never from accounting"
         );
     }
 
-    /// §14.5's `app_limited`, with ruling 139's moment: *"stamped on the
-    /// packet that emptied the queue with headroom left."*
+    /// `app_limited` is stamped on the packet that emptied the queue with
+    /// headroom left (RC-7(4)).
     ///
     /// One 500-byte write is one packet, and that packet is the one that
     /// emptied the queue while 11 400 B of window remained. Its
     /// acknowledgement must not grow the window.
     ///
-    /// Mutation caught: a build that never sets the flag. §14.5 names the
-    /// hazard — *"idle connections earn no phantom window"* — and this is
-    /// its smallest instance: a connection that sends 500 B a second would
-    /// otherwise grow its window by 500 B a second against a path it has
-    /// not measured, and discharge the accumulation as a burst the moment
-    /// the application has something to say. The window here must be
-    /// **exactly** unchanged; `<=` would pass a build that grows by any
-    /// amount less than the whole packet.
+    /// Mutation caught: a build that never sets the flag. Idle connections
+    /// must earn no phantom window, and this is the smallest instance: a
+    /// connection that sends 500 B a second would otherwise grow its window
+    /// by 500 B a second against a path it has not measured, and discharge
+    /// the accumulation as a burst the moment the application has something
+    /// to say. The window here must be **exactly** unchanged; `<=` would pass
+    /// a build that grows by any amount less than the whole packet.
     #[test]
     fn a_packet_that_emptied_the_queue_earns_no_window_growth() {
         let t = t0();
@@ -1989,7 +1920,7 @@ mod admission {
         assert_eq!(
             s.conn.congestion_window(),
             INITIAL_WINDOW,
-            "§14.5: the sender ran out of data, not of window"
+            "the sender ran out of data, not of window"
         );
     }
 
@@ -2001,14 +1932,13 @@ mod admission {
     /// out of data — 12 000 B are still queued — so not one of them is
     /// app-limited and slow start adds every acknowledged byte.
     ///
-    /// Mutation caught: a build that stamps `app_limited` unconditionally,
-    /// or that derives it from "the send queue is empty *now*" at ACK time
-    /// rather than from the flag recorded at send time. §14.5 is explicit
-    /// that the flag is *"recorded at send time by us"* precisely so ACK
-    /// timing cannot move it — a peer that delays its ACK until our queue
-    /// happens to be empty could otherwise freeze our window at 12 000 B
-    /// for the life of the connection. Such a build reads 12 000 here; the
-    /// correct one reads 24 000.
+    /// Mutation caught: a build that stamps `app_limited` unconditionally, or
+    /// that derives it from "the send queue is empty *now*" at ACK time
+    /// rather than from the flag recorded at send time. The flag is recorded
+    /// at send time precisely so ACK timing cannot move it — a peer that
+    /// delays its ACK until our queue happens to be empty could otherwise
+    /// freeze our window at 12 000 B for the life of the connection. Such a
+    /// build reads 12 000 here; the correct one reads 24 000.
     #[test]
     fn a_window_limited_flight_grows_the_window_by_every_byte_it_carried() {
         let t = t0();
@@ -2022,27 +1952,26 @@ mod admission {
         assert_eq!(
             s.conn.congestion_window(),
             INITIAL_WINDOW * 2,
-            "§14.2 slow start: cwnd grows by the 12 000 B acknowledged"
+            "slow start: cwnd grows by the 12 000 B acknowledged"
         );
     }
 
-    /// §13.5: *"Non-ack-eliciting packets are never inserted"*, and §14.5:
-    /// pure ACKs *"are never tracked in flight and never gated"*.
+    /// Non-ack-eliciting packets are never inserted in the sent map, and
+    /// pure ACKs are never tracked in flight and never gated (RC-7(7)).
     ///
-    /// Two ack-eliciting packets arrive and nothing is read, so the core
-    /// owes an ACK by §12.4's every-second rule and has no data of its own
-    /// to send. Whatever it emits is therefore a pure-ACK packet.
+    /// Two ack-eliciting packets arrive and nothing is read, so the core owes
+    /// an ACK (RC-3(4)) and has no data of its own to send. Whatever it emits
+    /// is therefore a pure-ACK packet.
     ///
     /// Mutation caught: a build that records **every** sealed packet in the
-    /// sent map — the natural shape if the insertion is written at the
-    /// seal rather than gated on `packet_is_ack_eliciting`. The pure ACK
-    /// then sits in the map forever: the peer will never acknowledge it,
-    /// because it is not ack-eliciting, so it is eventually declared lost,
-    /// cuts the congestion window for a loss that did not happen, and —
-    /// since the map is never empty — the `Pto` timer is never disarmed
-    /// and §13.3's self-sustaining probe train starts. An idle,
-    /// receive-only connection is where this bites, and nothing else in
-    /// the suite looks there.
+    /// sent map — the natural shape if the insertion is written at the seal
+    /// rather than gated on `packet_is_ack_eliciting`. The pure ACK then
+    /// sits in the map forever: the peer will never acknowledge it, because
+    /// it is not ack-eliciting, so it is eventually declared lost, cuts the
+    /// congestion window for a loss that did not happen, and — since the
+    /// map is never empty — the `Pto` timer is never disarmed and the
+    /// self-sustaining probe train starts. An idle, receive-only connection
+    /// is where this bites, and nothing else in the suite looks there.
     #[test]
     fn a_pure_ack_packet_is_never_tracked_in_flight() {
         let t = t0();
@@ -2052,25 +1981,24 @@ mod admission {
 
         assert!(
             !d.transmits().is_empty(),
-            "§12.4: the second ack-eliciting packet owes an ACK now"
+            "the second ack-eliciting packet owes an ACK now"
         );
         assert_eq!(
             s.conn.bytes_in_flight(),
             0,
-            "§13.5: only ack-eliciting packets enter the map"
+            "only ack-eliciting packets enter the map"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Ruling 113 — the FIN is carried, never inferred
+// The FIN is carried, never inferred
 // ═══════════════════════════════════════════════════════════════════════
 //
-// PLAN-5 §6.2's pair, from both directions. The degenerate build is the
-// one `mod.rs`'s deleted `frame_carried_fin` implemented:
+// Two tests, from both directions. The degenerate build infers the FIN with
 // `streams.final_size(r) == Some(range.end)`. It is exact for every frame
-// this implementation emits *today* — the FIN rides the frame that ends
-// the stream — and wrong in general, because §8.7 lets a retransmission
+// this implementation emits first time round (the FIN rides the frame that
+// ends the stream) and wrong in general, because a retransmission may
 // split, merge or coalesce ranges freely. **Inference passes B and fails
 // A**, in both the acknowledgement and the loss direction.
 
@@ -2082,11 +2010,9 @@ mod fin {
     /// the final size" and the inference cannot tell the two cases apart.
     fn finished_stream(t: Instant) -> (Solo, StreamRef) {
         let mut s = Solo::installed_at(t);
-        let r = s.conn.open(Dir::Uni).expect("§9.1: our own uni space");
+        let r = s.conn.open(Dir::Uni).expect("our own uni space");
         write_all(&mut s.conn, t, r, &ramp(0, 500));
-        s.conn
-            .finish(t, r)
-            .expect("§9.5: finish on a live send half");
+        s.conn.finish(t, r).expect("finish on a live send half");
         let _ = drain(&mut s.conn);
         (s, r)
     }
@@ -2095,18 +2021,15 @@ mod fin {
         d.count_events(|e| matches!(e, ConnEvent::StreamFinished { r: q } if *q == r))
     }
 
-    /// **T-FIN-A.** A retransmission re-framed to end at the final size,
-    /// **without** the FIN, is acknowledged. `fin_acked` must stay false.
+    /// A retransmission re-framed to end at the final size, **without** the
+    /// FIN, is acknowledged. `fin_acked` must stay false.
     ///
     /// Mutation caught: the inference. It sets `fin_acked`, `is_terminal()`
-    /// becomes true, the send half is freed and §9.7's `DataRecvd` is
-    /// announced — while the FIN is still unacknowledged and may still be
-    /// in flight or lost. The application is told its stream was delivered
-    /// when the peer has not been told the stream ended, so the peer's
-    /// reader never sees EOF. `mod.rs:517–525` records exactly this: *"the
-    /// inference would have silently set `fin_acked` on a re-framed
-    /// retransmission and driven the send half to `DataRecvd` early."*
-    /// This is the highest-value test in the file and the only one the
+    /// becomes true, the send half is freed and `DataRecvd` is announced —
+    /// while the FIN is still unacknowledged and may still be in flight or
+    /// lost. The application is told its stream was delivered when the peer
+    /// has not been told the stream ended, so the peer's reader never sees
+    /// EOF. This is the highest-value test in the file and the only one the
     /// degenerate build fails.
     #[test]
     fn a_range_ending_at_the_final_size_without_the_fin_does_not_finish_the_stream() {
@@ -2119,22 +2042,23 @@ mod fin {
         assert_eq!(
             finished_events(&d, r),
             0,
-            "ruling 113: the FIN is carried, and this frame did not carry it"
+            "the FIN is carried, and this frame did not carry it"
         );
         assert!(
             s.conn.stream_id(r).is_some(),
-            "§9.7: not fully closed, so the entry survives"
+            "not fully closed, so the entry survives"
         );
     }
 
-    /// **T-FIN-B.** The packet that *did* carry the FIN is acknowledged.
+    /// The packet that *did* carry the FIN is acknowledged.
     ///
-    /// Mutation caught: a build that ignores the `fin` argument
-    /// altogether and never sets `fin_acked`. The stream never reaches
-    /// `DataRecvd`, `SendStream::acked()` never completes, and — because
-    /// §9.2's watermark advances only on full closure — the index is never
-    /// freed, so a long-lived connection leaks one table entry per stream.
-    /// Without this test T-FIN-A alone is passed by that build.
+    /// Mutation caught: a build that ignores the `fin` argument altogether
+    /// and never sets `fin_acked`. The stream never reaches `DataRecvd`,
+    /// `SendStream::acked()` never completes, and — because the
+    /// stream-index watermark advances only on full closure, the index is
+    /// never freed, so a long-lived connection leaks one table entry per
+    /// stream. Without this test the previous one alone is passed by that
+    /// build.
     #[test]
     fn the_range_that_carried_the_fin_finishes_the_stream() {
         let t = t0();
@@ -2143,27 +2067,27 @@ mod fin {
         s.conn.on_ack_range(t + ms(10), r, 0..500, true);
         let d = drain(&mut s.conn);
 
-        assert_eq!(finished_events(&d, r), 1, "§9.7: DataRecvd, once");
+        assert_eq!(finished_events(&d, r), 1, "DataRecvd, once");
         assert_eq!(
             s.conn.stream_id(r),
             None,
-            "§9.2: fully closed, freed, and the watermark advanced"
+            "fully closed, freed, and the watermark advanced"
         );
     }
 
     /// The same defect from the **loss** side, where it is visible on the
     /// wire rather than in an event.
     ///
-    /// `CONTRACT-5a.md` §5: *"`SendHalf::on_lost_range(range, fin)` clears
-    /// `fin_sent` when `fin` is true."*
+    /// `SendHalf::on_lost_range(range, fin)` clears `fin_sent` when `fin` is
+    /// true.
     ///
     /// Mutation caught: the inference again. A lost range that merely ends
     /// at the final size clears `fin_sent`, so the FIN is re-sent on the
     /// retransmission — and, because every retransmission of the tail also
     /// ends at the final size, it is re-sent **every** time that tail is
-    /// lost. `CONTRACT-5a.md` §5 calls it *"the FIN is re-sent forever"*.
-    /// Asserting the *absence* of a FIN-bearing frame is what separates it;
-    /// asserting that the range came back does not.
+    /// lost: the FIN is re-sent forever. Asserting the *absence* of a
+    /// FIN-bearing frame is what separates it; asserting that the range
+    /// came back does not.
     #[test]
     fn a_lost_range_without_the_fin_does_not_resend_the_fin() {
         let t = t0();
@@ -2177,24 +2101,24 @@ mod fin {
             frames
                 .iter()
                 .any(|f| matches!(f, Wire::Stream { fin: false, .. })),
-            "§8.7 `ranges`: the lost range returns to the pending set"
+            "the lost range returns to the pending set"
         );
         assert!(
             !frames
                 .iter()
                 .any(|f| matches!(f, Wire::Stream { fin: true, .. })),
-            "ruling 113: this frame did not carry the FIN, so nothing re-sends it"
+            "this frame did not carry the FIN, so nothing re-sends it"
         );
     }
 
     /// The loss side's positive control.
     ///
-    /// Mutation caught: a build that never clears `fin_sent` — the
-    /// opposite error, and the worse one. `CONTRACT-5a.md` §5: *"the packet
-    /// that really carried it does not clear the flag and the FIN is never
-    /// re-sent, hanging the peer's reader at EOF."* The connection stays
-    /// up, the data all arrives, and the peer's `read()` never returns
-    /// `None`. Only re-sending the FIN-bearing range shows it.
+    /// Mutation caught: a build that never clears `fin_sent` — the opposite
+    /// error, and the worse one: the packet that really carried it does not
+    /// clear the flag and the FIN is never re-sent, hanging the peer's
+    /// reader at EOF. The connection stays up, the data all arrives, and
+    /// the peer's `read()` never returns `None`. Only re-sending the
+    /// FIN-bearing range shows it.
     #[test]
     fn a_lost_range_that_carried_the_fin_resends_it() {
         let t = t0();
@@ -2208,24 +2132,23 @@ mod fin {
             frames
                 .iter()
                 .any(|f| matches!(f, Wire::Stream { fin: true, .. })),
-            "§8.7: the FIN rides the retransmission of the range that carried it"
+            "the FIN rides the retransmission of the range that carried it"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// PLAN-5 §6.4 — the watermarks acknowledgement made reachable
+// Stream-index watermarks that acknowledgement makes reachable
 // ═══════════════════════════════════════════════════════════════════════
 //
-// Slice 4a could not close a **locally-opened** stream at all: §9.7 frees
-// the send half only when the FIN is acknowledged, and nothing
-// acknowledged anything until now.
+// A **locally-opened** stream can only be closed through acknowledgement:
+// the send half is freed only when the FIN is acknowledged.
 
 mod watermark {
     use super::*;
 
-    /// §10.4's scope rule, from RFC 9000 §4.6: *"closing streams we opened
-    /// must not inflate the peer's allowance."*
+    /// Closing streams we opened must not inflate the peer's allowance
+    /// (FC-4(2); RFC 9000 Section 4.6).
     ///
     /// Eight streams — `STREAMS_CREDIT_BATCH`, so a build that grants on
     /// every closure has enough grants to cross the batching threshold and
@@ -2236,8 +2159,8 @@ mod watermark {
     /// which grants MAX_STREAMS on **any** full closure. That inflates the
     /// peer's stream allowance by one for every stream *we* opened, so a
     /// connection that opens ten thousand outbound streams hands the peer
-    /// ten thousand extra inbound slots — the exact resource inversion
-    /// §10.4 exists to prevent, and one that no test can see until a local
+    /// ten thousand extra inbound slots — the exact resource inversion the
+    /// rule exists to prevent, and one that no test can see until a local
     /// stream can be closed at all. The `StreamFinished` count is asserted
     /// too: without it, a build that never closes anything passes by
     /// emitting nothing.
@@ -2247,9 +2170,9 @@ mod watermark {
         let mut s = Solo::installed_at(t);
         let mut refs = Vec::new();
         for _ in 0..STREAMS_CREDIT_BATCH {
-            let r = s.conn.open(Dir::Uni).expect("§9.1: our own uni space");
+            let r = s.conn.open(Dir::Uni).expect("our own uni space");
             write_all(&mut s.conn, t, r, &ramp(0, 100));
-            s.conn.finish(t, r).expect("§9.5");
+            s.conn.finish(t, r).expect("finish on a live send half");
             refs.push(r);
         }
         let _ = drain(&mut s.conn);
@@ -2262,7 +2185,7 @@ mod watermark {
             let frames = s.drain_frames(&d);
             assert!(
                 !frames.iter().any(|f| matches!(f, Wire::MaxStreamsUni(_))),
-                "§10.4: our own stream's closure grants the peer nothing"
+                "our own stream's closure grants the peer nothing"
             );
         }
 
@@ -2281,10 +2204,9 @@ mod watermark {
     /// instead, which stalls any peer that opens streams in a loop once
     /// `INITIAL_MAX_STREAMS_UNI` is exhausted.
     ///
-    /// **Note for the integrator:** this is one of the two tests in this
-    /// file that decodes packets from a core that has *received* something,
-    /// so it depends on `testfix::parse_frames` gaining an ACK arm — see
-    /// `TESTS-5a-recovery.md` §2, conflict C3.
+    /// This is one of the two tests in this file that decodes packets from a
+    /// core that has *received* something, so it depends on
+    /// `testfix::parse_frames` decoding ACK frames.
     #[test]
     fn retiring_peer_opened_streams_does_grant_the_peer_credit() {
         let t = t0();
@@ -2308,34 +2230,33 @@ mod watermark {
 
         assert!(
             frames.iter().any(|f| matches!(f, Wire::MaxStreamsUni(_))),
-            "§10.4: a peer-opened stream's closure does earn the peer credit"
+            "a peer-opened stream's closure does earn the peer credit"
         );
     }
 
-    /// §9.2 and §8.4: an index we opened and have since **fully closed** is
-    /// *"processed as acknowledged, never re-opened"*.
+    /// A STREAM frame naming an index we opened and have since **fully
+    /// closed** is processed as acknowledged and never re-opens the stream.
     ///
     /// A local bidi stream needs both halves gone: the send half is freed
     /// by the acknowledged FIN, the receive half by abandonment. Only then
-    /// does §9.2's watermark cover the index — which is PLAN-5 §6.4's item
-    /// 3, *"a locally-opened watermark advancing at all"*, and it is
-    /// asserted from the side that separates it rather than by reading the
-    /// watermark, which is private.
+    /// does the watermark cover the index. That is asserted from the side
+    /// that separates it rather than by reading the watermark, which is
+    /// private.
     ///
     /// Mutation caught: a build that treats the index as unknown and
     /// **re-opens** it on the peer's frame. `accept(Dir::Bi)` then hands
     /// the application a stream in *our own* space — a stream we opened,
-    /// closed, and are now told is incoming. §8.4's *"never re-opened"* is
-    /// the rule, and a claimable stream is the observable that separates
-    /// the two builds; `assert_alive` alone does not, because both builds
-    /// may leave the connection up.
+    /// closed, and are now told is incoming. "Never re-opened" is the rule,
+    /// and a claimable stream is the observable that separates the two
+    /// builds; `assert_alive` alone does not, because both builds may leave
+    /// the connection up.
     #[test]
     fn a_stream_frame_naming_a_local_index_we_have_closed_is_a_no_op() {
         let t = t0();
         let mut s = Solo::installed_at(t);
-        let r = s.conn.open(Dir::Bi).expect("§9.1: our own bidi space");
+        let r = s.conn.open(Dir::Bi).expect("our own bidi space");
         write_all(&mut s.conn, t, r, &ramp(0, 100));
-        s.conn.finish(t, r).expect("§9.5");
+        s.conn.finish(t, r).expect("finish on a live send half");
         let _ = drain(&mut s.conn);
 
         s.conn.on_ack_range(t + ms(10), r, 0..100, true);
@@ -2351,44 +2272,37 @@ mod watermark {
         let d = s.deliver(t + ms(20), &stream_frame(id, 0, &ramp(0, 8), false));
 
         assert_alive(&d);
-        assert_eq!(s.conn.accept(Dir::Bi), None, "§8.4: ACKed, never re-opened");
+        assert_eq!(s.conn.accept(Dir::Bi), None, "ACKed, never re-opened");
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Ruling 137 — the path generation
+// The path generation
 // ═══════════════════════════════════════════════════════════════════════
 
 mod path_generation {
     use super::*;
 
-    /// **[ruling 137]** *"`SentPacket` therefore carries a `u32` path
-    /// generation from slice 5 onward, held at 0 until roaming exists"*
-    /// (`SPEC.md`:3934–3936).
+    /// `SentPacket` carries a `u32` path generation, held at 0 until the
+    /// peer address moves.
     ///
     /// **What this pins and what it does not.** It pins the field's
-    /// existence and its type — the binding is `u32`, so a `bool` or a
-    /// `u64` fails here — and it records the constant slice 7 will make
-    /// move. It does **not** pin what the core stamps, because nothing in
-    /// §2.4's accessor list exposes the sent map and there is therefore no
-    /// reachable assertion about a `SentPacket` the core built. That gap is
-    /// recorded in `TESTS-5a-recovery.md` §3.
+    /// existence and its type (a `bool` or a `u64` fails here) and the
+    /// constant a roam will move. It does **not** pin what the core stamps,
+    /// because no accessor exposes the sent map, so there is no reachable
+    /// assertion about a `SentPacket` the core built.
     ///
-    /// Mutation caught: the one ruling 137 exists to prevent — reusing
-    /// `recovery_start` as the roam fence instead of carrying a stamp. Such
-    /// a build has no field to read here at all. §14.6 spells out why that
-    /// build is wrong and why it fails silently: *"`recovery_start` is also
-    /// set by every ordinary congestion event, so an implementation reusing
-    /// it would suppress RTT sampling after every normal loss episode —
-    /// silently, and permanently on a lossy path."*
+    /// Mutation caught: reusing `recovery_start` as the roam fence instead
+    /// of carrying a stamp. Such a build has no field to read here at all,
+    /// and it fails silently: `recovery_start` is also set by every ordinary
+    /// congestion event, so an implementation reusing it would suppress RTT
+    /// sampling after every normal loss episode, permanently on a lossy
+    /// path.
     #[test]
     fn a_sent_packet_carries_a_u32_path_generation_held_at_zero() {
         let p = sent(0, t0(), 1200, tag_ref());
 
         let generation: u32 = p.path_gen;
-        assert_eq!(
-            generation, 0,
-            "ruling 137: held at 0 until slice 7 moves it"
-        );
+        assert_eq!(generation, 0, "held at 0 until a roam moves it");
     }
 }

@@ -1,15 +1,14 @@
-//! Acceptance tests of the KEM shell surface, the dial's side (slice S10,
-//! rulings 292, 294 and 297): a KEM dial's `Connecting` resolves when its
-//! current attempt is acknowledged, not at message 2; the loser of §6.7's
-//! comparison resolves its `Connecting` at the confirmation of the session
-//! it answered on the internal route (the born core swapped into the dial,
-//! no `Retired` from the old one); an abandoned attempt sends nothing more;
-//! a confirmed session with no dial and no handle is kept and handed out
-//! once through the crate-private take; a dial never acknowledged ends
+//! Acceptance tests of the KEM shell surface, the dial's side: a KEM dial's
+//! `Connecting` resolves when its current attempt is acknowledged, not at
+//! message 2; the loser of the simultaneous-open comparison (AD-6) resolves
+//! its `Connecting` at the confirmation of the session it answered on the
+//! internal route (the born core swapped into the dial, no `Retired` from
+//! the old one); an abandoned attempt sends nothing more; a confirmed
+//! session with no dial and no handle is kept and handed out once through
+//! the crate-private take; a dial never acknowledged ends
 //! `TimedOut`.
 //!
-//! Written from the slice's contract, blind to the implementation. Each
-//! test carries one fixed name and names, in its doc, the broken build it
+//! Each test carries one fixed name and names, in its doc, the broken build it
 //! exists to turn red. Each scenario runs on both parameter sets (ML-KEM-768
 //! pqIK and ML-KEM-1024 pqIKpsk1), each on a fresh network and fresh
 //! endpoints.
@@ -17,9 +16,10 @@
 //! Real shell drivers over `testutil::Network` on tokio's paused clock:
 //! nothing sleeps on a real clock, and every instant is `t0` plus a literal.
 //! The one-way delay is 50 ms both ways with no jitter. A retransmit carries
-//! §5.5's jitter, drawn in nanoseconds, so an instant that follows a retry is
-//! pinned to its millisecond (the floor of `t - t0` in ms) or to the retry's
-//! own instant plus a literal, and one that does not is pinned exactly.
+//! the retransmit jitter, drawn in nanoseconds, so an instant that follows a
+//! retry is pinned to its millisecond (the floor of `t - t0` in ms) or to the
+//! retry's own instant plus a literal, and one that does not is pinned
+//! exactly.
 //!
 //! Every send instant is read from a test-local wire wrapper that stamps
 //! each `send_to` before handing it to the `FlakyWire`: the network's tap
@@ -49,7 +49,7 @@ use crate::testutil::kem::CountingKemIdentity;
 use crate::testutil::{FlakyPolicy, FlakyWire, Network, local, settle};
 
 // ═══════════════════════════════════════════════════════════════════════
-// Literals (contract 5.0 and 5.1, measured)
+// Literals (measured)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// One-way delay, both ways, no jitter.
@@ -65,7 +65,7 @@ const PING_LEN: usize = 31;
 /// R's first reply to the confirming PING.
 const FIRST_REPLY_LEN: usize = 44;
 
-/// Identity seeds and endpoint RNG seeds (contract 5.0). The RNG seed goes
+/// Identity seeds and endpoint RNG seeds. The RNG seed goes
 /// with the address, the identity seed with the role.
 const I_SEED: [u8; 32] = [3; 32];
 const R_SEED: [u8; 32] = [1; 32];
@@ -115,9 +115,9 @@ trait Set: KemHandshake + Sized + 'static {
     /// `RESP_FRAG`s per message 2, which is also the responder's send
     /// index of its reply to the PING.
     const RESP: usize;
-    /// The identity seed that loses §6.7's comparison to [`Self::WINNER`]
-    /// (measured: [3; 32] loses to [1; 32] on ML-KEM-768, the reverse on
-    /// ML-KEM-1024).
+    /// The identity seed that loses the simultaneous-open comparison (AD-6)
+    /// to [`Self::WINNER`] (measured: [3; 32] loses to [1; 32] on ML-KEM-768,
+    /// the reverse on ML-KEM-1024).
     const LOSER: [u8; 32];
     const WINNER: [u8; 32];
     /// The PSK the initiator dials under and the responder checks with.
@@ -350,7 +350,7 @@ async fn flows<S: crate::packet::SessionKeys>(
     assert_eq!(got, msg, "the payload is read whole");
 }
 
-/// Held sessions the core answered on §6.6's internal route (test reader).
+/// Held sessions the core answered on the internal route (test reader).
 fn internal<S: Set>(n: &Node<S>) -> usize {
     n.ep.shell
         .state

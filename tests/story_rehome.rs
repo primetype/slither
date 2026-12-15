@@ -1,40 +1,37 @@
-//! **The §6.4 re-home walk at the shell seam — story level, slice 1.**
+//! **The re-home walk at the shell seam.**
 //!
-//! Written blind, by the test author, from `CONTRACT-rehome-walk-v2.txt`
-//! (Part 1, W0–W15; Part 8.2, R1–R13; Part 9, slice 1) and `SPEC.md` §6.4,
-//! against the public shell API at `abeb28d`. The implementation was not
-//! read (working rule 6).
+//! When a responder's application accepts a parked message 1, the responder
+//! can answer a newer parked message 1 from the same source IP that claims
+//! the same static key instead (AD-3(4)). These tests exercise that walk
+//! through the public shell API.
 //!
-//! | Story | What it pins |
+//! | Label | What it pins |
 //! |---|---|
-//! | **R1** | a decision spanning one retransmit converges (M2 removed) |
+//! | **R1** | a decision spanning one retransmit converges |
 //! | **R2** | spanning two retransmits: the RESP answers the newest (one in-place-refreshed entry) |
-//! | **R4** | a NAT rebind twice during the decision: the newest port wins (DECIDED 7.2) |
-//! | **R5** | a *fast* decision that straddles a retransmit converges (M4 removed) |
+//! | **R4** | a NAT rebind twice during the decision: the newest port wins |
+//! | **R5** | a *fast* decision that straddles a retransmit converges |
 //! | **R6** | the sequential human-per-prompt application converges in one prompt |
-//! | **R7** | the queued application: Stale on the older handle, Ok on the newest (DECIDED 7.3) |
-//! | **R8** | the fast path is unchanged (the control: green at `abeb28d`) |
-//! | **R9** | a NAT neighbour behind the same IP changes nothing but one DH (DECIDED 7.1/7.2, PROVISIONAL Q4(b), Q9(b)) |
-//! | **R10** | one spoofed rubbish datagram cannot deny the accept (DECIDED 7.1) |
-//! | **R11** | a reordering wire converges under ruling 252's loop; the same-address overwrite is the accepted residual |
-//! | **R13** | a READ keyless claim of the peer cannot deny the accept (PROVISIONAL Q13(a)) |
+//! | **R7** | the queued application: Stale on the older handle, Ok on the newest |
+//! | **R8** | the fast path is unchanged (the control) |
+//! | **R9** | a NAT neighbour behind the same IP changes nothing but one DH |
+//! | **R10** | one spoofed rubbish datagram cannot deny the accept |
+//! | **R11** | a reordering wire converges under the accept loop; the same-address overwrite is the accepted residual |
+//! | **R13** | a READ keyless claim of the peer cannot deny the accept |
 //!
-//! **Not here, deliberately:** R2's three-retransmit case, R3, R6 at
-//! `T = 16 s` and R12 need the husk (contract Part 2), which is slice 2.
+//! **Not covered here:** the three-retransmit case of R2, R3, R6 at `T = 16 s`
+//! and R12, which need an expired-entry record kept past `INTRO_TTL`.
 //!
 //! # Labels
 //!
-//! Every assertion message starts with the label of the clause it pins:
-//! `RATIFIED` (SPEC.md or a ratified ruling), `DECIDED 7.x` (one of the
-//! maintainer's four answers of 2026-12-07), `PROVISIONAL Qn` (a default the
-//! maintainer has not ruled on — a different answer edits those lines and
-//! nothing else), `TODAY` (`abeb28d` behaviour no ratified text states), or
-//! `RESIDUAL` (a documented Ok-but-dead outcome, pinned so that changing it
-//! needs a ruling). `fixture:` marks a precondition of the scenario, not a
-//! property of the code. A test whose **central** assertion is PROVISIONAL
-//! ends its name in `_provisional_qn`.
+//! `fixture:` at the start of an assertion message marks a precondition of
+//! the scenario, not a property of the code. A test whose **central**
+//! assertion pins a default that the specification does not require ends its
+//! name in `_provisional_q…`: a different answer would edit those lines and
+//! nothing else. Where an outcome is a documented "Ok but dead" result, the
+//! message says so, so that changing it is a deliberate act.
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! Every test runs on `start_paused`. `sleep_until` appears only as a clock
 //! advance to an instant the test names (a human's decision time); every
@@ -51,14 +48,14 @@
 //! vary with the seed (5.0–5.333 s apart) and are read from this log, never
 //! hard-coded.
 //!
-//! # Red at `abeb28d`, by design
+//! # Which tests fail without the walk
 //!
-//! The stories that pin the walk fail at `abeb28d` (the RESP answers the
-//! retired msg1 #0, the dial never resolves, or the accept call spends 2 DH
-//! where the walk spends more). The stories that pin what the walk must
+//! The tests that pin the walk fail on a build without it (the RESP answers
+//! the retired msg1 #0, the dial never resolves, or the accept call spends 2
+//! DH where the walk spends more). The tests that pin what the walk must
 //! *not* change (R8, the outcome halves of R9, R10, R13, and the fixture
-//! test) are green there. Each test's doc names the broken build(s) it
-//! separates (working rule 9).
+//! test) pass there. Each test's doc names the broken build(s) it
+//! separates.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -84,8 +81,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 // ══════════════════════════════════════════════════════════════════════
-// Timing literals (ruling 271's lesson: a pin written in terms of the
-// constant drifts with it, so these are the ratified values as literals)
+// Timing literals (a pin written in terms of the constant drifts with it,
+// so these are the specified values as literals)
 // ══════════════════════════════════════════════════════════════════════
 
 /// Virtual-time budget for anything that must resolve. Costs nothing when
@@ -93,31 +90,30 @@ use tokio::time::Instant;
 /// not, and then the test fails with a named message.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// The longest gap between two of A's msg1s: §5.5's 5 s base plus at most
-/// 333 ms of jitter, with a margin. Used only to bound a wait.
+/// The longest gap between two of A's msg1s: the 5 s retransmit base plus at
+/// most 333 ms of jitter, with a margin. Used only to bound a wait.
 const RETRANSMIT_WAIT: Duration = Duration::from_secs(6);
 
-/// §5.5's retransmit base: no retransmit lands earlier than this after the
+/// The retransmit base (HD-1): no retransmit lands earlier than this after the
 /// previous msg1. Used only for preconditions.
 const RETRANSMIT_MIN: Duration = Duration::from_secs(5);
 
-/// `INTRO_TTL` (§6.3), as a literal. Slice 1 has no husk, so every accept
-/// here must land inside it; asserted as a precondition.
+/// `INTRO_TTL` (AD-3), as a literal. Nothing here keeps an expired entry, so
+/// every accept must land inside it; asserted as a precondition.
 const INTRO_TTL: Duration = Duration::from_secs(15);
 
-/// `HANDSHAKE_GIVEUP` (§5.5), as a literal.
+/// `HANDSHAKE_GIVEUP` (HD-1), as a literal.
 const GIVEUP: Duration = Duration::from_secs(90);
 
-/// "20 ms after r_n" — the contract's offset for an accept just after a
-/// retransmit.
+/// "20 ms after r_n" — the offset for an accept just after a retransmit.
 const JUST_AFTER: Duration = Duration::from_millis(20);
 
-/// Seeds for the single-flow stories: retransmit jitter is drawn from the
+/// Seeds for the single-flow tests: retransmit jitter is drawn from the
 /// dialler's seeded RNG, so each seed is a different retransmit schedule.
 const SEEDS: [u64; 3] = [0x5EED_0001, 0x5EED_0002, 0x5EED_0003];
 
 // ══════════════════════════════════════════════════════════════════════
-// Wire layout (§3.2, §3.3; reference suite = P-256, ruling 64: LE)
+// Wire layout (reference suite = P-256, little-endian indices)
 // ══════════════════════════════════════════════════════════════════════
 
 const PKT_INIT: u8 = 0x01;
@@ -140,9 +136,9 @@ fn resp_receiver_index(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes[6..10].try_into().expect("resp header"))
 }
 
-/// §4.1's mac1, recomputed in the test: `BLAKE2b-256(label ‖ static)` as
+/// mac1 (MAC-1), recomputed in the test: `BLAKE2b-256(label ‖ static)` as
 /// the key, keyed `BLAKE2b-128` over every byte before the tag. The one raw
-/// primitive slither itself uses (CLAUDE.md), from the same crate.
+/// primitive slither itself uses, from the same crate.
 fn mac1(recipient: &TestPublicKey, preimage: &[u8]) -> [u8; MAC1_LEN] {
     let key: [u8; 32] = Blake2b::<256>::new()
         .update(MAC1_LABEL)
@@ -168,7 +164,7 @@ fn reseal(mut bytes: Vec<u8>, recipient: &TestPublicKey, sender_index: u32) -> V
 /// so `es` is a real DH (1 DH), and the static's AEAD then fails — no
 /// claim. (A filler-byte forgery is not used: on P-256 its "ephemeral" is
 /// not a valid SEC1 point and may be refused before any DH, which would
-/// make W13's "1 es on the garbage" figure construction-dependent.)
+/// make the "1 es on the garbage" figure construction-dependent.)
 fn fails_at_es(genuine: &[u8], recipient: &TestPublicKey, sender_index: u32) -> Vec<u8> {
     let mut bytes = genuine.to_vec();
     bytes[INIT_HEADER + EPHEMERAL_LEN + 10] ^= 0x01;
@@ -177,8 +173,8 @@ fn fails_at_es(genuine: &[u8], recipient: &TestPublicKey, sender_index: u32) -> 
 
 /// A mac1-valid initiation that **claims the genuine sender's static** and
 /// fails its tail: a genuine msg1 with one byte of the encrypted *payload*
-/// flipped (contract C-S2's construction). `read_identity()` on it returns
-/// the genuine static; `authenticate()` fails `HandshakeFailed`.
+/// flipped. `read_identity()` on it returns the genuine static;
+/// `authenticate()` fails `HandshakeFailed`.
 fn claims_with_broken_tail(
     genuine: &[u8],
     recipient: &TestPublicKey,
@@ -329,8 +325,7 @@ impl Wire for StampedWire {
 // ══════════════════════════════════════════════════════════════════════
 
 /// `10.0.host.1:port`. The same `host` with two ports is the same IPv4
-/// address, i.e. the same §6.3 source key (DECIDED 7.2's "the chain's
-/// source").
+/// address, i.e. the same per-source key (the chain's source is its IP).
 fn at(host: u8, port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, host, 1)), port)
 }
@@ -343,7 +338,7 @@ struct Node {
 }
 
 impl Node {
-    /// Must be called inside a `LocalSet` (§16.3: `spawn_local`).
+    /// Must be called inside a `LocalSet` (it uses `spawn_local`).
     fn spawn(net: &Network, log: &Log, key: u8, seed: u64, addr: SocketAddr) -> Node {
         let wire = Rc::new(net.wire(addr));
         let id: TestIdentity = CountingIdentity::seeded([key; 32]);
@@ -465,13 +460,13 @@ async fn ladder(b: &Node, from: SocketAddr, what: &str) -> Proven<TestIdentity> 
     authenticate(claimed, what).await
 }
 
-/// Both directions of one reliable message, and §16.2's shared SessionId:
+/// Both directions of one reliable message, and the shared SessionId:
 /// "A installed the session B accepted", observed.
 async fn exchange(ca: &TestConnection, cb: &TestConnection, what: &str) {
     assert_eq!(
         ca.session_id(),
         cb.session_id(),
-        "RATIFIED (ruling 89): {what}: both ends hold the same session"
+        "{what}: both ends hold the same session"
     );
     within(PATIENCE, what, ca.send_message(b"from the dialler"))
         .await
@@ -496,7 +491,7 @@ struct Converged {
     accept_dh: u32,
 }
 
-/// The check every converging story shares. `accept()` returns Ok; exactly
+/// The check every converging test shares. `accept()` returns Ok; exactly
 /// one new RESP leaves B, answering `answers` (the msg1 the walk must
 /// admit) at that msg1's source; the dialler's `connect()` resolves at the
 /// **same virtual instant**; the connection is the dialler's; one message
@@ -516,8 +511,8 @@ async fn assert_converges(
     let accept_dh = w.b.dhs.get() - dh_before;
     let conn_b = accepted.unwrap_or_else(|e| {
         panic!(
-            "RATIFIED §6.4 / DECIDED 7.1: {what}: accept() must return Ok, got {e:?} \
-             (a trigger-only build, or 'Stale, as ratified', returns Stale here)"
+            "{what}: accept() must return Ok, got {e:?} \
+             (a trigger-only build, or one that answers Stale, returns Stale here)"
         )
     });
     settle().await;
@@ -526,7 +521,7 @@ async fn assert_converges(
     assert_eq!(
         resps.len(),
         resps_before + 1,
-        "RATIFIED (W14): {what}: the accept writes exactly one RESP"
+        "{what}: the accept writes exactly one RESP"
     );
     let resp = &resps[resps_before];
     let want = init_sender_index(&answers.bytes);
@@ -534,31 +529,31 @@ async fn assert_converges(
     assert_eq!(
         got,
         want,
-        "RATIFIED §6.4 ('msg2 is written for the admitted candidate'; ruling 71: its CURRENT \
-         index): {what}: the RESP must answer {want:#010x}; it answers {got:#010x}, which is {}",
+        "{what}: the RESP must answer the entry's CURRENT index {want:#010x}; it \
+         answers {got:#010x}, which is {}",
         w.log.which_init(got)
     );
     assert_eq!(
         resp.dst, answers.src,
-        "RATIFIED §5.6: {what}: the RESP goes to the admitted initiation's source"
+        "{what}: the RESP goes to the admitted initiation's source"
     );
 
     let (t_dial, conn_a) = dial_resolves(
         dial,
         PATIENCE,
         &format!(
-            "RATIFIED: {what}: the dialler's connect() resolves (it drops a RESP answering a \
-             retired index — the Ok-but-dead connection M2/M4)"
+            "{what}: the dialler's connect() resolves (it drops a RESP answering a \
+             retired index — the Ok-but-dead connection)"
         ),
     )
     .await;
     assert_eq!(
         t_dial, t_accept,
-        "RATIFIED: {what}: the dialler resolves at the same virtual instant as accept()"
+        "{what}: the dialler resolves at the same virtual instant as accept()"
     );
     assert!(
         conn_b.remote_static().as_ref() == dialler.pk.as_ref(),
-        "RATIFIED §6.4 (same static only): {what}: B's connection is to the dialler"
+        "{what}: B's connection is to the dialler"
     );
     exchange(&conn_a, &conn_b, what).await;
     Converged {
@@ -569,19 +564,19 @@ async fn assert_converges(
 }
 
 /// Precondition: an accept at `now` for a chain fed at `fed` is inside
-/// `INTRO_TTL` (slice 1 has no husk).
+/// `INTRO_TTL` (nothing here keeps an expired entry).
 fn assert_inside_ttl(fed: Instant, what: &str) {
     assert!(
         Instant::now() < fed + INTRO_TTL,
-        "fixture: {what}: slice 1 accepts only inside INTRO_TTL of the chain's msg1"
+        "fixture: {what}: accepts here must land inside INTRO_TTL of the chain's msg1"
     );
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// Fixture check (green at abeb28d: it pins the constructions, not the walk)
+// Fixture check (it pins the constructions, not the walk)
 // ══════════════════════════════════════════════════════════════════════
 
-/// **The forged initiations behave as the stories assume.** R10's DH figure
+/// **The forged initiations behave as the tests assume.** R10's DH figure
 /// ("1 es on the garbage") and R13's ("2 for the verification") are only
 /// meaningful if [`fails_at_es`] really costs one DH and reads `Malformed`,
 /// and [`claims_with_broken_tail`] really reads as A's static and then
@@ -661,12 +656,12 @@ async fn fixture_the_forged_initiations_behave_as_the_stories_assume() {
 // R8 — the control
 // ══════════════════════════════════════════════════════════════════════
 
-/// **R8 [slice 1]. The fast path is unchanged.** A decision that ends
-/// before A's first retransmit: B's DH is 4 cumulative (§6.1's table), one
-/// RESP answers msg1 #0, A resolves at the same instant, and nothing else
-/// surfaces afterwards.
+/// **R8. The fast path is unchanged.** A decision that ends
+/// before A's first retransmit: B's DH is 4 cumulative (read, authenticate,
+/// ee, se), one RESP answers msg1 #0, A resolves at the same instant, and
+/// nothing else surfaces afterwards.
 ///
-/// Green at `abeb28d` (it is the control every walk figure is measured
+/// Passes without the walk (it is the control every walk figure is measured
 /// against). Broken build it separates: "always walk" (a walk that runs —
 /// and spends — even when the chain is the freshest parked for its source:
 /// DH above 4).
@@ -678,7 +673,7 @@ async fn r8_the_fast_path_is_unchanged() {
             let mut dial = dial(&w.a, &w.b);
             let proven = ladder(&w.b, w.a.addr(), "R8: A's msg1 #0").await;
             let init0 = w.log.nth_init_to(w.b.addr(), 0, PATIENCE).await;
-            assert_eq!(w.b.dhs.get(), 2, "RATIFIED §6.1: read + authenticate = 2");
+            assert_eq!(w.b.dhs.get(), 2, "read + authenticate = 2");
             assert_eq!(
                 w.log.inits_to(w.b.addr()).len(),
                 1,
@@ -686,20 +681,13 @@ async fn r8_the_fast_path_is_unchanged() {
             );
 
             let c = assert_converges(&w, &w.a, &mut dial, proven, &init0, "R8").await;
-            assert_eq!(
-                c.accept_dh, 2,
-                "RATIFIED §6.1: the fast path's accept() costs ee + se = 2"
-            );
-            assert_eq!(
-                w.b.dhs.get(),
-                4,
-                "RATIFIED §6.1: the fast path is 4 DH cumulative"
-            );
+            assert_eq!(c.accept_dh, 2, "the fast path's accept() costs ee + se = 2");
+            assert_eq!(w.b.dhs.get(), 4, "the fast path is 4 DH cumulative");
             assert!(
                 tokio::time::timeout(PATIENCE, w.b.ep.accept())
                     .await
                     .is_err(),
-                "RATIFIED: R8: nothing else surfaces once A is connected"
+                "R8: nothing else surfaces once A is connected"
             );
             assert!(
                 poll_once(c.conn_b.closed()).is_none(),
@@ -715,16 +703,16 @@ async fn r8_the_fast_path_is_unchanged() {
 // R1, R2 — decisions spanning retransmits
 // ══════════════════════════════════════════════════════════════════════
 
-/// **R1 [slice 1]. A decision spanning ONE retransmit converges (M2).** B
+/// **R1. A decision spanning ONE retransmit converges.** B
 /// reads and authenticates msg1 #0, waits until 20 ms after A's first
 /// retransmit r1 (#1 parked as a new entry, unread), accepts. The walk
 /// admits #1: one RESP answering #1's `sender_index`, A resolves at the
 /// same instant, B's DH is 6 cumulative (read 1 + authenticate 1 +
 /// candidate es + ss 2 + ee + se 2), no Replaced.
 ///
-/// Broken builds it separates: `abeb28d` (the RESP answers #0, whose index
-/// A retired at r1, so A never resolves; B DH 4); a trigger-only build
-/// (Stale — the "Stale, as ratified" option DECIDED 7.1 rejected).
+/// Broken builds it separates: a build without the walk (the RESP answers #0,
+/// whose index A retired at r1, so A never resolves; B DH 4); a trigger-only
+/// build (Stale — answering the older chain with Stale is not the behaviour).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r1_a_decision_spanning_one_retransmit_converges() {
     local(async {
@@ -743,7 +731,7 @@ async fn r1_a_decision_spanning_one_retransmit_converges() {
             assert_ne!(
                 init_sender_index(&init0.bytes),
                 init_sender_index(&init1.bytes),
-                "fixture: §5.5 re-mints the index on a retransmit"
+                "fixture: a retransmit re-mints the index"
             );
             assert_inside_ttl(init0.at, "R1");
 
@@ -751,33 +739,33 @@ async fn r1_a_decision_spanning_one_retransmit_converges() {
             assert_eq!(
                 w.b.dhs.get(),
                 6,
-                "RATIFIED §6.1/§6.9 (a re-homed accept adds the admitted candidate's es + ss): \
-                 R1: B's DH is 6 cumulative"
+                "R1: B's DH is 6 cumulative (a re-homed accept adds the admitted \
+                 candidate's es + ss)"
             );
             assert_eq!(
                 w.log.resps_from(w.b.addr()).len(),
                 1,
-                "RATIFIED: R1: exactly one RESP in the whole run"
+                "R1: exactly one RESP in the whole run"
             );
             assert!(
                 poll_once(c.conn_b.closed()).is_none(),
-                "RATIFIED: R1: no Replaced (B's connection is live)"
+                "R1: no Replaced (B's connection is live)"
             );
         }
     })
     .await;
 }
 
-/// **R2 [slice 1: two retransmits]. Accept at r2 + 20 ms: the RESP answers
+/// **R2 (two retransmits). Accept at r2 + 20 ms: the RESP answers
 /// the newest msg1.** A sends from one SocketAddr, so after `read_identity`
 /// consumed #0, #1 parks as a new entry and #2 refreshes that entry in
-/// place (M6, Part 0.9): exactly one candidate is walked, holding #2's
+/// place: exactly one candidate is walked, holding #2's
 /// bytes. B DH 6.
 ///
-/// Broken builds it separates: `abeb28d` (answers #0: dead); a build that
-/// cached `sender_index` at park (answers #1, which A retired at r2: dead);
-/// a walk that runs more than one candidate (DH above 6). The
-/// three-retransmit case (r3 ≥ 15 s) needs the husk: slice 2.
+/// Broken builds it separates: a build without the walk (answers #0: dead);
+/// a build that cached `sender_index` at park (answers #1, which A retired
+/// at r2: dead); a walk that runs more than one candidate (DH above 6). The
+/// three-retransmit case (r3 ≥ 15 s) is not covered here.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r2_a_decision_spanning_two_retransmits_answers_the_newest() {
     local(async {
@@ -800,8 +788,8 @@ async fn r2_a_decision_spanning_two_retransmits_answers_the_newest() {
             assert_eq!(
                 w.b.dhs.get(),
                 6,
-                "RATIFIED §6.4 (until admission; one in-place-refreshed entry is one \
-                 candidate): R2: B's DH is 6 cumulative"
+                "R2: B's DH is 6 cumulative (one in-place-refreshed entry is one \
+                 candidate, walked until admission)"
             );
         }
     })
@@ -812,17 +800,17 @@ async fn r2_a_decision_spanning_two_retransmits_answers_the_newest() {
 // R4 — NAT rebind during the decision
 // ══════════════════════════════════════════════════════════════════════
 
-/// **R4 [slice 1]. NAT rebind twice during the decision.** #0 is read from
+/// **R4. NAT rebind twice during the decision.** #0 is read from
 /// port p0, A's wire then rebinds to p1 (#1 parks from p1) and to p2 (#2
-/// parks from p2), all on one IP. DECIDED 7.2 (the chain's source is the
-/// per-source cap key, the IP) + RATIFIED newest-first: the RESP answers
+/// parks from p2), all on one IP. The chain's source is the per-source cap
+/// key, the IP, and the walk goes newest-first: the RESP answers
 /// #2 and goes to p2; A resolves; B DH 6 (the first admitted candidate ends
 /// the walk, so #1's entry is never examined).
 ///
-/// Broken builds it separates: `abeb28d` (answers #0 at p0: nobody there);
-/// an oldest-first walk (answers #1 at p1: A has moved, and retired #1);
-/// a walk keyed on the exact SocketAddr — 7.2's rejected option — (no
-/// candidate at p0, fast path answers #0).
+/// Broken builds it separates: a build without the walk (answers #0 at p0:
+/// nobody there); an oldest-first walk (answers #1 at p1: A has moved, and
+/// retired #1); a walk keyed on the exact SocketAddr (no candidate at p0,
+/// fast path answers #0).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r4_nat_rebind_twice_during_the_decision_answers_the_newest_port() {
     local(async {
@@ -851,14 +839,10 @@ async fn r4_nat_rebind_twice_during_the_decision_answers_the_newest_port() {
                 &mut dial,
                 proven,
                 &init2,
-                "DECIDED 7.2: R4 (the newest port wins)",
+                "R4 (the newest port wins)",
             )
             .await;
-            assert_eq!(
-                w.b.dhs.get(),
-                6,
-                "RATIFIED §6.4 ('until admission'): R4: only #2 is walked; B DH 6"
-            );
+            assert_eq!(w.b.dhs.get(), 6, "R4: only #2 is walked; B DH 6");
         }
     })
     .await;
@@ -886,14 +870,14 @@ async fn init_schedule(seed: u64, count: usize) -> Vec<Duration> {
     out
 }
 
-/// **R5 [slice 1]. The fast decision that straddles a retransmit (M4).**
+/// **R5. The fast decision that straddles a retransmit.**
 /// B reads msg1 #k at r_{k+1} − 20 ms (k = 0 and k = 1; at k = 1 the unread
 /// Intro was refreshed in place to #1's bytes), authenticates at once, and
 /// accepts 50 ms later — a 50 ms decision, during which A retransmits.
-/// RATIFIED: converges as R1 (the RESP answers #(k+1)); B DH 6.
+/// Converges as R1 (the RESP answers #(k+1)); B DH 6.
 ///
-/// Broken builds it separates: `abeb28d` (answers #k: dead, M4 — the
-/// window is anchored on the msg1 read, not on the decision's length); a
+/// Broken builds it separates: a build without the walk (answers #k: dead —
+/// the window is anchored on the msg1 read, not on the decision's length); a
 /// timer-triggered walk ("walk only if the decision took > 5 s": a 50 ms
 /// decision takes the fast path and is dead).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -932,7 +916,7 @@ async fn r5_a_fast_decision_straddling_a_retransmit_converges() {
 
                 let newest = inits[k + 1].clone();
                 let _c = assert_converges(&w, &w.a, &mut dial, proven, &newest, &what).await;
-                assert_eq!(w.b.dhs.get(), 6, "RATIFIED §6.4: {what}: B DH 6");
+                assert_eq!(w.b.dhs.get(), 6, "{what}: B DH 6");
             }
         }
     })
@@ -943,16 +927,15 @@ async fn r5_a_fast_decision_straddling_a_retransmit_converges() {
 // R6 — the sequential human-per-prompt application
 // ══════════════════════════════════════════════════════════════════════
 
-/// **R6 [slice 1: T = 6 s and 11 s]. The sequential application converges
+/// **R6 (T = 6 s and 11 s). The sequential application converges
 /// in ONE prompt.** The application pulls an Intro, reads and
 /// authenticates it, takes `T` to decide, accepts, and only then pulls the
-/// next Intro. Its first accept is Ok and A resolves (RATIFIED §6.4 walk);
-/// B DH 6; and no second Intro for A is ever pulled — the walk removed the
-/// admitted candidate (W8) and the shell pruned its queued Intro (W15,
-/// TODAY's `prune_ready`).
+/// next Intro. Its first accept is Ok and A resolves (the walk); B DH 6; and
+/// no second Intro for A is ever pulled — the walk removed the admitted
+/// candidate and the shell pruned its queued Intro (`prune_ready`).
 ///
-/// Broken build it separates: `abeb28d` (never converges: every accept
-/// answers a retired index, `connect()` ends TimedOut at 90 s, M5); a walk
+/// Broken build it separates: a build without the walk (never converges:
+/// every accept answers a retired index, `connect()` ends TimedOut at 90 s); a walk
 /// that leaves the admitted entry parked (a second Intro surfaces).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r6_the_sequential_application_converges_in_one_prompt() {
@@ -975,13 +958,12 @@ async fn r6_the_sequential_application_converges_in_one_prompt() {
                 let newest = inits.last().expect("non-empty").clone();
 
                 let _c = assert_converges(&w, &w.a, &mut dial, proven, &newest, &what).await;
-                assert_eq!(w.b.dhs.get(), 6, "RATIFIED §6.4: {what}: B DH 6");
+                assert_eq!(w.b.dhs.get(), 6, "{what}: B DH 6");
                 assert!(
                     tokio::time::timeout(PATIENCE, w.b.ep.accept())
                         .await
                         .is_err(),
-                    "RATIFIED (W8 removes the admitted entry) + TODAY (prune_ready): {what}: \
-                     no second Intro for A surfaces once the connection exists"
+                    "{what}: no second Intro for A surfaces once the connection exists"
                 );
             }
         }
@@ -990,28 +972,29 @@ async fn r6_the_sequential_application_converges_in_one_prompt() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// R7 — the queued application (DECIDED 7.3)
+// R7 — the queued application
 // ══════════════════════════════════════════════════════════════════════
 
-/// **R7 [slice 1]. The queued application.** It reads every Intro as it
+/// **R7. The queued application.** It reads every Intro as it
 /// arrives and decides slowly on the oldest first: #0 is read and
 /// authenticated at once; at r1 #1 surfaces and is read (a READ Claimed
 /// handle); at 6 s the decision on #0 ends.
 ///
-/// DECIDED 7.3: `accept()` on the older handle returns Stale, and writes
-/// nothing. Its DH in that call is 2 — #1 is only Claimed, so W2 verifies
-/// it (fresh es + ss) before letting it deny (PROVISIONAL Q13(a)), and that
-/// verification leaves #1's own mid-state intact: authenticating #1 then
-/// costs exactly 1 DH. The application, remembering approval per peer,
-/// accepts the newest handle without a new slow decision: Ok, fast path
-/// (2 DH), A resolves. RATIFIED: no accept() returns Ok for a connection A
-/// never installs (the only RESP of the run answers #1, and A installs it).
+/// `accept()` on the older handle returns Stale, and writes nothing. Its DH in
+/// that call is 2 — #1 is only Claimed, so the walk verifies it (fresh es +
+/// ss) before letting it deny, and that verification leaves #1's own mid-state
+/// intact: authenticating #1 then costs exactly 1 DH. The application,
+/// remembering approval per peer, accepts the newest handle without a new slow
+/// decision: Ok, fast path (2 DH), A resolves. No accept() returns Ok for a
+/// connection A never installs (the only RESP of the run answers #1, and A
+/// installs it).
 ///
-/// Broken builds it separates: `abeb28d` (Ok-but-dead on the older
-/// handle); a build counting READ Proven entries only (Ok on #0: dead); an
-/// unverified count (DH 0); a verification that consumes #1's mid-state
-/// (authenticate(#1) fails or costs 2). Version 1 gives the same Stale and
-/// wipes the guard — invisible at story level (core test C-G2).
+/// Broken builds it separates: a build without the walk (Ok-but-dead on the
+/// older handle); a build counting READ Proven entries only (Ok on #0: dead);
+/// an unverified count (DH 0); a verification that consumes #1's mid-state
+/// (authenticate(#1) fails or costs 2). A build that also wipes the guard
+/// record gives the same Stale, which is invisible at this level and covered
+/// by a core test.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r7_the_queued_application_is_stale_on_its_older_handle_and_converges_on_its_newest() {
     local(async {
@@ -1021,7 +1004,7 @@ async fn r7_the_queued_application_is_stale_on_its_older_handle_and_converges_on
             let proven0 = ladder(&w.b, w.a.addr(), "R7: #0").await;
             let init0 = w.log.nth_init_to(w.b.addr(), 0, PATIENCE).await;
             let init1 = w.log.nth_init_to(w.b.addr(), 1, RETRANSMIT_WAIT).await;
-            let intro1 = next_intro(&w.b, "R7: #1 surfaces as a new Intro (M6)").await;
+            let intro1 = next_intro(&w.b, "R7: #1 surfaces as a new Intro").await;
             let claimed1 = read(intro1, "R7: the queued app reads #1").await;
             assert!(
                 claimed1.claimed_static().as_ref() == w.a.pk.as_ref(),
@@ -1040,20 +1023,20 @@ async fn r7_the_queued_application_is_stale_on_its_older_handle_and_converges_on
             let older = within(PATIENCE, "R7: accept the older handle", proven0.accept()).await;
             assert!(
                 matches!(older, Err(AcceptError::Stale)),
-                "DECIDED 7.3: R7: accept() on the older handle returns Stale when the \
+                "R7: accept() on the older handle returns Stale when the \
                  application has read a newer Intro from the same peer; got {:?}",
                 older.map(|c| c.remote_address())
             );
             assert_eq!(
                 w.b.dhs.get() - before,
                 2,
-                "PROVISIONAL Q13(a): R7: the newer READ handle is only Claimed, so W2 verifies it \
+                "R7: the newer READ handle is only Claimed, so the walk verifies it \
                  (es + ss) before it may deny"
             );
             settle().await;
             assert!(
                 w.log.resps_from(w.b.addr()).is_empty(),
-                "DECIDED 7.3 ('no silent dead connection'): R7: the Stale writes no RESP"
+                "R7: the Stale writes no RESP"
             );
 
             let before = w.b.dhs.get();
@@ -1061,19 +1044,16 @@ async fn r7_the_queued_application_is_stale_on_its_older_handle_and_converges_on
             assert_eq!(
                 w.b.dhs.get() - before,
                 1,
-                "PROVISIONAL Q13(a): R7: W2's verification left #1's own mid-state intact \
+                "R7: the verification left #1's own mid-state intact \
                  (authenticate costs ss only)"
             );
             let c =
                 assert_converges(&w, &w.a, &mut dial, proven1, &init1, "R7: newest handle").await;
-            assert_eq!(
-                c.accept_dh, 2,
-                "RATIFIED §6.1: R7: the newest handle takes the fast path"
-            );
+            assert_eq!(c.accept_dh, 2, "R7: the newest handle takes the fast path");
             assert_eq!(
                 w.log.resps_from(w.b.addr()).len(),
                 1,
-                "RATIFIED: R7: every Ok is matched by A's install — one RESP in the run"
+                "R7: every Ok is matched by A's install — one RESP in the run"
             );
         }
     })
@@ -1115,7 +1095,7 @@ async fn r9_scenario(seed: u64) -> R9 {
     assert_eq!(
         intro_c.source().ip(),
         w.a.addr().ip(),
-        "fixture: R9: C is behind A's IP — the same source key (DECIDED 7.2)"
+        "fixture: R9: C is behind A's IP — the same source key"
     );
     assert_eq!(
         w.log.inits_from(w.a.addr()).len(),
@@ -1129,7 +1109,7 @@ async fn r9_scenario(seed: u64) -> R9 {
         &mut dial_a,
         proven_a,
         &init_a0,
-        "DECIDED 7.1/7.2: R9 (A's accept is unchanged by the neighbour)",
+        "R9 (A's accept is unchanged by the neighbour)",
     )
     .await;
     drop(conv.conn_a);
@@ -1149,13 +1129,13 @@ async fn r9_scenario(seed: u64) -> R9 {
     }
 }
 
-/// **R9 [slice 1], outcome. A NAT neighbour does not change a fast
-/// accept.** RATIFIED + DECIDED 7.1/7.2: A's accept() is Ok, its RESP
-/// answers A's #0 at A's port, A resolves, and B's connection for A has
-/// A's static (asserted in [`r9_scenario`]).
+/// **R9, outcome. A NAT neighbour does not change a fast
+/// accept.** A's accept() is Ok, its RESP answers A's #0 at A's port, A
+/// resolves, and B's connection for A has A's static (asserted in
+/// [`r9_scenario`]).
 ///
-/// Green at `abeb28d`. Broken builds it separates: version 1 (A's accept
-/// Stale); a build that drops "same static" (A's accept answers C's
+/// Passes without the walk. Broken builds it separates: a build where A's
+/// accept is Stale; a build that drops "same static" (A's accept answers C's
 /// initiation: A never resolves, and C resolves with a connection B
 /// labels A — the remote_static assertion).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -1166,22 +1146,21 @@ async fn r9_a_nat_neighbour_does_not_change_a_fast_accept() {
             settle().await;
             assert!(
                 !r.dial_c.is_finished(),
-                "RATIFIED §6.4 (same static only): R9: C's dial was not answered by A's accept"
+                "R9: C's dial was not answered by A's accept"
             );
         }
     })
     .await;
 }
 
-/// **R9 [slice 1], the neighbour's Intro survives the walk.** DECIDED
-/// 7.1/7.2 + PROVISIONAL Q4(b): the walk examined C's entry (same source
-/// key, newer), found another static and left it exactly as found: C's
-/// Intro, read afterwards, returns C's static (not Expired) for exactly 1
-/// DH (the walk neither removed, consumed nor cached its `es`), and C can
-/// be authenticated and accepted, and C's connect() resolves.
+/// **R9, the neighbour's Intro survives the walk.** The walk examined C's
+/// entry (same source key, newer), found another static and left it exactly as
+/// found: C's Intro, read afterwards, returns C's static (not Expired) for
+/// exactly 1 DH (the walk neither removed, consumed nor cached its `es`), and
+/// C can be authenticated and accepted, and C's connect() resolves.
 ///
-/// Green at `abeb28d` (no walk). Broken builds it separates: version 1
-/// (C's Intro Expired: the walk removed it); a build that caches the
+/// Passes without the walk. Broken builds it separates: a build where the walk
+/// removed C's Intro (it reads Expired); a build that caches the
 /// walk's `es` on C (the read costs 0).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r9_the_neighbours_intro_survives_the_walk_provisional_q4b() {
@@ -1191,41 +1170,33 @@ async fn r9_the_neighbours_intro_survives_the_walk_provisional_q4b() {
             let claimed_c = match r.c_read {
                 Ok(claimed) => claimed,
                 Err(e) => panic!(
-                    "PROVISIONAL Q4(b): R9: C's Intro must still read after A's accept \
+                    "R9: C's Intro must still read after A's accept \
                      (other-static candidates are left parked), got {e:?}"
                 ),
             };
             assert!(
                 claimed_c.claimed_static().as_ref() == r.c.pk.as_ref(),
-                "PROVISIONAL Q4(b): R9: C's Intro reads C's static"
+                "R9: C's Intro reads C's static"
             );
             assert_eq!(
                 r.c_read_dh, 1,
-                "PROVISIONAL Q4(b): R9: C's read costs its own es — the walk did not cache it"
+                "R9: C's read costs its own es — the walk did not cache it"
             );
             let proven_c = authenticate(claimed_c, "R9: authenticate C").await;
             let init_c0 = r.w.log.inits_from(r.c.addr())[0].clone();
-            let _cc = assert_converges(
-                &r.w,
-                &r.c,
-                &mut r.dial_c,
-                proven_c,
-                &init_c0,
-                "PROVISIONAL Q4(b): R9: C",
-            )
-            .await;
+            let _cc =
+                assert_converges(&r.w, &r.c, &mut r.dial_c, proven_c, &init_c0, "R9: C").await;
         }
     })
     .await;
 }
 
-/// **R9 [slice 1], the neighbour costs one DH.** PROVISIONAL Q9(b): the
-/// walk runs `es` on C's newer entry from A's source key, sees another
-/// static, and skips it without `ss`: B's DH in A's accept() call is
-/// 1 + 2 = 3 (W13's "NAT neighbour" figure).
+/// **R9, the neighbour costs one DH.** The walk runs `es` on C's newer entry
+/// from A's source key, sees another static, and skips it without `ss`: B's DH
+/// in A's accept() call is 1 + 2 = 3.
 ///
-/// Broken builds it separates: `abeb28d` (2: no walk — **red there by
-/// design**); Q9(a) (4: ss run on another static).
+/// Broken builds it separates: a build without the walk (2: no walk — it
+/// fails here by design); a build that runs `ss` on the other static (4).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r9_the_neighbour_costs_one_dh_in_the_accept_provisional_q9b() {
     local(async {
@@ -1233,7 +1204,7 @@ async fn r9_the_neighbour_costs_one_dh_in_the_accept_provisional_q9b() {
             let r = r9_scenario(seed).await;
             assert_eq!(
                 r.a_accept_dh, 3,
-                "PROVISIONAL Q9(b): R9: A's accept() spends es on C's entry (1) + ee + se (2)"
+                "R9: A's accept() spends es on C's entry (1) + ee + se (2)"
             );
         }
     })
@@ -1241,7 +1212,7 @@ async fn r9_the_neighbour_costs_one_dh_in_the_accept_provisional_q9b() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// R10 — one spoofed rubbish datagram (DECIDED 7.1)
+// R10 — one spoofed rubbish datagram
 // ══════════════════════════════════════════════════════════════════════
 
 struct R10 {
@@ -1255,12 +1226,12 @@ struct R10 {
 /// injected from A's IP on another port; with `refresh`, it is re-injected
 /// from the same port every 100 ms through a 3 s decision (in-place
 /// refresh: still one entry). B accepts before A's first retransmit. The
-/// DECIDED 7.1 outcome is asserted here.
+/// outcome is asserted here.
 async fn r10_scenario(seed: u64, refresh: bool) -> R10 {
     let what = if refresh {
-        "DECIDED 7.1: R10 (refreshed rubbish, 3 s decision)"
+        "R10 (refreshed rubbish, 3 s decision)"
     } else {
-        "DECIDED 7.1: R10 (one rubbish datagram)"
+        "R10 (one rubbish datagram)"
     };
     let w = World::new(seed);
     let mut dial = dial(&w.a, &w.b);
@@ -1301,14 +1272,14 @@ async fn r10_scenario(seed: u64, refresh: bool) -> R10 {
     }
 }
 
-/// **R10 [slice 1], outcome. One spoofed rubbish datagram newer than the
-/// approved chain does not deny the accept.** DECIDED 7.1 ("One rubbish
-/// packet can no longer deny an accept"): Ok, A resolves, the RESP answers
+/// **R10, outcome. One spoofed rubbish datagram newer than the
+/// approved chain does not deny the accept.** One rubbish packet can no
+/// longer deny an accept: Ok, A resolves, the RESP answers
 /// #0. Also the variant whose rubbish is refreshed every 100 ms through a
 /// 3 s decision.
 ///
-/// Green at `abeb28d`. Broken builds it separates: version 1 (Stale, A's
-/// chain destroyed); "fall-back not built".
+/// Passes without the walk. Broken builds it separates: a build that answers
+/// Stale and destroys A's chain; a build without the fall-back.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r10_one_spoofed_rubbish_datagram_does_not_deny_the_accept() {
     local(async {
@@ -1321,16 +1292,16 @@ async fn r10_one_spoofed_rubbish_datagram_does_not_deny_the_accept() {
     .await;
 }
 
-/// **R10 [slice 1], the rubbish's cost and fate.** The walk runs `es` on
+/// **R10, the rubbish's cost and fate.** The walk runs `es` on
 /// the newer entry from A's source key, which fails there (no claim): B's
-/// DH in the accept call is 1 + 2 = 3 (W13: "fails at es under every Q9
-/// option"), with or without the refreshes (one entry). PROVISIONAL Q4
-/// (no-claim sub-case) removes the entry, so the Intro handle B pulled
-/// for it answers `IntroError::Expired` (PROVISIONAL Q3(a)).
+/// DH in the accept call is 1 + 2 = 3 (it fails at es), with or without the
+/// refreshes (one entry). The walk removes the entry (a candidate with no
+/// claim), so the Intro handle B pulled for it answers
+/// `IntroError::Expired`.
 ///
-/// Broken builds it separates: `abeb28d` (DH 2 and the Intro still reads
-/// `Malformed`: no walk — **red there by design**); a walk that leaves a
-/// malformed candidate parked (Malformed, not Expired).
+/// Broken builds it separates: a build without the walk (DH 2 and the Intro
+/// still reads `Malformed`: no walk — it fails here by design); a walk that
+/// leaves a malformed candidate parked (Malformed, not Expired).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r10_the_rubbish_costs_one_es_and_is_removed_provisional_q4() {
     local(async {
@@ -1339,15 +1310,14 @@ async fn r10_the_rubbish_costs_one_es_and_is_removed_provisional_q4() {
                 let r = r10_scenario(seed, refresh).await;
                 assert_eq!(
                     r.accept_dh, 3,
-                    "RATIFIED §6.4 (es on every newer candidate; W13 figure): R10 \
-                     (refresh {refresh}): 1 es on the rubbish + ee + se"
+                    "R10 (refresh {refresh}): 1 es on the rubbish + ee + se"
                 );
                 let read = within(PATIENCE, "R10: read the rubbish", r.intro_g.read_identity())
                     .await
                     .map_err(|e| e.into_error());
                 assert!(
                     matches!(read, Err(IntroError::Expired)),
-                    "PROVISIONAL Q4 + Q3(a): R10 (refresh {refresh}): the walk removed the \
+                    "R10 (refresh {refresh}): the walk removed the \
                      malformed candidate; its Intro answers Expired, got {:?}",
                     read.map(|c| *c.claimed_static())
                 );
@@ -1370,20 +1340,20 @@ struct LoopStats {
     auth_err: u32,
 }
 
-/// **R11(a) [slice 1]. A reordering wire converges under ruling 252's
+/// **R11(a). A reordering wire converges under the accept
 /// loop.** A→B carries base delay 0 and jitter 6 s (A's msg1s reorder);
-/// B is the sequential slow application (T = 7 s) running ruling 252's
+/// B is the sequential slow application (T = 7 s) running an
 /// accept loop until A's connect() resolves. Sixteen seeds.
 ///
-/// RATIFIED (ruling 252 + the walk): A's connect() resolves Ok before
-/// HANDSHAKE_GIVEUP in every seed, and at the end B holds exactly one live
-/// connection to A, which A installed (same SessionId; one message each
-/// way). Reported, not asserted (printed with `--nocapture`): per seed,
-/// the count of Ok accepts whose connection later died TimedOut — the A2
-/// residual.
+/// A's connect() resolves Ok before HANDSHAKE_GIVEUP in every seed, and at the
+/// end B holds exactly one live connection to A, which A installed (same
+/// SessionId; one message each way). Reported, not asserted (printed with
+/// `--nocapture`): per seed, the count of Ok accepts whose connection later
+/// died TimedOut — the same-address-overwrite residual of R11(b).
 ///
-/// Broken build it separates: `abeb28d` (does not converge: every accept
-/// answers a chain read ≥ 7 s earlier, whose index A has retired, M5).
+/// Broken build it separates: a build without the walk (does not converge:
+/// every accept answers a chain read ≥ 7 s earlier, whose index A has
+/// retired).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r11a_a_reordering_wire_converges_under_the_accept_loop() {
     local(async {
@@ -1439,18 +1409,18 @@ async fn r11a_a_reordering_wire_converges_under_the_accept_loop() {
             let (t_done, conn_a) = dial_resolves(
                 &mut dial,
                 GIVEUP + Duration::from_secs(10),
-                &format!("RATIFIED (ruling 252 + the walk): R11(a) seed {seed}: A's connect()"),
+                &format!("R11(a) seed {seed}: A's connect()"),
             )
             .await;
             assert!(
                 t_done < start + GIVEUP,
-                "RATIFIED: R11(a) seed {seed}: A resolves before HANDSHAKE_GIVEUP"
+                "R11(a) seed {seed}: A resolves before HANDSHAKE_GIVEUP"
             );
             stop.set(true);
             w.a.wire.set_policy(FlakyPolicy::perfect());
             settle().await;
             // The loop stops here: anything still in its hands is a chain
-            // B never accepted (dropping it is §6.2's silent reject).
+            // B never accepted (dropping it is a silent reject).
             b_loop.abort();
             settle().await;
 
@@ -1474,14 +1444,12 @@ async fn r11a_a_reordering_wire_converges_under_the_accept_loop() {
             assert_eq!(
                 live.len(),
                 1,
-                "RATIFIED: R11(a) seed {seed}: B holds exactly one live connection to A"
+                "R11(a) seed {seed}: B holds exactly one live connection to A"
             );
             exchange(
                 &conn_a,
                 live[0],
-                &format!(
-                    "RATIFIED: R11(a) seed {seed}: the live connection is the one A installed"
-                ),
+                &format!("R11(a) seed {seed}: the live connection is the one A installed"),
             )
             .await;
         }
@@ -1489,22 +1457,22 @@ async fn r11a_a_reordering_wire_converges_under_the_accept_loop() {
     .await;
 }
 
-/// **R11(b) [slice 1]. The same-address overwrite — the residual DECIDED
-/// 7.1 accepted, pinned.** A's retransmit #1 is held (blackholed; the
-/// stamped log still captures its bytes), #2 parks as a new entry from A's
-/// address, then #1's captured bytes are delivered from the SAME address
-/// and overwrite that unread entry in place (Part 0.9). B's accept() is Ok
-/// and its RESP answers #1 — the entry's CURRENT bytes (ruling 71) — which
-/// A ignores (it retired #1 at r2). Ruling 252's loop then converges: A's
-/// #3 surfaces as a new Intro, its accept replaces the dead connection
-/// (Replaced, RATIFIED §5.4), and A resolves on it.
+/// **R11(b). The same-address overwrite — an accepted residual, pinned.**
+/// A's retransmit #1 is held (blackholed; the stamped log still captures its
+/// bytes), #2 parks as a new entry from A's address, then #1's captured bytes
+/// are delivered from the SAME address and overwrite that unread entry in
+/// place. B's accept() is Ok and its RESP answers #1 — the entry's CURRENT
+/// bytes — which A ignores (it retired #1 at r2). The accept loop then
+/// converges: A's #3 surfaces as a new Intro, its accept replaces the dead
+/// connection (Replaced), and A resolves on it.
 ///
-/// Labelled RESIDUAL (Part 7, A2): the dedup overwrite discarded #2. A
-/// change to this outcome needs a ruling (PROVISIONAL Q15 territory).
+/// This is a documented residual: the dedup overwrite discarded #2. A
+/// change to this outcome is a deliberate change of behaviour.
 ///
-/// Broken builds it separates: `abeb28d` (the first RESP answers #0); a
-/// build that cached `sender_index` at park (answers #2 — better, but not
-/// the documented behaviour); a hang (the loop does not converge).
+/// Broken builds it separates: a build without the walk (the first RESP
+/// answers #0); a build that cached `sender_index` at park (answers #2 —
+/// better, but not the documented behaviour); a hang (the loop does not
+/// converge).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r11b_a_same_address_overwrite_is_the_accepted_residual_and_the_loop_converges() {
     local(async {
@@ -1526,7 +1494,7 @@ async fn r11b_a_same_address_overwrite_is_the_accepted_residual_and_the_loop_con
 
             let first = within(PATIENCE, "R11(b): accept #0", proven0.accept()).await;
             let conn_b1 = first.unwrap_or_else(|e| {
-                panic!("DECIDED 7.1: R11(b): the overwrite residual is Ok-but-dead, not {e:?}")
+                panic!("R11(b): the overwrite residual is Ok-but-dead, not {e:?}")
             });
             settle().await;
             let resps = w.log.resps_from(w.b.addr());
@@ -1535,38 +1503,30 @@ async fn r11b_a_same_address_overwrite_is_the_accepted_residual_and_the_loop_con
             assert_eq!(
                 got,
                 init_sender_index(&init1.bytes),
-                "RESIDUAL (Part 7, A2): the dedup overwrite discarded #2 — R11(b): the RESP \
-                 answers the entry's CURRENT bytes, #1 (ruling 71); it answers {}",
+                "the dedup overwrite discarded #2 — R11(b): the RESP \
+                 answers the entry's CURRENT bytes, #1; it answers {}",
                 w.log.which_init(got)
             );
             assert_ne!(
                 got,
                 init_sender_index(&init2.bytes),
-                "RESIDUAL (Part 7, A2): R11(b): #2's bytes are gone from the endpoint"
+                "R11(b): #2's bytes are gone from the endpoint"
             );
             assert!(
                 tokio::time::timeout(Duration::from_secs(1), &mut dial)
                     .await
                     .is_err(),
-                "RESIDUAL (Part 7, A2): R11(b): A ignores a RESP for its retired #1"
+                "R11(b): A ignores a RESP for its retired #1"
             );
 
-            // Ruling 252's loop: the next Intro is A's #3.
+            // The accept loop: the next Intro is A's #3.
             let init3 = w.log.nth_init_to(w.b.addr(), 3, RETRANSMIT_WAIT).await;
             let proven3 = ladder(&w.b, w.a.addr(), "R11(b): the loop's next Intro (#3)").await;
-            let c = assert_converges(
-                &w,
-                &w.a,
-                &mut dial,
-                proven3,
-                &init3,
-                "RATIFIED (ruling 252): R11(b)",
-            )
-            .await;
+            let c = assert_converges(&w, &w.a, &mut dial, proven3, &init3, "R11(b)").await;
             assert_eq!(
                 poll_once(conn_b1.closed()),
                 Some(ConnectionLost::Replaced),
-                "RATIFIED §5.4: R11(b): the dead connection is replaced by the converging accept"
+                "R11(b): the dead connection is replaced by the converging accept"
             );
             drop(c);
         }
@@ -1575,7 +1535,7 @@ async fn r11b_a_same_address_overwrite_is_the_accepted_residual_and_the_loop_con
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// R13 — a READ keyless claim of the peer (attack 2, B1)
+// R13 — a READ keyless claim of the peer
 // ══════════════════════════════════════════════════════════════════════
 
 struct R13 {
@@ -1585,10 +1545,9 @@ struct R13 {
 }
 
 /// B ladders A's #0; ONE mac1-valid msg1 claiming A's static with a broken
-/// tail is injected from ANOTHER IP (any source counts under PROVISIONAL
-/// Q13(c)); the application pulls and `read_identity()`s it (a READ Claimed
-/// A); B accepts #0 before A's first retransmit. The outcome is asserted
-/// here.
+/// tail is injected from ANOTHER IP (any source counts); the application pulls
+/// and `read_identity()`s it (a READ Claimed A); B accepts #0 before A's first
+/// retransmit. The outcome is asserted here.
 async fn r13_scenario(seed: u64) -> R13 {
     let w = World::new(seed);
     let mut dial = dial(&w.a, &w.b);
@@ -1611,15 +1570,7 @@ async fn r13_scenario(seed: u64) -> R13 {
         Instant::now() < init0.at + RETRANSMIT_MIN,
         "fixture: R13 accepts before A's first retransmit"
     );
-    let c = assert_converges(
-        &w,
-        &w.a,
-        &mut dial,
-        proven,
-        &init0,
-        "DECIDED 7.1 + PROVISIONAL Q13(a): R13",
-    )
-    .await;
+    let c = assert_converges(&w, &w.a, &mut dial, proven, &init0, "R13").await;
     drop(c.conn_a);
     R13 {
         w,
@@ -1628,15 +1579,15 @@ async fn r13_scenario(seed: u64) -> R13 {
     }
 }
 
-/// **R13 [slice 1], outcome. A READ keyless claim of the peer does not deny
-/// the accept.** DECIDED 7.1's chosen text ("One rubbish packet can no
-/// longer deny an accept") + PROVISIONAL Q13(a) (verify before deny):
-/// accept() is Ok, A resolves, the RESP answers #0; the rubbish handle's
-/// authenticate() afterwards returns HandshakeFailed (W2 left it untouched).
+/// **R13, outcome. A READ keyless claim of the peer does not deny
+/// the accept.** One rubbish packet can no longer deny an accept, and a
+/// READ claim is verified before it may deny: accept() is Ok, A resolves,
+/// the RESP answers #0; the rubbish handle's authenticate() afterwards
+/// returns HandshakeFailed (the walk left it untouched).
 ///
-/// Green at `abeb28d` (no W2 there). Broken builds it separates: version 2
-/// before its V12 edit and the brief's "Claimed or Proven" (Stale with
-/// 0 DH, A's chain destroyed — a regression from `abeb28d`).
+/// Passes without the walk. Broken builds it separates: a build that lets a
+/// READ keyless claim deny the accept (Stale with 0 DH, A's chain destroyed
+/// — a regression from the build without the walk).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r13_a_read_keyless_claim_of_the_peer_does_not_deny_the_accept_provisional_q13a() {
     local(async {
@@ -1650,8 +1601,7 @@ async fn r13_a_read_keyless_claim_of_the_peer_does_not_deny_the_accept_provision
             .await;
             assert!(
                 matches!(auth, Err(AuthError::HandshakeFailed)),
-                "TODAY (W2 never touches a READ entry): R13: the rubbish's authenticate() \
-                 fails HandshakeFailed, got {:?}",
+                "R13: the rubbish's authenticate() fails HandshakeFailed, got {:?}",
                 auth.map(|p| p.timestamp())
             );
             drop(r.w);
@@ -1660,13 +1610,12 @@ async fn r13_a_read_keyless_claim_of_the_peer_does_not_deny_the_accept_provision
     .await;
 }
 
-/// **R13 [slice 1], the verification's price.** PROVISIONAL Q13(a): W2
-/// verifies the READ Claimed entry (a fresh es + ss; its tail fails, so it
-/// does not count) before the fall-back installs on #0: B's DH in the
-/// accept call is 2 + 2 = 4.
+/// **R13, the verification's price.** The walk verifies the READ Claimed
+/// entry (a fresh es + ss; its tail fails, so it does not count) before the
+/// fall-back installs on #0: B's DH in the accept call is 2 + 2 = 4.
 ///
-/// Broken builds it separates: `abeb28d` (DH 2 — **red there by design**,
-/// the verification's price); an unverified count (Stale, DH 0 — also
+/// Broken builds it separates: a build without the walk (DH 2 — it fails here
+/// by design, the verification's price); an unverified count (Stale, DH 0 — also
 /// caught by the outcome test).
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn r13_the_verification_costs_two_dh_provisional_q13a() {
@@ -1675,7 +1624,7 @@ async fn r13_the_verification_costs_two_dh_provisional_q13a() {
             let r = r13_scenario(seed).await;
             assert_eq!(
                 r.accept_dh, 4,
-                "PROVISIONAL Q13(a): R13: verification (es + ss = 2) + ee + se (2)"
+                "R13: verification (es + ss = 2) + ee + se (2)"
             );
             drop(r.rubbish);
             drop(r.w);

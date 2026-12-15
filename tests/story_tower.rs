@@ -1,62 +1,32 @@
-//! **Tower — S33.**
+//! **Tower: driving slither from a `tower::Service`.**
 //!
-//! | Story | What it is |
-//! |---|---|
-//! | **S33** | a `Service` call opens **one bi stream**, writes the request, finishes, and reads the response to EOF — *the stream is the correlation*; concurrent calls do not head-of-line block each other and `serve()` drives the accepting side; `UnsyncBoxService` composes across the `!Send` boundary. |
+//! A `Service` call opens **one bi stream**, writes the request, finishes, and
+//! reads the response to EOF: *the stream is the correlation*. Concurrent
+//! calls do not head-of-line block each other, `serve()` drives the accepting
+//! side, and `UnsyncBoxService` composes across the `!Send` boundary. Test
+//! names start with `s33_`, a prefix only.
 //!
-//! # Authorship (CLAUDE.md working rule 6)
+//! # Which `Service` impl the tests use
 //!
-//! Written by the **blind test author for slice 8** (Agent B), from
-//! `STORIES.md` §I, `.slices/08-composability/CONTRACT-8.md` and the frozen
-//! handle surface **alone**, while the implementer wrote `src/compat/`
-//! concurrently. Base commit `704a4ae`; `src/compat/` did not exist in that
-//! tree, and no line of it has been read.
+//! Two impls exist: `Service<()> for Connection<H>` (owned) and
+//! `Service<()> for &Connection<S>` (borrowed). The tests use the owned
+//! form. Every call site that depends on the choice is funnelled through
+//! [`open_via_service`], so using the borrowed form would change that one
+//! function only.
 //!
-//! # ⚠ REPORTED CONFLICT — `CONTRACT-8.md` §0.0 against its own §6.2
+//! * `UnsyncBoxService::new` requires `S: 'static`, and `&'a Connection<S>`
+//!   is not `'static`, so "`UnsyncBoxService` composes" is only satisfiable
+//!   on the owned form; see [`s33_unsync_box_service_composes`].
+//! * `ServiceExt::oneshot(self, req)` takes `self` **by value**, so on the
+//!   owned form the idiomatic tower call *moves the `Connection` into the
+//!   future*, and dropping that future drops the last handle, which performs
+//!   `close(NO_ERROR, "")`. This suite therefore never uses `oneshot` on a
+//!   connection; it uses `ready()` + `call()`, which borrows.
 //!
-//! Working rule 3: *report the conflict, do not silently pick one.* These
-//! two statements are in the same binding document and cannot both hold.
-//!
-//! * **§0.0 consequence 3** (rulings 225 + 230, and the brief for this
-//!   agent): `impl Service<()> for Connection<H>` with
-//!   `Response = BiStream<H>`.
-//! * **§6.2**: `impl<'a, S: Handshake> Service<()> for &'a Connection<S>`,
-//!   arguing of §0.0's form that *"`PLAN.md` §3.4 writes
-//!   `impl Service<()> for Connection`, and **that cannot be written**"* —
-//!   because `open_bi(&self)` borrows, `Service::call(&mut self, …)` hands
-//!   out an anonymous lifetime `type Future` cannot name, and `Service` has
-//!   no GAT. §6.2 calls this *"a finding against `PLAN.md` §3.4, not a
-//!   choice: the sketched form does not compile."*
-//!
-//! §0.0 says it wins where it contradicts the body — but §0.0's Q4/Q5 rows
-//! answer the **scope** question (one bi stream per call; no `Rpc`), and the
-//! receiver type was never one of PLAN-8's ten open questions. §6.2 raised it
-//! independently. So this may be §0.0 restating `PLAN.md` §3.4's shape while
-//! ruling on something else.
-//!
-//! **This suite is written against §0.0 and the brief** — the explicit, most
-//! recent, ratified statement. Every call site that depends on the choice is
-//! funnelled through [`open_via_service`], so if the implementer took §6.2's
-//! shape, **one function changes** and the rest of the file stands.
-//!
-//! Two things bearing on the ruling, neither of which appears in §0.0:
-//!
-//! 1. **For §0.0**: `UnsyncBoxService::new` requires `S: 'static`, and
-//!    `&'a Connection<S>` is not `'static`. S33's acceptance *"`UnsyncBoxService`
-//!    composes"* is therefore **only satisfiable on the owned form** — see
-//!    [`s33_unsync_box_service_composes`]. §6.2's shape cannot host it.
-//! 2. **Against §0.0**: `ServiceExt::oneshot(self, req)` takes `self` **by
-//!    value**, so on the owned form the idiomatic tower call *moves the
-//!    `Connection` into the future* and dropping that future drops the last
-//!    handle — performing `close(NO_ERROR, "")`. A tower user's most natural
-//!    line silently closes the connection. `&'a Connection` is `Copy` and has
-//!    no such hazard. **This suite therefore never uses `oneshot` on a
-//!    connection**; it uses `ready()` + `call()`, which borrows.
-//!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! There is no `sleep`; `tokio::time::timeout` is the observation instrument
-//! in both directions, and `spawn_local` is the only spawn (S21).
+//! in both directions, and `spawn_local` is the only spawn.
 
 #![allow(clippy::items_after_statements)]
 
@@ -76,11 +46,10 @@ use slither::error::{ConnectError, ConnectionLost};
 use slither::testutil::{
     Pair, TestBiStream, TestConnection, TestEndpoint, TestPublicKey, local, settle,
 };
-/// The request type `Endpoint`'s dialling `Service` takes (`CONTRACT-8.md`
-/// §6.1). Named so the `poll_ready` assertion can be fully qualified — with
-/// one `Service` impl per type inference would manage, but a fully qualified
-/// call says which impl is being asserted about and keeps saying it if a
-/// second one is ever added.
+/// The request type `Endpoint`'s dialling `Service` takes. Named so the
+/// `poll_ready` assertion can be fully qualified — with one `Service` impl per
+/// type inference would manage, but a fully qualified call says which impl is
+/// being asserted about and keeps saying it if a second one is ever added.
 type DialRequest = (SocketAddr, TestPublicKey);
 
 // ══════════════════════════════════════════════════════════════════════
@@ -103,11 +72,10 @@ async fn within<F: Future>(fut: F, what: &str) -> F::Output {
     }
 }
 
-/// **The one call site that depends on the §0.0-vs-§6.2 conflict above.**
+/// **The one call site that depends on the choice of impl above.**
 ///
-/// Written for §0.0's `impl Service<()> for Connection<H>`. If the
-/// implementer took §6.2's `impl<'a> Service<()> for &'a Connection<S>`, the
-/// whole change is:
+/// Written for `impl Service<()> for Connection<H>`. For
+/// `impl<'a> Service<()> for &'a Connection<S>` the whole change is:
 ///
 /// ```ignore
 /// async fn open_via_service(conn: &TestConnection) -> Result<TestBiStream, ConnectionLost> {
@@ -144,19 +112,19 @@ fn body(tag: u8, len: usize) -> Vec<u8> {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// S33 — a user can drive slither from a `tower::Service`
+// A user can drive slither from a `tower::Service`
 // ══════════════════════════════════════════════════════════════════════
 
-/// **S33, acceptance 1 — a `Service` call opens *one* bi stream, and the
-/// stream is the correlation.**
+/// **A `Service` call opens *one* bi stream, and the stream is the
+/// correlation.**
 ///
 /// > a `Service` call opens **one bi stream**, writes the request, finishes,
 /// > and reads the response to EOF. The stream *is* the request/response
 /// > correlation, because the wire carries no request id and a `Service` over
 /// > the message verb therefore cannot work.
 ///
-/// Ruling 225 is the reason this shape exists at all: a `Service` over §11
-/// messages would need a request id the transport does not carry. So "one bi
+/// That is why the shape is what it is: a `Service` over the message
+/// verb would need a request id the transport does not carry. So "one bi
 /// stream per call" is not an implementation detail — it is the whole
 /// mechanism, and it is asserted directly rather than inferred from a
 /// successful round trip.
@@ -166,12 +134,11 @@ fn body(tag: u8, len: usize) -> Vec<u8> {
 /// * **A `call()` that opens two streams** (one per direction — the
 ///   `FramedRead`/`FramedWrite` shape leaking in). The second `accept_bi()`
 ///   resolves instead of parking. A round-trip-only test passes this build.
-/// * **A `call()` built over the message verb** (the shape ruling 225
-///   declined, and which the manifest comment described until it was
-///   corrected). `accept_bi()` never resolves; caught by [`within`].
+/// * **A `call()` built over the message verb.** `accept_bi()` never
+///   resolves; caught by [`within`].
 /// * **A `call()` that opens a uni stream too** — caught by the
 ///   `accept_uni()` assertion, and it would silently collide with the message
-///   verb, which is S30's hazard.
+///   verb.
 /// * **A response not delimited by EOF** — the server's `shutdown()` is what
 ///   ends it, and `read_to_end` on the client would never return.
 /// * **A request not ended by `finish()`** — the *server's* `read_to_end`
@@ -196,7 +163,7 @@ async fn s33_a_service_call_opens_exactly_one_bi_stream() {
                 .await
                 .expect("write");
             // The request is ended by `finish()` — through `AsyncWrite` that
-            // is `shutdown()`, i.e. ruling 57's finish-then-ack.
+            // is `shutdown()`, i.e. finish-then-ack.
             within(bi.shutdown(), "finish the request")
                 .await
                 .expect("shutdown");
@@ -214,14 +181,14 @@ async fn s33_a_service_call_opens_exactly_one_bi_stream() {
                 .expect("accept_bi");
             let req = within(echo(&mut bi), "echo").await.expect("echo");
 
-            // ── the line ruling 225 turns on ───────────────────────────
+            // ── the line this test turns on ────────────────────────────
             //
             // One call, one stream. Nothing else was opened.
             assert!(
                 tokio::time::timeout(NOT_BEFORE, cb.accept_bi())
                     .await
                     .is_err(),
-                "ruling 225: `call()` opens **one** bi stream and the stream \
+                "`call()` opens **one** bi stream and the stream \
                  is the correlation. A second one means the call opened a \
                  stream per direction, which a round-trip test cannot see"
             );
@@ -230,7 +197,7 @@ async fn s33_a_service_call_opens_exactly_one_bi_stream() {
                     .await
                     .is_err(),
                 "`call()` opens no uni stream — one here would also collide \
-                 with the message verb (S30)"
+                 with the message verb"
             );
             req
         };
@@ -250,21 +217,20 @@ async fn s33_a_service_call_opens_exactly_one_bi_stream() {
     .await;
 }
 
-/// **S33, acceptance 2 — concurrent calls do not head-of-line block each
-/// other, and `serve()` drives the accepting side.**
+/// **Concurrent calls do not head-of-line block each other, and `serve()`
+/// drives the accepting side.**
 ///
 /// > concurrent calls do not head-of-line block each other. `serve()` drives
 /// > the accepting side.
 ///
 /// # The shape of the failure this is aimed at
 ///
-/// `CONTRACT-8.md` §6.3 spells `serve` as *"`accept_bi()` in a loop; per
-/// accepted stream, `svc.clone()` and `tokio::task::spawn_local(async move {
-/// let _ = svc.call(stream).await; })`"*. The plausible wrong build is the
-/// one-character-cheaper version — `let _ = svc.call(stream).await;` **inline
-/// in the loop**, with no spawn. It passes any single-call test, passes any
-/// test whose calls are sequential, and head-of-line blocks every real
-/// consumer.
+/// `serve` is `accept_bi()` in a loop; per accepted stream it clones the
+/// service and `spawn_local`s `svc.call(stream)`, discarding the result. The
+/// plausible wrong build is the one-character-cheaper version — `let _ =
+/// svc.call(stream).await;` **inline in the loop**, with no spawn. It passes
+/// any single-call test, passes any test whose calls are sequential, and
+/// head-of-line blocks every real consumer.
 ///
 /// So the service is made to **park** on the first call, and the assertion is
 /// that the second call completes anyway. Under the inline build the loop
@@ -276,7 +242,7 @@ async fn s33_a_service_call_opens_exactly_one_bi_stream() {
 /// * **`serve` awaiting `svc.call(stream)` inline** instead of
 ///   `spawn_local`ing it. Caught by [`within`] on the fast response.
 /// * **`serve` that accepts one stream and returns** — same signature.
-/// * **`serve` using `tokio::spawn`** — S21 and `CONTRACT-8.md` §9 item 6.
+/// * **`serve` using `tokio::spawn`** — the shell is `!Send` by design.
 ///   That does not compile against a `!Send` handle, so it is a hard red
 ///   rather than a test failure, which is the right outcome.
 /// * **A build that serialises *responses* rather than calls** — caught by
@@ -386,7 +352,7 @@ async fn s33_concurrent_calls_do_not_head_of_line_block_each_other() {
     .await;
 }
 
-/// **S33, acceptance 3 — `UnsyncBoxService` composes.**
+/// **`UnsyncBoxService` composes.**
 ///
 /// > the `!Send` boundary is asserted — `UnsyncBoxService` composes;
 /// > `tower::buffer::Buffer`, `spawn_ready`, `BoxService`, hyper and plain
@@ -397,8 +363,8 @@ async fn s33_concurrent_calls_do_not_head_of_line_block_each_other() {
 /// `UnsyncBoxService::new` requires `S: Service<T> + 'static` **and**
 /// `S::Future: 'static`. That is a load-bearing constraint here rather than a
 /// formality: it is the reason the boxed form of the connection service can
-/// exist at all, and it is the strongest evidence in this suite for §0.0's
-/// owned `impl Service<()> for Connection<H>` over §6.2's borrowed form —
+/// exist at all, and it is the strongest evidence in this suite for the
+/// owned `impl Service<()> for Connection<H>` over the borrowed form —
 /// `&'a Connection<S>` is not `'static` and cannot be boxed. See the module
 /// header.
 ///
@@ -411,11 +377,11 @@ async fn s33_concurrent_calls_do_not_head_of_line_block_each_other() {
 /// * **A `Service::Future` that borrows the connection** — does not satisfy
 ///   `'static` and fails to compile at `UnsyncBoxService::new`. That is the
 ///   intended signal, not an accident.
-/// * **A `Send` bound anywhere on the path** (S21, `CONTRACT-8.md` §9 item
-///   6). `Connection` is `!Send`, so any such bound fails to compile here.
-///   The negative half — that `BoxService` and `tokio::spawn` do *not*
+/// * **A `Send` bound anywhere on the path** (the shell is `!Send` by
+///   design). `Connection` is `!Send`, so any such bound fails to compile
+///   here. The negative half — that `BoxService` and `tokio::spawn` do *not*
 ///   compose — is not expressible as a passing test without a compile-fail
-///   harness; see the report accompanying this slice.
+///   harness.
 /// * **A boxed service that returns a detached stream** — caught by the round
 ///   trip.
 #[tokio::test(start_paused = true)]
@@ -463,16 +429,12 @@ async fn s33_unsync_box_service_composes() {
     .await;
 }
 
-/// **S33 / `CONTRACT-8.md` §6.1 — `Endpoint`'s dialling `Service`, including
-/// the synchronous error folded into the future.**
+/// **`Endpoint`'s dialling `Service`, including the synchronous error folded
+/// into the future.**
 ///
-/// > `Connect<I>` exists only to fold `connect`'s **synchronous** `Err` (e.g.
-/// > `ConnectError::AlreadyConnected`, which ruling 87/90 make arrive *before
-/// > any await*) into a future, since `Service::call` cannot return a
-/// > `Result`.
-///
-/// §0.0's Q5 row says T5 is *"the `Service` impls plus `serve`"* — plural —
-/// so the dialling impl survives ruling 230's cut of `Rpc` and owes a test.
+/// `Connect<I>` exists only to fold `connect`'s **synchronous** `Err` (e.g.
+/// `ConnectError::AlreadyConnected`, which arrives *before any await*) into a
+/// future, since `Service::call` cannot return a `Result`.
 ///
 /// The `AlreadyConnected` half is the one that matters. `connect()` returns
 /// its error **before any await**, so `Service::call` — which cannot return a
@@ -482,20 +444,18 @@ async fn s33_unsync_box_service_composes() {
 ///
 /// * **A `call()` that `.expect()`s or `unwrap()`s the synchronous error** —
 ///   panics on the second dial, and takes the consumer's process with it for
-///   a condition that is an ordinary, documented outcome (S3a: "call
+///   a condition that is an ordinary, documented outcome ("call
 ///   `connect()` again" is the natural guess and returns `AlreadyConnected`).
 /// * **A `Connect<I>` that never resolves on the error path** — caught by
 ///   [`within`].
-/// * **A `poll_ready` that is not always `Ready(Ok(()))`** (§6.1 states it
-///   unconditionally) — a tower consumer that waits for readiness before
-///   calling would deadlock. Asserted with a single hand-made poll, because a
-///   `timeout` cannot tell "Ready at once" from "Ready after the runtime
-///   auto-advanced".
+/// * **A `poll_ready` that is not always `Ready(Ok(()))`** — a tower consumer
+///   that waits for readiness before calling would deadlock. Asserted with a
+///   single hand-made poll, because a `timeout` cannot tell "Ready at once"
+///   from "Ready after the runtime auto-advanced".
 /// * **A `Connect<I>` that stores `Connecting`'s *parts* rather than owning
-///   it** — §6.1: dropping a `Connecting` is ruling 50's cancellation, and a
-///   dropped `Service` future must cancel exactly as `drop(connecting)` does.
-///   Not asserted here; flagged in the report as a gap this suite does not
-///   cover, since S29 owns cancellation.
+///   it** — dropping a `Connecting` cancels the dial, and a dropped
+///   `Service` future must cancel exactly as `drop(connecting)` does. Not
+///   asserted here: this file does not cover cancellation.
 #[tokio::test(start_paused = true)]
 async fn s33_endpoint_service_dials_and_folds_the_synchronous_error() {
     local(async {
@@ -503,14 +463,14 @@ async fn s33_endpoint_service_dials_and_folds_the_synchronous_error() {
         let b_addr = pair.b.addr();
         let b_key = pair.b.public_static;
 
-        // §6.1: "always Ready(Ok(()))", asserted exactly.
+        // `poll_ready` is always `Ready(Ok(()))`, asserted exactly.
         {
             let mut cx = Context::from_waker(Waker::noop());
             let ready =
                 <TestEndpoint as Service<DialRequest>>::poll_ready(&mut pair.a.endpoint, &mut cx);
             assert!(
                 matches!(ready, Poll::Ready(Ok(()))),
-                "CONTRACT-8.md §6.1: `Endpoint`'s `poll_ready` is always \
+                "`Endpoint`'s `poll_ready` is always \
                  `Ready(Ok(()))` — a tower consumer that awaits readiness \
                  before calling deadlocks otherwise"
             );
@@ -538,7 +498,7 @@ async fn s33_endpoint_service_dials_and_folds_the_synchronous_error() {
         // ── the synchronous error, folded into the future ──────────────
         //
         // A second dial to the same static is `AlreadyConnected`, and
-        // `connect()` produces it before any await (rulings 87/90).
+        // `connect()` produces it before any await.
         let second = {
             let ep = &mut pair.a.endpoint;
             within(ep.ready(), "endpoint poll_ready (2)")
@@ -549,34 +509,27 @@ async fn s33_endpoint_service_dials_and_folds_the_synchronous_error() {
         };
         assert!(
             matches!(second, Err(ConnectError::AlreadyConnected)),
-            "CONTRACT-8.md §6.1: `Connect<I>` folds `connect`'s synchronous \
+            "`Connect<I>` folds `connect`'s synchronous \
              `Err` into the future, because `Service::call` cannot return a \
              `Result`. Got {second:?} — a build that unwraps it panics on a \
-             documented, ordinary outcome (S3a)"
+             documented, ordinary outcome"
         );
     })
     .await;
 }
 
-/// **S33 / `CONTRACT-8.md` §6.3 — `serve` returns only when the connection
-/// dies, and returns the death itself.**
+/// **`serve` returns only when the connection dies, and returns the death
+/// itself.**
 ///
-/// > **Returns `ConnectionLost`, not `Result<(), ConnectionLost>`.** `PLAN.md`
-/// > §3.4 writes the `Result`, but the loop has no success exit — it runs
-/// > until `accept_bi()` fails, and the only way it can fail is the
-/// > connection dying. A `Result` whose `Ok` is unreachable is a shape, not
-/// > information.
-///
-/// §6.3 flags the return type as a **deviation from `PLAN.md` §3.4** that the
-/// maintainer may reverse ("in which case it is `Err(lost)` always"). This
-/// test asserts the ratified §6.3 shape; if the `Result` is chosen instead,
-/// the single `assert!(matches!(lost, …))` gains an `Err(..)` wrapper and
-/// nothing else moves. That is flagged in the report.
+/// `serve` returns `ConnectionLost`, not `Result<(), ConnectionLost>`: the
+/// loop has no success exit, it runs until `accept_bi()` fails, and the only
+/// way that can fail is the connection dying. A `Result` whose `Ok` is
+/// unreachable is a shape, not information.
 ///
 /// # BROKEN BUILD
 ///
 /// * **A `serve` that returns when its service errors** — the service's
-///   `Response` and `Error` are unconstrained and both discarded (§6.3), so a
+///   `Response` and `Error` are unconstrained and both discarded, so a
 ///   failing service must not stop the loop. The service here always fails,
 ///   and `serve` must still be running afterwards.
 /// * **A `serve` that returns after the first accepted stream.**
@@ -590,9 +543,8 @@ async fn s33_serve_runs_until_the_connection_dies_and_survives_a_failing_service
         let pair = Pair::seeded(0x5330_0005);
         let (mut ca, cb) = pair.establish().await;
 
-        // A service that always fails. §6.3: `Svc::Response` and `Svc::Error`
-        // are unconstrained and both discarded, and `serve` does not trace
-        // them — §18.2's targets are a closed list of five.
+        // A service that always fails. `Svc::Response` and `Svc::Error` are
+        // unconstrained and both discarded, and `serve` does not trace them.
         let svc = tower::service_fn(|_bi: TestBiStream| async move {
             Err::<(), std::io::Error>(std::io::Error::other("the service declines"))
         });
@@ -622,7 +574,7 @@ async fn s33_serve_runs_until_the_connection_dies_and_survives_a_failing_service
 
         assert!(
             matches!(lost, ConnectionLost::PeerClosed { code: 4, .. }),
-            "CONTRACT-8.md §6.3: `serve` runs until `accept_bi()` fails and \
+            "`serve` runs until `accept_bi()` fails and \
              the only way it can fail is the connection dying, so it returns \
              **the death**. Got {lost:?}"
         );
@@ -630,15 +582,12 @@ async fn s33_serve_runs_until_the_connection_dies_and_survives_a_failing_service
     .await;
 }
 
-/// **`CONTRACT-8.md` §6.2 — the connection service is ready without a round
-/// trip.**
+/// **The connection service is ready without a round trip.**
 ///
 /// A `Service` whose `poll_ready` needed the network would make every tower
 /// consumer pay a round trip before its first call, and `ServiceExt::ready`
-/// would park where `call` would not. §6.2 states no `poll_ready` behaviour
-/// for this impl — which working rule 8 reads as the list being exhaustive of
-/// what is *specified*, so this asserts the only sane reading and flags the
-/// omission in the report.
+/// would park where `call` would not. No `poll_ready` behaviour is documented
+/// for this impl, so this asserts the only sane reading.
 ///
 /// # BROKEN BUILD
 ///
@@ -668,7 +617,7 @@ async fn s33_connection_service_poll_ready_is_immediate_and_opens_nothing() {
                 .await
                 .is_err(),
             "`poll_ready` opens nothing — `call()` is what opens the one bi \
-             stream (ruling 225). A `poll_ready` that opened it early leaks a \
+             stream. A `poll_ready` that opened it early leaks a \
              stream whenever a consumer readies a service and then drops it"
         );
     })

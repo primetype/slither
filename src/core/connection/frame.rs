@@ -1475,8 +1475,8 @@ mod tests {
         assert_eq!(
             expected.len(),
             21,
-            "§8.3's fourteen rows, less the reserved `0x05`, with the STREAM \
-             and DATAGRAM rows expanded to their eight and two codes"
+            "the frame table's fourteen rows, less the reserved `0x05`, with the \
+             STREAM and DATAGRAM rows expanded to their eight and two codes"
         );
         for (ty, want) in expected {
             assert_eq!(is_ack_eliciting(*ty), *want, "type {ty:#x}");

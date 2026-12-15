@@ -1,46 +1,48 @@
-//! §6.4's re-home walk for a **live** staged chain — slice 1's core-level
-//! acceptance tests (contract `CONTRACT-rehome-walk-v2.txt`, Part 8.3).
+//! Core-level tests of the re-home walk for a **live** staged chain: when a
+//! peer's retransmitted message 1 chain is accepted, the endpoint walks the
+//! parked entries for a newer genuine candidate and answers that one.
 //!
-//! # Authorship (working rules 6 and 14)
+//! Every helper is defined in this file. Every test's doc comment names the
+//! broken build(s) it separates.
 //!
-//! Written by the blind core-level test author, from the contract's Parts 0,
-//! 1, 3, 4, 5 and 8 alone, on a worktree cut at `abeb28d`, **before** the
-//! implementation existed. The author read `src/` at `abeb28d` only (the
-//! contract's 8.0 allows it) and never the implementer's worktree. Every
-//! helper is defined in this file; the bodies of `Ep`, `Drained`,
-//! `forged_init`, `forge_tail`, `msg1_train`, `ladder_to_proven` and the
-//! frozen-clock config are copied from `src/core/tests.rs`,
-//! `src/core/endpoint/tests.rs` and `src/core/psk_tests.rs` at `abeb28d`, as
-//! 8.0 allows, and adapted to the two seams below.
+//! Test names start with a case id such as `c_f1` or `c_w2`, and the doc
+//! comment repeats it in bold (**C-F1**) so the two can be matched. The
+//! letters group the cases: F fast path, W walk, N neighbours, S rubbish, L
+//! limits, R read entries, P and D park order and reordering, B admission
+//! arms, G guard, ST the guard after each Stale path, K our own provider
+//! failing, PSK a pre-shared-key suite, O ordering.
 //!
-//! # Labels (contract 8.1)
+//! The accept runs four steps. In comments, "c" is the chain being accepted
+//! and `#0`, `#1`, ... are the messages of one peer's retransmit train,
+//! oldest first.
 //!
-//! Every assertion is labelled `RATIFIED`, `DECIDED 7.x`, `PROVISIONAL Qn`
-//! or `RESIDUAL`. A test whose **central** assertion is provisional ends its
-//! name in `_provisional_qn`; an answer the other way edits named lines and
-//! nothing else. Every test's doc comment names the broken build(s) it
-//! separates (working rule 9); `abeb28d` is one of them for most, and
-//! "v1" is version 1 of the contract's design.
+//! 1. The *newer-read check*: if the application has already read a newer
+//!    introduction from the same peer, c's handle is Stale. A READ entry that
+//!    only claims the peer is verified first, read-only, with a fresh `es`
+//!    and `ss`.
+//! 2. The *candidates*: the unread entries from c's source key, newer than c
+//!    by park order, newest first. At most four are examined per call, the
+//!    verifications of step 1 included. With none, the *fast path* runs.
+//! 3. The *walk*: each candidate's claim is read. A candidate for another
+//!    static is skipped and left parked. One for the peer's static is
+//!    checked with `ss` and the guard, and removed if it fails. The first
+//!    admitted candidate is answered in place of c.
+//! 4. The *fall-back*: nothing was admitted, so c itself is answered.
 //!
-//! # The two seams to the post-build API (each routed through ONE helper)
+//! # Two helpers wrap the endpoint API
 //!
-//! * [`authenticate`] — the core `authenticate()` takes the PSK **by value**
-//!   (contract K1, PROVISIONAL Q8(a)). For the `abeb28d` RED run that single
-//!   line is temporarily `&S::walk_psk()` (contract 8.1).
+//! * [`authenticate`] — the core `authenticate()` takes the PSK **by
+//!   value**.
 //! * [`outstanding`] — `Endpoint::guard_outstanding(&self, key: &[u8]) ->
-//!   usize` (contract G7). It does not exist at `abeb28d`; for the RED run
-//!   that single line is temporarily a stub returning `0`.
+//!   usize` counts the provisional guard records for a static.
 //!
-//! # Assumptions where the contract gives no name or signature
+//! # Fixture assumptions
 //!
-//! Listed in the author's report with the contract line each rests on:
-//! `guard_outstanding`'s exact signature (G7, line 1000); the W5b trace
-//! (`slither::io`, field `verb` = `"accept"`, W5b line 503); the walk's
-//! `guard_replay` reuses the existing event's field shape (`event` =
-//! `"guard_replay"` on `slither::policy`, W5f line 541); a walk-removed id
-//! answers `IntroError::Expired` (W15, Q3(a), line 744); the W8
-//! `write_msg2` failure is injected through a DH-failing provider whose
-//! failed call is not counted (C-ST, line 1750).
+//! The walk's trace uses `slither::io` with field `verb` = `"accept"`; a
+//! `guard_replay` event on `slither::policy` carries an `event` field; a
+//! walk-removed id answers `IntroError::Expired`; the `write_msg2` failure
+//! is injected through a DH-failing provider whose failed call is not
+//! counted.
 
 use std::cell::Cell;
 use std::fmt;
@@ -69,7 +71,7 @@ use crate::testutil::{Capture, CountingIdentity, DhCounter};
 // ═══════════════════════════════════════════════════════════════════════
 
 crate::channel_psk! {
-    /// The reference triple over `IKpsk1`, for C-PSK1 (PROVISIONAL Q8(a)):
+    /// The reference triple over `IKpsk1`, for C-PSK1:
     /// the same `<Curve, Cipher, Hash>` as `ReferenceSuite`, so the only
     /// difference the walk can observe is the pattern's.
     pub WalkPskSuite<P256, ChaChaPoly, Blake2b>;
@@ -109,18 +111,18 @@ impl WalkSuite for WalkPskSuite {
 /// runs on a plain counting identity.
 #[derive(Default)]
 struct WalkCtl {
-    /// `Identity::open()` fails — the locked-enclave fault ruling 72 / 78
-    /// map to `Local` (W5b, C-K1).
+    /// `Identity::open()` fails — the locked-enclave fault, reported as
+    /// `Local` (see C-K1).
     fail_open: Cell<bool>,
     /// `Some(n)`: the next `n` DH calls succeed and the one after fails
     /// (and keeps failing until reset). The failed call is NOT counted on
-    /// the [`DhCounter`]. Used for the W8 `write_msg2` failure row of C-ST.
+    /// the [`DhCounter`]. Used for the `write_msg2` failure row of C-ST.
     dh_budget: Cell<Option<u32>>,
 }
 
 /// [`CountingIdentity`] with [`WalkCtl`]'s faults. `!Send`, like the
 /// identity it wraps: every test here is also a proof that no `Send` bound
-/// sits on the walk's path (S21).
+/// sits on the walk's path.
 struct WalkId<S: WalkSuite> {
     inner: CountingIdentity<S>,
     ctl: Rc<WalkCtl>,
@@ -230,7 +232,7 @@ type Pk<S> = PublicKeyOf<WalkId<S>>;
 // ═══════════════════════════════════════════════════════════════════════
 
 /// Everything one `poll_output()` drain produced, in generation order
-/// (§16.4: the order is normative).
+/// (the order is part of the core's contract).
 struct Drained<S: Handshake> {
     outs: Vec<EndpointOutput<S>>,
 }
@@ -317,7 +319,7 @@ impl<S: Handshake> Drained<S> {
 /// One endpoint core plus what a test needs to observe about it.
 struct Ep<S: WalkSuite> {
     ep: Endpoint<WalkId<S>>,
-    /// Endpoint-wide, cumulative — what §6.1's table prices.
+    /// Endpoint-wide, cumulative DH count.
     dhs: DhCounter,
     ctl: Rc<WalkCtl>,
     public_static: Pk<S>,
@@ -355,7 +357,7 @@ impl<S: WalkSuite> Ep<S> {
         Mac1Key::derive(self.canonical())
     }
 
-    /// §16.4: drain to the terminal `Timeout`.
+    /// Drain to the terminal `Timeout`.
     fn drain(&mut self) -> Drained<S> {
         let mut d = Drained { outs: Vec::new() };
         for _ in 0..100_000 {
@@ -364,7 +366,7 @@ impl<S: WalkSuite> Ep<S> {
                 other => d.outs.push(other),
             }
         }
-        panic!("poll_output() did not reach the terminal Timeout (§16.4)");
+        panic!("poll_output() did not reach the terminal Timeout");
     }
 
     fn feed(&mut self, now: Instant, src: SocketAddr, dgram: &[u8]) -> Drained<S> {
@@ -377,7 +379,7 @@ impl<S: WalkSuite> Ep<S> {
         self.drain()
     }
 
-    /// Ruling 90's split dial (`mint_pending` + `start_attempt`), carrying
+    /// A split dial (`mint_pending` + `start_attempt`), carrying
     /// the suite's PSK. Returns the dial and the drain holding its msg1.
     fn connect(
         &mut self,
@@ -393,7 +395,7 @@ impl<S: WalkSuite> Ep<S> {
         (id, self.drain())
     }
 
-    /// Ruling 71's live accessor as a presence oracle.
+    /// The live accessor used as a presence oracle.
     fn present(&self, id: IntroId) -> bool {
         self.ep.intro_source(id).is_some()
     }
@@ -412,13 +414,14 @@ fn t0() -> Instant {
 }
 
 /// `10.0.0.a:port` — the same `a` with different ports is ONE source key
-/// (DECIDED 7.2: the per-source cap key, the whole IPv4 address).
+/// (the per-source cap key is the whole IPv4 address).
 fn v4(a: u8, port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, a)), port)
 }
 
-/// A wall clock frozen at one reading (`src/core/tests.rs:395`), so two
-/// initiators' timestamps are ordered **by construction** (contract 8.1).
+/// A wall clock frozen at one reading, as in `src/core/tests.rs`, so two
+/// initiators given different readings have timestamps ordered **by
+/// construction**.
 struct FrozenClock(Timestamp);
 
 impl WallClock for FrozenClock {
@@ -432,7 +435,7 @@ fn frozen_clock_config(secs: u64) -> Config {
 }
 
 /// A mac1-valid, cryptographically meaningless HandshakeInit
-/// (`src/core/tests.rs:334`): it parks at 0 DH and fails at `es`.
+/// (as in `src/core/tests.rs`): it parks at 0 DH and fails at `es`.
 fn forged_init<S: WalkSuite>(responder: &Ep<S>, sender_index: u32, filler: u8) -> Vec<u8> {
     let mut d = vec![filler; INIT_PACKET_LEN];
     d[0] = PKT_HANDSHAKE_INIT;
@@ -448,12 +451,12 @@ fn forged_init<S: WalkSuite>(responder: &Ep<S>, sender_index: u32, filler: u8) -
 /// point — copied from `donor`, any genuine msg1 (the ephemeral travels in
 /// the clear, so this needs no key) — and whose encrypted static and payload
 /// are filler. hiss pays `es` on it (1 DH) and then fails to open the static:
-/// W13's "Parked malformed: 1" entry.
+/// the entry reads as `Malformed` at a cost of 1 DH.
 ///
 /// Not [`forged_init`]: its all-filler ephemeral is not a point at all, and
-/// hiss refuses it before any DH — measured at `abeb28d`, `read_identity()`
-/// on a `forged_init` costs **0** DH, so the contract's "fails at es: 1"
-/// figures (C-S1, C-S3, W13) hold only for this construction (reported).
+/// hiss refuses it before any DH. `read_identity()` on a `forged_init` costs
+/// **0** DH, so the "fails at es: 1 DH" figures (C-S1, C-S3) hold only for
+/// this construction.
 fn keyless_init<S: WalkSuite>(
     responder: &Ep<S>,
     donor: &[u8],
@@ -471,8 +474,8 @@ fn keyless_init<S: WalkSuite>(
 
 /// A genuine msg1 with its LAST msg1 byte (the payload tag, after the
 /// encrypted static) flipped and mac1 recomputed for `recipient`
-/// (`src/core/endpoint/tests.rs:378`). It claims the genuine sender's static
-/// at `es` and fails the tail tag at `ss` — C-S2's construction.
+/// (as in `src/core/endpoint/tests.rs`). It claims the genuine sender's static
+/// at `es` and fails the tail tag at `ss`.
 fn forge_tail<S: WalkSuite>(genuine_msg1: &[u8], recipient: &Ep<S>) -> Vec<u8> {
     let mut d = genuine_msg1.to_vec();
     let last_msg1_byte = INIT_PACKET_LEN - MAC1_LEN - 1;
@@ -483,12 +486,12 @@ fn forge_tail<S: WalkSuite>(genuine_msg1: &[u8], recipient: &Ep<S>) -> Vec<u8> {
     d
 }
 
-/// §3.2: a HandshakeInit's `sender_index`, little-endian at offset 2.
+/// A HandshakeInit's `sender_index`, little-endian at offset 2.
 fn init_sender_index(dgram: &[u8]) -> u32 {
     u32::from_le_bytes(dgram[2..6].try_into().expect("init header"))
 }
 
-/// §3.3: a RESP's `(sender_index, receiver_index)`.
+/// A RESP's `(sender_index, receiver_index)`.
 fn resp_indices(dgram: &[u8]) -> (u32, u32) {
     (
         u32::from_le_bytes(dgram[2..6].try_into().expect("resp header")),
@@ -503,14 +506,18 @@ fn real_msg1<S: WalkSuite>(initiator: &mut Ep<S>, now: Instant, responder: &Ep<S
     let (to, data) = d.one_transmit();
     assert_eq!(
         to, responder.addr,
-        "fixture: §5.5 sends to the dialled address"
+        "fixture: the dial sends to the dialled address"
     );
-    assert_eq!(data.len(), INIT_PACKET_LEN, "fixture: §3.2 exact");
+    assert_eq!(
+        data.len(),
+        INIT_PACKET_LEN,
+        "fixture: an INIT is exactly INIT_PACKET_LEN"
+    );
     data
 }
 
 /// `n` genuine msg1s from one initiator to one responder, in strictly
-/// increasing timestamp order — the retransmit train (§5.5 step 2: every
+/// increasing timestamp order — the retransmit train (every
 /// retransmit has a new random index and a strictly greater timestamp).
 fn msg1_train<S: WalkSuite>(a: &mut Ep<S>, t: Instant, b: &Ep<S>, n: usize) -> Vec<Vec<u8>> {
     let peer = b.public_static.clone();
@@ -548,11 +555,8 @@ fn read<S: WalkSuite>(
     (r, b.dhs.get() - before)
 }
 
-/// **THE ONE `authenticate()` CALL SITE** of this file (contract 8.1), and
-/// the DH it spent.
-///
-/// K1, PROVISIONAL Q8(a): the PSK is passed **by value**. For the `abeb28d`
-/// RED run this single line is temporarily `&S::walk_psk()`.
+/// The one `authenticate()` call site of this file, and the DH it spent. The
+/// PSK is passed **by value**.
 fn authenticate<S: WalkSuite>(
     b: &mut Ep<S>,
     now: Instant,
@@ -564,9 +568,8 @@ fn authenticate<S: WalkSuite>(
     (r, b.dhs.get() - before)
 }
 
-/// **THE ONE `guard_outstanding()` CALL SITE** of this file (contract G7):
-/// the number of outstanding provisional records for a static. For the
-/// `abeb28d` RED run this single line is temporarily `0`.
+/// The one `guard_outstanding()` call site of this file: the number of
+/// outstanding provisional records for a static.
 fn outstanding<S: WalkSuite>(b: &Ep<S>, key: &[u8]) -> usize {
     b.ep.guard_outstanding(key)
 }
@@ -579,7 +582,7 @@ fn prove<S: WalkSuite>(b: &mut Ep<S>, now: Instant, id: IntroId) -> Timestamp {
     r.expect("fixture: a real, fresh msg1 authenticates").1
 }
 
-/// Park, read and authenticate — `src/core/tests.rs:1954`'s ladder.
+/// Park, read and authenticate — the ladder of `src/core/tests.rs`.
 fn ladder<S: WalkSuite>(
     b: &mut Ep<S>,
     now: Instant,
@@ -593,8 +596,8 @@ fn ladder<S: WalkSuite>(
 
 /// The initiation timestamp a msg1 carries, read by an **oracle**: a fresh
 /// endpoint holding `b`'s static, with an empty guard. The timestamp is
-/// encrypted (§6.4: "unknown until es + ss"), and contract 8.1 forbids
-/// assuming two endpoints' clocks agree, so it is read, not predicted.
+/// encrypted (unknown until es + ss), and two endpoints' clocks cannot be
+/// assumed to agree, so it is read, not predicted.
 fn ts_of<S: WalkSuite>(b: &Ep<S>, msg1: &[u8]) -> Timestamp {
     let now = t0();
     let mut oracle = Ep::<S>::new(now, b.key_seed, 0x0E, b.addr, Config::default());
@@ -606,7 +609,7 @@ fn ts_of<S: WalkSuite>(b: &Ep<S>, msg1: &[u8]) -> Timestamp {
 struct Accepted<S: Handshake> {
     result: Result<ConnectionId, AcceptError>,
     d: Drained<S>,
-    /// DH spent **in the call** (contract 8.1).
+    /// DH spent **in the call**.
     dh: u32,
 }
 
@@ -628,12 +631,12 @@ fn is_stale<S: Handshake>(a: &Accepted<S>) -> bool {
 /// The one RESP of a drain: `(destination, receiver_index)`.
 fn answered<S: Handshake>(d: &Drained<S>) -> (SocketAddr, u32) {
     let (to, data) = d.one_transmit();
-    assert_eq!(data.len(), RESP_PACKET_LEN, "RATIFIED §3.3: a RESP, exact");
-    assert_eq!(data[0], PKT_HANDSHAKE_RESP, "RATIFIED §3.3: a RESP");
+    assert_eq!(data.len(), RESP_PACKET_LEN, "a RESP, exact");
+    assert_eq!(data[0], PKT_HANDSHAKE_RESP, "a RESP");
     (to, resp_indices(&data).1)
 }
 
-/// §17.1 for one static, as the three accessors report it.
+/// The guard state for one static, as the three accessors report it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GuardSnap {
     greatest: Option<Timestamp>,
@@ -657,8 +660,8 @@ fn g(greatest: Option<Timestamp>, pins: u32, outstanding: usize) -> GuardSnap {
     }
 }
 
-/// The two reference endpoints, `(smaller static, larger static)` by §6.7's
-/// comparison — `wins_tiebreak` is "our static < theirs".
+/// The two reference endpoints, `(smaller static, larger static)` by the
+/// tie-break comparison — `wins_tiebreak` is "our static < theirs".
 fn ordered(now: Instant) -> (RefEp, RefEp) {
     let x = RefEp::new(now, 7, 0x11, v4(1, 1), Config::default());
     let y = RefEp::new(now, 9, 0x22, v4(2, 2), Config::default());
@@ -676,7 +679,7 @@ fn pair(now: Instant) -> (RefEp, RefEp) {
     (a, b)
 }
 
-/// `(a, b)` with B the §6.7 tie-break **winner** when `b_wins`.
+/// `(a, b)` with B the tie-break **winner** when `b_wins`.
 fn pair_for_tiebreak(now: Instant, b_wins: bool) -> (RefEp, RefEp) {
     let (small, large) = ordered(now);
     if b_wins {
@@ -695,9 +698,8 @@ fn b_dials_a(b: &mut RefEp, now: Instant, a: &RefEp) -> (ConnectionId, Vec<u8>) 
     (dial, msg1)
 }
 
-/// A LIVE row for A's static on B whose basis is `None` — B **dialled** it
-/// (§17.4). Built as `src/core/tests.rs:2107-2150` builds it: the dial is
-/// answered by a SECOND endpoint holding A's static, so A's own pending
+/// A LIVE row for A's static on B whose basis is `None` — B **dialled** it.
+/// The dial is answered by a SECOND endpoint holding A's static, so A's own pending
 /// toward B plays no part.
 fn live_none_row(b: &mut RefEp, now: Instant, a: &RefEp) -> ConnectionId {
     let mut a2 = RefEp::new(now, a.key_seed, 0x33, v4(3, 3), Config::default());
@@ -716,7 +718,7 @@ fn live_none_row(b: &mut RefEp, now: Instant, a: &RefEp) -> ConnectionId {
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(None),
-        "fixture: §17.4 a completed dial writes a LIVE row with a None basis"
+        "fixture: a completed dial writes a LIVE row with a None basis"
     );
     conn
 }
@@ -728,9 +730,9 @@ fn live_none_row(b: &mut RefEp, now: Instant, a: &RefEp) -> ConnectionId {
 /// **C-F1** — the fast path with an OLDER unread entry from the same IP
 /// (keyless garbage, [`keyless_init`]).
 ///
-/// Broken builds separated: v1 (walks the older entry and removes it: the
-/// later `read_identity` answers `Expired`); "always walk" (DH 3, and the
-/// older garbage is removed).
+/// Broken builds separated: a walk that also examines older entries (it
+/// walks the older entry and removes it: the later `read_identity` answers
+/// `Expired`); "always walk" (DH 3, and the older garbage is removed).
 #[test]
 fn c_f1_fast_path_leaves_an_older_unread_entry_unwalked() {
     let t = t0();
@@ -740,31 +742,28 @@ fn c_f1_fast_path_leaves_an_older_unread_entry_unwalked() {
     let garbage = keyless_init(&b, &msg1, 0xD00D, 0x11);
     let older = park(&mut b, t, v4(9, 2), &garbage);
     let (c, _ts) = ladder(&mut b, t, v4(9, 1), &msg1);
-    assert_eq!(b.dhs.get(), 2, "fixture: the ladder is 2 DH (§6.1)");
+    assert_eq!(b.dhs.get(), 2, "fixture: the ladder is 2 DH");
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED §6.4 fast path: Ok");
-    assert_eq!(acc.dh, 2, "RATIFIED §6.1: the fast path's accept is 2 DH");
-    assert_eq!(b.dhs.get(), 4, "RATIFIED §6.1: 4 cumulative");
+    assert!(acc.result.is_ok(), "Ok");
+    assert_eq!(acc.dh, 2, "the fast path's accept is 2 DH");
+    assert_eq!(b.dhs.get(), 4, "4 cumulative");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&msg1)),
-        "RATIFIED §5.6: msg2 answers the chain's own index at its source"
+        "msg2 answers the chain's own index at its source"
     );
 
-    // PROVISIONAL (W3 P-order): an older entry is never walked.
-    assert!(
-        b.present(older),
-        "PROVISIONAL W3: the older entry is untouched"
-    );
+    // An older entry is never walked.
+    assert!(b.present(older), "the older entry is untouched");
     let (r, dh) = read(&mut b, t, older);
     assert!(
         matches!(r, Err(IntroError::Malformed)),
-        "PROVISIONAL W3: the older entry was still unread, so this read reaches \
+        "the older entry was still unread, so this read reaches \
          hiss and answers Malformed (a walked-and-removed entry answers Expired): {:?}",
         r.map(|_| "Ok")
     );
-    assert_eq!(dh, 1, "PROVISIONAL W3: the read paid the es itself");
+    assert_eq!(dh, 1, "the read paid the es itself");
 }
 
 /// **C-F2** — the fast path with nothing else parked: the control for every
@@ -778,28 +777,25 @@ fn c_f2_fast_path_with_nothing_else_parked_is_unchanged() {
     let (c, t_c) = ladder(&mut b, t, v4(9, 1), &msg1);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED §6.4: Ok");
-    assert_eq!(acc.dh, 2, "RATIFIED §6.1: fast path +2");
-    assert_eq!(b.dhs.get(), 4, "RATIFIED §6.1: 4 cumulative");
+    assert!(acc.result.is_ok(), "Ok");
+    assert_eq!(acc.dh, 2, "fast path +2");
+    assert_eq!(b.dhs.get(), 4, "4 cumulative");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&msg1)),
-        "RATIFIED §5.6"
+        "the RESP answers that index at that source"
     );
-    assert!(
-        acc.d.installs().is_empty(),
-        "RATIFIED §16.4: no Install after accept"
-    );
+    assert!(acc.d.installs().is_empty(), "no Install after accept");
     assert!(acc.d.replaced().is_empty() && acc.d.contested().is_empty());
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t_c)),
-        "RATIFIED §17.4"
+        "the replacement basis"
     );
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t_c), 1, 0),
-        "RATIFIED §17.1 + PROVISIONAL Q12(a): committed, pinned by the connection, nothing outstanding"
+        "committed, pinned by the connection, nothing outstanding"
     );
 }
 
@@ -807,11 +803,12 @@ fn c_f2_fast_path_with_nothing_else_parked_is_unchanged() {
 // The walk
 // ═══════════════════════════════════════════════════════════════════════
 
-/// **C-W1** — one newer genuine candidate is admitted (version 1's C2).
+/// **C-W1** — one newer genuine candidate is admitted.
 ///
-/// Broken: abeb28d (answers #0, DH 2 — M2's Ok-but-dead); a basis taken
-/// from the inspected chain (`Some(t0)`); an absolute revert of #0 run after
-/// #1's commit (greatest falls back to None).
+/// Broken: a build with no walk (answers #0, DH 2: Ok, but the peer has
+/// moved on to #1); a basis taken from the inspected chain (`Some(t0)`); an
+/// absolute revert of #0 run after #1's commit (greatest falls back to
+/// None).
 #[test]
 fn c_w1_one_newer_genuine_candidate_is_admitted() {
     let t = t0();
@@ -824,47 +821,42 @@ fn c_w1_one_newer_genuine_candidate_is_admitted() {
     assert!(t1 > t0_, "fixture: the train is monotone");
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED §6.4 re-home: Ok");
-    assert_eq!(
-        acc.dh, 4,
-        "RATIFIED §6.1/§6.9: the candidate's es+ss plus ee+se"
-    );
-    assert_eq!(b.dhs.get(), 6, "RATIFIED: 6 cumulative");
+    assert!(acc.result.is_ok(), "Ok");
+    assert_eq!(acc.dh, 4, "the candidate's es+ss plus ee+se");
+    assert_eq!(b.dhs.get(), 6, "6 cumulative");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[1])),
-        "RATIFIED §6.4: msg2 is written for the admitted candidate, at its source, \
-         answering its current index (ruling 71)"
+        "msg2 is written for the admitted candidate, at its source, \
+         answering its current index"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED W8 (§17.4): the basis is the candidate's timestamp, never t_c"
+        "the basis is the candidate's timestamp, never t_c"
     );
     assert_eq!(
         b.ep.greatest(a.canonical()),
         Some(t1),
-        "RATIFIED W8: X's record committed"
+        "X's record committed"
     );
     assert_eq!(
         b.ep.guard_pins(a.canonical()),
         1,
-        "RATIFIED: the connection's pin only"
+        "the connection's pin only"
     );
     assert_eq!(
         outstanding(&b, a.canonical()),
         0,
-        "PROVISIONAL Q12(a) W8: c's provisional record was reverted, X's committed"
+        "c's provisional record was reverted, X's committed"
     );
-    assert!(
-        !b.present(c) && !b.present(x),
-        "RATIFIED W8/W12: both ids are gone"
-    );
+    assert!(!b.present(c) && !b.present(x), "both ids are gone");
 }
 
-/// **C-W2** — a candidate parked at the chain's OWN SocketAddr (version 1's
-/// C3): `read_identity` freed the by_addr row, so #1 parks as a new entry.
-/// Broken: a build that leaves entries at c's own SocketAddr out of U.
+/// **C-W2** — a candidate parked at the chain's OWN SocketAddr:
+/// `read_identity` freed the by_addr row, so #1 parks as a new entry.
+/// Broken: a build that leaves entries at c's own SocketAddr out of the
+/// candidates.
 #[test]
 fn c_w2_a_candidate_at_the_chains_own_socket_addr_is_walked() {
     let t = t0();
@@ -874,35 +866,36 @@ fn c_w2_a_candidate_at_the_chains_own_socket_addr_is_walked() {
 
     let (c, _t0) = ladder(&mut b, t, v4(9, 1), &train[0]);
     let x = park(&mut b, t, v4(9, 1), &train[1]);
-    assert_ne!(x, c, "fixture: §6.3 own-bytes-on-consume — a NEW entry");
+    assert_ne!(
+        x, c,
+        "fixture: consuming parks the own bytes as a NEW entry"
+    );
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED §6.4: Ok");
-    assert_eq!(acc.dh, 4, "RATIFIED: es+ss on the candidate, ee+se");
+    assert!(acc.result.is_ok(), "Ok");
+    assert_eq!(acc.dh, 4, "es+ss on the candidate, ee+se");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[1])),
-        "RATIFIED §6.4: the RESP answers #1, not #0"
+        "the RESP answers #1, not #0"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED W8"
+        "the replacement basis"
     );
-    assert!(!b.present(c) && !b.present(x), "RATIFIED W8/W12");
+    assert!(!b.present(c) && !b.present(x), "both ids are gone");
 }
 
-/// **C-W3** — an UNREAD eager-demoted candidate (PROVISIONAL Q2r).
+/// **C-W3** — an UNREAD eager-demoted candidate.
 ///
-/// B has a pending dial to D at v4(9,2), so v4(9,2) is hinted (§6.5 step
-/// 2); A's #1 arriving from there is eagerly read (1 DH at arrival) and
-/// demoted: consumed, Claimed, NOT read by the application. Ordering
-/// assumption (reported): c is laddered BEFORE #1 arrives — read literally
-/// in the contract's listing order #1 would be park-older than c and never
-/// walked, contradicting its own DH 3.
+/// B has a pending dial to D at v4(9,2), so v4(9,2) is hinted; A's #1 arriving from there is
+/// eagerly read (1 DH at arrival) and demoted: consumed, Claimed, NOT read by the application.
+/// c is laddered BEFORE #1 arrives: in the other order #1 would be older
+/// than c by park order and never walked.
 ///
-/// Broken: v1's "unconsumed only" candidate set (fall-back answers #0, DH 2);
-/// a build that sets the READ bit at demotion (same).
+/// Broken: a candidate set of unconsumed entries only (fall-back answers #0,
+/// DH 2); a build that sets the READ bit at demotion (same).
 #[test]
 fn c_w3_an_unread_eager_demoted_candidate_is_walked_provisional_q2r() {
     let t = t0();
@@ -918,29 +911,23 @@ fn c_w3_an_unread_eager_demoted_candidate_is_walked_provisional_q2r() {
 
     let before = b.dhs.get();
     let arrival = b.feed(t, v4(9, 2), &train[1]);
-    assert_eq!(b.dhs.get() - before, 1, "fixture: §6.5 step 3's eager es");
+    assert_eq!(b.dhs.get() - before, 1, "fixture: the eager es");
     let x = arrival.one_intro();
 
     let acc = accept(&mut b, t, c);
-    assert!(
-        acc.result.is_ok(),
-        "PROVISIONAL Q2r: Ok on the demoted candidate"
-    );
-    assert_eq!(
-        acc.dh, 3,
-        "PROVISIONAL Q2r + W13: ss on the cached mid-state (1) + ee/se (2)"
-    );
+    assert!(acc.result.is_ok(), "Ok on the demoted candidate");
+    assert_eq!(acc.dh, 3, "ss on the cached mid-state (1) + ee/se (2)");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[1])),
-        "PROVISIONAL Q2r: the RESP answers the demoted #1"
+        "the RESP answers the demoted #1"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED W8"
+        "the replacement basis"
     );
-    assert!(!b.present(c) && !b.present(x), "RATIFIED W8/W12");
+    assert!(!b.present(c) && !b.present(x), "both ids are gone");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -951,9 +938,10 @@ fn c_w3_an_unread_eager_demoted_candidate_is_walked_provisional_q2r() {
 /// carries a LATER timestamp than t_c by construction (frozen clocks).
 ///
 /// Broken: a build that drops "same static" (Transmit to v4(9,2) answering
-/// Q's index; A's row basis `Some(t_Q)` — identity confusion); v1 (Stale;
-/// Q removed); Q9(a) (ss on Q too: DH 4); a build that caches the walk's
-/// es on Q (`read_identity(Q)` then costs 0).
+/// Q's index; A's row basis `Some(t_Q)` — identity confusion); a walk that
+/// gives up on a neighbour (Stale; Q removed); a walk that pays `ss` on Q
+/// too (DH 4); a build that caches the walk's es on Q (`read_identity(Q)`
+/// then costs 0).
 #[test]
 fn c_n1_a_neighbours_initiation_is_skipped_and_left_parked_provisional_q4b_q9b() {
     let t = t0();
@@ -975,43 +963,33 @@ fn c_n1_a_neighbours_initiation_is_skipped_and_left_parked_provisional_q4b_q9b()
     let qid = park(&mut b, t, v4(9, 2), &msg_q);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED §6.4 same-static rule: Ok");
+    assert!(acc.result.is_ok(), "Ok");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&msg_a)),
-        "RATIFIED §6.4: a candidate proving another static is never admitted"
+        "a candidate proving another static is never admitted"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t_c)),
-        "RATIFIED"
+        "the replacement basis"
     );
-    assert_eq!(
-        b.ep.replacement_basis(q.canonical()),
-        None,
-        "RATIFIED: no row for Q"
-    );
-    assert_eq!(acc.dh, 3, "PROVISIONAL Q9(b): es only on Q (1) + ee/se (2)");
+    assert_eq!(b.ep.replacement_basis(q.canonical()), None, "no row for Q");
+    assert_eq!(acc.dh, 3, "es only on Q (1) + ee/se (2)");
 
-    assert!(
-        b.present(qid),
-        "DECIDED 7.2 + PROVISIONAL Q4(b): Q left parked"
-    );
+    assert!(b.present(qid), "Q left parked");
     let (r, dh) = read(&mut b, t, qid);
     assert_eq!(
-        r.expect("PROVISIONAL Q4(b): Q's Intro reads normally")
-            .as_ref(),
+        r.expect("Q's Intro reads normally").as_ref(),
         q.canonical(),
-        "PROVISIONAL Q4(b)"
+        "the entry reads as the canonical static"
     );
-    assert_eq!(
-        dh, 1,
-        "PROVISIONAL Q4(b): Q was neither consumed nor cached by the walk"
-    );
+    assert_eq!(dh, 1, "Q was neither consumed nor cached by the walk");
 }
 
-/// **C-N2** — a neighbour OLDER than c is never walked (W3's P-order).
-/// Broken: v1 (walks it: DH 3, and it would be consumed or cached).
+/// **C-N2** — a neighbour OLDER than c is never walked.
+/// Broken: a walk that also examines older entries (walks it: DH 3, and it
+/// would be consumed or cached).
 #[test]
 fn c_n2_a_neighbour_older_than_the_chain_is_never_walked_provisional_p_order() {
     let t = t0();
@@ -1024,31 +1002,27 @@ fn c_n2_a_neighbour_older_than_the_chain_is_never_walked_provisional_p_order() {
     let (c, _t_c) = ladder(&mut b, t, v4(9, 1), &msg_a);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED: Ok");
-    assert_eq!(
-        acc.dh, 2,
-        "PROVISIONAL W3 P-order: the older entry costs nothing"
-    );
+    assert!(acc.result.is_ok(), "Ok");
+    assert_eq!(acc.dh, 2, "the older entry costs nothing");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&msg_a)),
-        "RATIFIED"
+        "the RESP answers that index at that source"
     );
     let (r, dh) = read(&mut b, t, qid);
     assert_eq!(
-        r.expect("PROVISIONAL W3: Q untouched").as_ref(),
+        r.expect("Q untouched").as_ref(),
         q.canonical(),
-        "PROVISIONAL W3"
+        "the entry reads as the canonical static"
     );
-    assert_eq!(dh, 1, "PROVISIONAL W3: Q still unread");
+    assert_eq!(dh, 1, "Q still unread");
 }
 
 /// **C-S1** — one spoofed garbage entry newer than c. The garbage is
-/// [`keyless_init`]'s (a valid ephemeral, filler ciphertext), the
-/// construction for which the contract's "fails at es: 1 DH" holds; the
-/// contract names `forged_init`, which fails before any DH (reported).
-/// Broken: v1 (Stale: exhaustion); a build with no fall-back; abeb28d (DH
-/// 2, the garbage left parked).
+/// [`keyless_init`]'s (a valid ephemeral, filler ciphertext): it fails at
+/// `es` for 1 DH. A [`forged_init`] would fail before any DH.
+/// Broken: a walk that goes Stale once the candidates run out; a build with
+/// no fall-back; a build with no walk (DH 2, the garbage left parked).
 #[test]
 fn c_s1_one_spoofed_garbage_entry_does_not_deny_the_accept() {
     let t = t0();
@@ -1061,31 +1035,28 @@ fn c_s1_one_spoofed_garbage_entry_does_not_deny_the_accept() {
     let acc = accept(&mut b, t, c);
     assert!(
         acc.result.is_ok(),
-        "DECIDED 7.1: one rubbish packet can no longer deny an accept"
+        "one rubbish packet can no longer deny an accept"
     );
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&msg1)),
-        "DECIDED 7.1: the fall-back answers the approved chain's own initiation"
+        "the fall-back answers the approved chain's own initiation"
     );
-    assert_eq!(acc.dh, 3, "W13: the garbage fails at es (1) + ee/se (2)");
+    assert_eq!(acc.dh, 3, "the garbage fails at es (1) + ee/se (2)");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t_c)),
-        "RATIFIED W9"
+        "the replacement basis"
     );
-    assert!(
-        !b.present(junk),
-        "PROVISIONAL Q4 (no-claim): the garbage is removed"
-    );
+    assert!(!b.present(junk), "the garbage is removed");
     assert!(
         matches!(b.ep.read_identity(t, junk), Err(IntroError::Expired)),
-        "PROVISIONAL Q3(a): a walk-removed id answers Expired"
+        "a walk-removed id answers Expired"
     );
 }
 
 /// **C-S2** — a mac1-valid entry CLAIMING A with a corrupted tail, newer
-/// than c. Broken: v1 (Stale).
+/// than c. Broken: a walk with no fall-back (Stale).
 #[test]
 fn c_s2_a_corrupted_tail_claiming_the_peer_falls_back() {
     let t = t0();
@@ -1096,22 +1067,19 @@ fn c_s2_a_corrupted_tail_claiming_the_peer_falls_back() {
     let rubbish = park(&mut b, t, v4(9, 2), &forged);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "DECIDED 7.1: Ok via the fall-back");
+    assert!(acc.result.is_ok(), "Ok via the fall-back");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[0])),
-        "DECIDED 7.1: the RESP answers #0"
+        "the RESP answers #0"
     );
-    assert_eq!(acc.dh, 4, "W13: es+ss on the rubbish (2) + ee/se (2)");
+    assert_eq!(acc.dh, 4, "es+ss on the rubbish (2) + ee/se (2)");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t_c)),
-        "RATIFIED W9"
+        "the replacement basis"
     );
-    assert!(
-        !b.present(rubbish),
-        "PROVISIONAL Q4(b): a same-static tail failure is removed"
-    );
+    assert!(!b.present(rubbish), "a same-static tail failure is removed");
 }
 
 /// **C-S3** — C-S1 with the garbage refreshed in place three times from the
@@ -1131,32 +1099,32 @@ fn c_s3_garbage_refreshed_in_place_is_still_one_candidate() {
         let d = b.feed(t, v4(9, 2), &refreshed);
         assert!(
             d.intros().is_empty(),
-            "fixture: RATIFIED §6.3 refresh, no second surfacing"
+            "fixture: a refresh in place surfaces no second intro"
         );
     }
     assert_eq!(
         b.ep.intro_sender_index(junk),
         Some(0x103),
-        "fixture: RATIFIED ruling 71 — the newest bytes"
+        "fixture: the entry holds the newest bytes"
     );
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "DECIDED 7.1: Ok");
-    assert_eq!(acc.dh, 3, "W13: one entry, one es (1) + ee/se (2)");
+    assert!(acc.result.is_ok(), "Ok");
+    assert_eq!(acc.dh, 3, "one entry, one es (1) + ee/se (2)");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&msg1)),
-        "DECIDED 7.1"
+        "the RESP answers that index at that source"
     );
-    assert!(!b.present(junk), "PROVISIONAL Q4 (no-claim): removed");
+    assert!(!b.present(junk), "removed");
 }
 
-/// **C-L1** — the walk's fixed limit of 4 examined entries at a RAISED cap
-/// (PROVISIONAL Q10(b)). Four corrupted-tail entries claiming A park newest;
-/// the genuine #1 is fifth newest and is never walked.
+/// **C-L1** — the walk's fixed limit of 4 examined entries at a RAISED
+/// per-source cap. Four corrupted-tail entries claiming A park newest; the
+/// genuine #1 is fifth newest and is never walked.
 ///
-/// Broken: a cap-bounded walk (Q10(a)): admits #1, Transmit to v4(9,2),
-/// DH 12.
+/// Broken: a walk bounded by the per-source cap instead: it admits #1,
+/// Transmit to v4(9,2), DH 12.
 #[test]
 fn c_l1_the_walk_examines_four_entries_even_at_a_raised_cap_provisional_q10b() {
     let t = t0();
@@ -1177,45 +1145,34 @@ fn c_l1_the_walk_examines_four_entries_even_at_a_raised_cap_provisional_q10b() {
         .collect();
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "DECIDED 7.1: Ok via the fall-back");
+    assert!(acc.result.is_ok(), "Ok via the fall-back");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[0])),
-        "PROVISIONAL Q10(b): #1 is the fifth entry and is not walked; the fall-back answers #0"
+        "#1 is the fifth entry and is not walked; the fall-back answers #0"
     );
-    assert_eq!(
-        acc.dh, 10,
-        "PROVISIONAL Q10(b): 4 × (es+ss) + ee/se — the per-call ceiling"
-    );
+    assert_eq!(acc.dh, 10, "4 × (es+ss) + ee/se — the per-call ceiling");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t_c)),
-        "RATIFIED W9"
+        "the replacement basis"
     );
     for r in &rubbish {
-        assert!(
-            !b.present(*r),
-            "PROVISIONAL Q4(b): each walked rubbish entry is removed"
-        );
+        assert!(!b.present(*r), "each walked rubbish entry is removed");
     }
-    assert!(
-        b.present(genuine),
-        "PROVISIONAL Q10(b): the fifth is untouched"
-    );
+    assert!(b.present(genuine), "the fifth is untouched");
     let (r, dh) = read(&mut b, t, genuine);
-    assert!(
-        r.is_ok() && dh == 1,
-        "PROVISIONAL Q10(b): the fifth is still unread"
-    );
+    assert!(r.is_ok() && dh == 1, "the fifth is still unread");
 }
 
-/// **C-L2** — the default-cap bound with replays and a LIVE None-basis row
-/// (version 1's C4, recast for 7.1). Three captured older msg1s park NEWER
-/// than c: each is walked (same static, valid tail), fails the guard and is
-/// removed; the fall-back on c then meets the LIVE None arm.
+/// **C-L2** — the default-cap bound with replays and a LIVE None-basis row.
+/// Three captured older msg1s park NEWER than c: each is walked (same
+/// static, valid tail), fails the guard and is removed; the fall-back on c
+/// then meets the LIVE None arm.
 ///
-/// Broken: abeb28d (Contested + Stale but DH 0, replays still present); v1
-/// (Stale with NO Contested — exhaustion marked nothing — DH 6).
+/// Broken: a build with no walk (Contested + Stale but DH 0, replays still
+/// present); a walk with no fall-back (Stale with NO Contested, DH 6:
+/// running out of candidates marks nothing).
 #[test]
 fn c_l2_replays_are_walked_and_removed_then_the_fallback_marks_contested() {
     let t = t0();
@@ -1231,59 +1188,51 @@ fn c_l2_replays_are_walked_and_removed_then_the_fallback_marks_contested() {
 
     let capture = Capture::install();
     let acc = accept(&mut b, t, c);
-    assert!(
-        is_stale(&acc),
-        "RATIFIED §6.4 case (3): the LIVE None basis refuses"
-    );
+    assert!(is_stale(&acc), "the LIVE None basis refuses");
     assert_eq!(
         acc.d.contested(),
         vec![live],
-        "RATIFIED ruling 36 + DECIDED 7.1 (W9): the fall-back's admitted c takes the mark, exactly once"
+        "the fall-back's admitted c takes the mark, exactly once"
     );
     assert_eq!(
         acc.dh, 6,
-        "RATIFIED W5e/W5f: three replays × (es+ss); the arm refuses before ee/se"
+        "three replays × (es+ss); the arm refuses before ee/se"
     );
     for r in &replays {
-        assert!(
-            !b.present(*r),
-            "PROVISIONAL Q4(b): a replay failing the guard is removed"
-        );
+        assert!(!b.present(*r), "a replay failing the guard is removed");
     }
-    assert!(!b.present(c), "RATIFIED W12: c is disposed of");
+    assert!(!b.present(c), "c is disposed of");
     assert_eq!(
         b.ep.greatest(a.canonical()),
         before_ladder,
-        "RATIFIED §6.4 revert-on-Stale: greatest(A) back to its pre-ladder value"
+        "greatest(A) back to its pre-ladder value"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(None),
-        "RATIFIED: the LIVE connection is untouched"
+        "the LIVE connection is untouched"
     );
     assert!(
         acc.d.replaced().is_empty() && acc.d.transmits().is_empty(),
-        "RATIFIED: nothing replaced, nothing sent"
+        "nothing replaced, nothing sent"
     );
     let replays_traced = capture
         .with_target("slither::policy")
         .iter()
         .filter(|e| e.field("event") == Some("guard_replay"))
         .count();
-    assert_eq!(
-        replays_traced, 3,
-        "RATIFIED §18.2 (W5f): one guard_replay per walked replay"
-    );
+    assert_eq!(replays_traced, 3, "one guard_replay per walked replay");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Read entries (DECIDED 7.3)
+// Read entries
 // ═══════════════════════════════════════════════════════════════════════
 
 /// **C-R1** — a newer READ Proven entry makes the older handle Stale.
 ///
-/// Broken: abeb28d (accept #0 Ok answering #0 — the Ok-but-dead); v1
-/// (Stale, but greatest(A) == None — attack A7).
+/// Broken: a build with no walk (accept #0 is Ok and answers #0, though the
+/// peer has moved on); a Stale that wipes A's guard record (greatest(A) ==
+/// None).
 #[test]
 fn c_r1_a_newer_read_proven_entry_makes_the_older_handle_stale() {
     let t = t0();
@@ -1293,43 +1242,34 @@ fn c_r1_a_newer_read_proven_entry_makes_the_older_handle_stale() {
     let (n, t1) = ladder(&mut b, t, v4(9, 2), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(is_stale(&acc), "DECIDED 7.3: the older handle is Stale");
-    assert_eq!(
-        acc.dh, 0,
-        "DECIDED 7.3 (W2): a READ Proven entry counts at 0 DH"
-    );
-    assert!(acc.d.transmits().is_empty(), "DECIDED 7.3: nothing sent");
-    assert!(
-        acc.d.contested().is_empty(),
-        "DECIDED 7.3 (W2): nothing marked"
-    );
-    assert!(
-        b.present(n) && !b.present(c),
-        "DECIDED 7.3: #1 kept, c disposed of"
-    );
+    assert!(is_stale(&acc), "the older handle is Stale");
+    assert_eq!(acc.dh, 0, "a READ Proven entry counts at 0 DH");
+    assert!(acc.d.transmits().is_empty(), "nothing sent");
+    assert!(acc.d.contested().is_empty(), "nothing marked");
+    assert!(b.present(n) && !b.present(c), "#1 kept, c disposed of");
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t1), 1, 1),
-        "PROVISIONAL Q12(a): #1's provisional record stands under its own pin"
+        "#1's provisional record stands under its own pin"
     );
 
     let acc = accept(&mut b, t, n);
-    assert!(acc.result.is_ok(), "DECIDED 7.3: the newer handle accepts");
-    assert_eq!(acc.dh, 2, "RATIFIED: fast path");
+    assert!(acc.result.is_ok(), "the newer handle accepts");
+    assert_eq!(acc.dh, 2, "fast path");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[1])),
-        "RATIFIED"
+        "the RESP answers that index at that source"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED"
+        "the replacement basis"
     );
 }
 
 /// **C-R2** — a newer READ entry that is only Claimed and GENUINE is
-/// verified (fresh es + ss), then denies (PROVISIONAL Q13(a)).
+/// verified (fresh es + ss), then denies.
 ///
 /// Broken: a build counting Proven only (Ok, answering #0 — dead); a
 /// verification that consumes #1's mid-state (authenticate(#1) fails or
@@ -1346,42 +1286,33 @@ fn c_r2_a_newer_read_claimed_genuine_entry_is_verified_then_denies_provisional_q
     r.expect("fixture: #1 reads");
 
     let acc = accept(&mut b, t, c);
-    assert!(
-        is_stale(&acc),
-        "PROVISIONAL Q13(a): a verified READ Claimed entry denies"
-    );
-    assert_eq!(
-        acc.dh, 2,
-        "PROVISIONAL Q13(a): the verification's fresh es + ss"
-    );
-    assert!(acc.d.transmits().is_empty(), "PROVISIONAL Q13(a)");
+    assert!(is_stale(&acc), "a verified READ Claimed entry denies");
+    assert_eq!(acc.dh, 2, "the verification's fresh es + ss");
+    assert!(acc.d.transmits().is_empty(), "no transmit");
     assert_eq!(
         snap(&b, a.canonical()),
         g(pre, 1, 0),
-        "PROVISIONAL Q12(a)/Q13(a): c reverted, W2 recorded nothing; #1's Claimed pin remains"
+        "c reverted, the newer-read check recorded nothing; #1's Claimed pin remains"
     );
 
     let (r, dh) = authenticate(&mut b, t, n);
-    let (_pk, t1) = r.expect("PROVISIONAL Q13(a): W2 left #1's own mid-state intact");
-    assert_eq!(
-        dh, 1,
-        "PROVISIONAL Q13(a): authenticate(#1) pays only its own ss"
-    );
+    let (_pk, t1) = r.expect("the newer-read check left #1's own mid-state intact");
+    assert_eq!(dh, 1, "authenticate(#1) pays only its own ss");
     let acc = accept(&mut b, t, n);
-    assert!(acc.result.is_ok(), "DECIDED 7.3: the newer handle accepts");
+    assert!(acc.result.is_ok(), "the newer handle accepts");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED"
+        "the replacement basis"
     );
 }
 
 /// **C-R2b** — a newer READ entry that is only Claimed and is RUBBISH
-/// (attack 2, B1) cannot deny the accept (PROVISIONAL Q13(a)).
+/// cannot deny the accept.
 ///
-/// Broken: the unverified "Claimed or Proven" count (Stale, DH 0, #0 gone —
-/// the B1 regression); abeb28d gives Ok with DH 2 (separated by the DH
-/// figure only: the verification's price).
+/// Broken: the unverified "Claimed or Proven" count (Stale, DH 0, #0 gone:
+/// one rubbish packet denies the accept); a build with no walk gives Ok
+/// with DH 2 (separated by the DH figure only: the verification's price).
 #[test]
 fn c_r2b_a_newer_read_claimed_rubbish_entry_cannot_deny_provisional_q13a() {
     let t = t0();
@@ -1398,34 +1329,27 @@ fn c_r2b_a_newer_read_claimed_rubbish_entry_cannot_deny_provisional_q13a() {
     );
 
     let acc = accept(&mut b, t, c);
-    assert!(
-        acc.result.is_ok(),
-        "DECIDED 7.1 + PROVISIONAL Q13(a): an unverifiable claim cannot deny"
-    );
+    assert!(acc.result.is_ok(), "an unverifiable claim cannot deny");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[0])),
-        "DECIDED 7.1"
+        "the RESP answers that index at that source"
     );
-    assert_eq!(
-        acc.dh, 4,
-        "PROVISIONAL Q13(a): verification (2) + ee/se (2)"
-    );
+    assert_eq!(acc.dh, 4, "verification (2) + ee/se (2)");
     assert!(
         b.present(y),
-        "PROVISIONAL Q13(a): W2 never removes a READ entry"
+        "the newer-read check never removes a READ entry"
     );
     let (r, dh) = authenticate(&mut b, t, y);
     assert!(
         matches!(r, Err(AuthError::HandshakeFailed)),
-        "PROVISIONAL Q13(a): the rubbish is still Claimed and fails its own ss"
+        "the rubbish is still Claimed and fails its own ss"
     );
-    assert_eq!(dh, 1, "PROVISIONAL Q13(a): its own mid-state was intact");
+    assert_eq!(dh, 1, "its own mid-state was intact");
 }
 
-/// **C-R3** — a newer READ Proven entry from ANOTHER source key counts
-/// (PROVISIONAL Q13(c)). Broken: a source-restricted check (fall-back
-/// answers #0: dead).
+/// **C-R3** — a newer READ Proven entry from ANOTHER source key counts.
+/// Broken: a source-restricted check (fall-back answers #0: dead).
 #[test]
 fn c_r3_a_newer_read_entry_from_another_source_key_counts_provisional_q13c() {
     let t = t0();
@@ -1435,19 +1359,19 @@ fn c_r3_a_newer_read_entry_from_another_source_key_counts_provisional_q13c() {
     let (n, t1) = ladder(&mut b, t, v4(10, 1), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(is_stale(&acc), "PROVISIONAL Q13(c): any source counts");
-    assert_eq!(acc.dh, 0, "DECIDED 7.3: a Proven entry at 0 DH");
-    assert!(acc.d.transmits().is_empty(), "PROVISIONAL Q13(c)");
-    assert!(b.present(n), "DECIDED 7.3");
+    assert!(is_stale(&acc), "any source counts");
+    assert_eq!(acc.dh, 0, "a Proven entry at 0 DH");
+    assert!(acc.d.transmits().is_empty(), "no transmit");
+    assert!(b.present(n), "the other entry is kept");
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t1), 1, 1),
-        "PROVISIONAL Q12(a)"
+        "the guard record"
     );
 }
 
-/// **C-R4** — the read check runs BEFORE the walk (PROVISIONAL Q13(b)).
-/// Broken: the brief's walk-first order (Ok on #2, DH 4).
+/// **C-R4** — the read check runs BEFORE the walk.
+/// Broken: running the walk before the read check (Ok on #2, DH 4).
 #[test]
 fn c_r4_the_read_check_runs_before_the_walk_provisional_q13b() {
     let t = t0();
@@ -1458,26 +1382,23 @@ fn c_r4_the_read_check_runs_before_the_walk_provisional_q13b() {
     let n2 = park(&mut b, t, v4(9, 3), &train[2]);
 
     let acc = accept(&mut b, t, c);
-    assert!(is_stale(&acc), "PROVISIONAL Q13(b): W2 fires first");
-    assert_eq!(acc.dh, 0, "PROVISIONAL Q13(b): no walk was run");
-    assert!(acc.d.transmits().is_empty(), "PROVISIONAL Q13(b)");
+    assert!(is_stale(&acc), "the newer-read check fires first");
+    assert_eq!(acc.dh, 0, "no walk was run");
+    assert!(acc.d.transmits().is_empty(), "no transmit");
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t1), 1, 1),
-        "PROVISIONAL Q12(a)"
+        "the guard record"
     );
     let (r, dh) = read(&mut b, t, n2);
-    assert!(
-        r.is_ok() && dh == 1,
-        "PROVISIONAL Q13(b): #2 untouched and unread"
-    );
+    assert!(r.is_ok() && dh == 1, "#2 untouched and unread");
 }
 
-/// **C-R5** — the READ bit on the ruling-75 route (attack 2, T2): #1 is
+/// **C-R5** — the READ bit on the authenticate route: #1 is
 /// `authenticate()`d WITHOUT a prior `read_identity()`.
 /// Broken: a build that sets READ only in `read_identity()` (#1 is an
-/// UNREAD Proven entry in U: W5a0's debug_assert fires; in release the walk
-/// mishandles it).
+/// UNREAD Proven entry among the candidates: the walk's `debug_assert` that
+/// a Proven entry is READ fires; in release the walk mishandles it).
 #[test]
 fn c_r5_authenticate_without_read_identity_marks_the_entry_read() {
     let t = t0();
@@ -1486,35 +1407,28 @@ fn c_r5_authenticate_without_read_identity_marks_the_entry_read() {
     let (c, _t0) = ladder(&mut b, t, v4(9, 1), &train[0]);
     let n = park(&mut b, t, v4(9, 2), &train[1]);
     let (r, dh) = authenticate(&mut b, t, n);
-    let (_pk, t1) = r.expect("fixture: ruling 75 — authenticate drives the es itself");
-    assert_eq!(dh, 2, "fixture: RATIFIED ruling 75 — es + ss");
+    let (_pk, t1) = r.expect("fixture: authenticate drives the es itself");
+    assert_eq!(dh, 2, "fixture: es + ss");
 
     let acc = accept(&mut b, t, c);
-    assert!(
-        is_stale(&acc),
-        "DECIDED 7.3 (D2): #1 is READ, Proven, newer"
-    );
-    assert_eq!(acc.dh, 0, "DECIDED 7.3: 0 DH");
-    assert!(acc.d.transmits().is_empty(), "DECIDED 7.3");
+    assert!(is_stale(&acc), "#1 is READ, Proven, newer");
+    assert_eq!(acc.dh, 0, "0 DH");
+    assert!(acc.d.transmits().is_empty(), "no transmit");
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t1), 1, 1),
-        "PROVISIONAL Q12(a)"
+        "the guard record"
     );
 }
 
 /// **C-P1** — no admitted candidate is older than a READ same-static entry
-/// (the p0/p1/p0 rebind, attack H4). #1 parks unread at v4(9,2); #2 arrives
-/// at c's own SocketAddr (a new entry) and is READ.
+/// (a rebind from one address to another and back). #1 parks unread at
+/// v4(9,2); #2 arrives at c's own SocketAddr (a new entry) and is READ.
 ///
-/// **Contract conflict, reported:** C-P1 says "accept #0: Stale (W2), DH 0"
-/// while #2 is only read (it is authenticated only afterwards). W2 and W13
-/// price a READ Claimed entry's verification at 2 DH ("one newer READ
-/// Claimed entry that is genuine (W2 verifies, Stale): 2"). This test
-/// follows W2/W13 — the derivation the figure should come from — and asserts
-/// 2.
+/// #2 is only read, not yet authenticated, so it is READ Claimed. The
+/// newer-read check verifies it at 2 DH and then denies: Stale.
 ///
-/// Broken: v1 (admits #1: Transmit answering #1's retired index).
+/// Broken: a walk that admits #1 (Transmit answering #1's retired index).
 #[test]
 fn c_p1_no_candidate_older_than_a_read_same_static_entry_is_admitted() {
     let t = t0();
@@ -1527,46 +1441,33 @@ fn c_p1_no_candidate_older_than_a_read_same_static_entry_is_admitted() {
     r.expect("fixture: #2 reads");
 
     let acc = accept(&mut b, t, c);
-    assert!(
-        is_stale(&acc),
-        "DECIDED 7.3 + PROVISIONAL Q13(a): #2 verifies and denies"
-    );
-    assert_eq!(
-        acc.dh, 2,
-        "PROVISIONAL Q13(a) (W2/W13): #2 is READ Claimed, verified at 2 DH \
-         (the contract's C-P1 text says 0 — reported conflict)"
-    );
-    assert!(
-        acc.d.transmits().is_empty(),
-        "DECIDED 7.3: never #1's retired index"
-    );
-    assert!(b.present(n1), "PROVISIONAL W3: #1 untouched");
+    assert!(is_stale(&acc), "#2 verifies and denies");
+    assert_eq!(acc.dh, 2, "#2 is READ Claimed, verified at 2 DH");
+    assert!(acc.d.transmits().is_empty(), "never #1's retired index");
+    assert!(b.present(n1), "#1 untouched");
 
     let (r, dh) = authenticate(&mut b, t, n2);
     let (_pk, t2) = r.expect("fixture: #2 authenticates");
-    assert_eq!(dh, 1, "PROVISIONAL Q13(a): #2's own mid-state intact");
+    assert_eq!(dh, 1, "#2's own mid-state intact");
     let acc = accept(&mut b, t, n2);
-    assert!(acc.result.is_ok(), "DECIDED 7.3: the newest handle accepts");
-    assert_eq!(
-        acc.dh, 2,
-        "PROVISIONAL W3: #1 is older than #2 and never walked"
-    );
+    assert!(acc.result.is_ok(), "the newest handle accepts");
+    assert_eq!(acc.dh, 2, "#1 is older than #2 and never walked");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[2])),
-        "RATIFIED: #2's own index"
+        "#2's own index"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t2)),
-        "RATIFIED"
+        "the replacement basis"
     );
     let (r, dh) = read(&mut b, t, n1);
-    assert!(r.is_ok() && dh == 1, "PROVISIONAL W3: #1 still unread");
+    assert!(r.is_ok() && dh == 1, "#1 still unread");
 }
 
 /// **C-P2** — a READ Proven entry from A, OLDER than c by park order but
-/// with a GREATER timestamp, counts (PROVISIONAL Q13(d), attack 2 P7).
+/// with a GREATER timestamp, counts.
 /// Broken: a park-order-only check (Ok answering #1, superseded by #2:
 /// dead).
 #[test]
@@ -1581,19 +1482,13 @@ fn c_p2_a_read_proven_entry_with_a_greater_timestamp_counts_provisional_q13d() {
     assert!(t2 > t1, "fixture: by construction");
 
     let acc = accept(&mut b, t, c);
-    assert!(
-        is_stale(&acc),
-        "PROVISIONAL Q13(d): the greater timestamp counts"
-    );
-    assert_eq!(
-        acc.dh, 0,
-        "PROVISIONAL Q13(d): free — d's timestamp is known"
-    );
-    assert!(acc.d.transmits().is_empty(), "PROVISIONAL Q13(d)");
+    assert!(is_stale(&acc), "the greater timestamp counts");
+    assert_eq!(acc.dh, 0, "free — d's timestamp is known");
+    assert!(acc.d.transmits().is_empty(), "no transmit");
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t2), 1, 1),
-        "PROVISIONAL Q12(a)"
+        "the guard record"
     );
 }
 
@@ -1602,7 +1497,7 @@ fn c_p2_a_read_proven_entry_with_a_greater_timestamp_counts_provisional_q13d() {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// **C-D1** — same-SocketAddr reorder: the residual, pinned so that a
-/// change to it needs a ruling. #2 parks a new entry E at c's SocketAddr;
+/// change to it is a deliberate decision. #2 parks a new entry E at c's SocketAddr;
 /// the DELAYED #1 then overwrites E in place.
 /// Broken: a build that cached sender_index at park.
 #[test]
@@ -1616,32 +1511,31 @@ fn c_d1_a_same_socket_addr_reorder_answers_the_overwritten_bytes_residual() {
     let d = b.feed(t, v4(9, 1), &train[1]);
     assert!(
         d.intros().is_empty(),
-        "fixture: RATIFIED §6.3 in-place refresh"
+        "fixture: a refresh in place surfaces no second intro"
     );
     assert_eq!(
         b.ep.intro_sender_index(e),
         Some(init_sender_index(&train[1])),
-        "fixture: RATIFIED ruling 71"
+        "fixture: the entry holds the refreshed bytes"
     );
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED §6.4: Ok");
-    // RESIDUAL (Part 7, A2): the dedup overwrite discarded #2.
+    assert!(acc.result.is_ok(), "Ok");
+    // Known limit: the in-place overwrite discarded #2.
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[1])),
-        "RESIDUAL (Part 7, A2): E's CURRENT bytes are #1's (ruling 71)"
+        "E's current bytes are #1's"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RESIDUAL (Part 7, A2)"
+        "the replacement basis"
     );
 }
 
 /// **C-D2** — cross-address reorder: the newest PARKED candidate is
-/// admitted first (PROVISIONAL Q15). The greatest-timestamp alternative
-/// would answer #2.
+/// admitted first. Admitting the greatest timestamp instead would answer #2.
 #[test]
 fn c_d2_a_cross_address_reorder_admits_the_newest_parked_provisional_q15() {
     let t = t0();
@@ -1653,29 +1547,27 @@ fn c_d2_a_cross_address_reorder_admits_the_newest_parked_provisional_q15() {
     let n1 = park(&mut b, t, v4(9, 2), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED: Ok");
+    assert!(acc.result.is_ok(), "Ok");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[1])),
-        "PROVISIONAL Q15 (W5h first admitted, Q11(a) park order): #1 parked newest"
+        "#1 parked newest"
     );
-    assert_eq!(acc.dh, 4, "PROVISIONAL Q15: only #1 examined");
+    assert_eq!(acc.dh, 4, "only #1 examined");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED W8"
+        "the replacement basis"
     );
-    assert!(!b.present(n1), "RATIFIED W8");
+    assert!(!b.present(n1), "#1's entry is consumed");
     let (r, dh) = read(&mut b, t, n2);
-    assert!(
-        r.is_ok() && dh == 1,
-        "RATIFIED W5h: #2 untouched and unread"
-    );
+    assert!(r.is_ok() && dh == 1, "#2 untouched and unread");
 }
 
-/// **C-D3** — the passive copier (attack 2, N1): A's genuine #1 parks at
-/// v4(9,2), then the SAME bytes arrive from v4(9,7). Under first-admitted
-/// the copier wins. Pins the residual so a change needs the Q15 answer.
+/// **C-D3** — the passive copier: A's genuine #1 parks at v4(9,2), then the
+/// SAME bytes arrive from v4(9,7). The copier parks newest, so it is
+/// admitted first and wins. This pins that limit: a change to it is a
+/// deliberate decision.
 #[test]
 fn c_d3_a_passive_copier_parked_newest_is_admitted_provisional_q15() {
     let t = t0();
@@ -1686,18 +1578,15 @@ fn c_d3_a_passive_copier_parked_newest_is_admitted_provisional_q15() {
     let copy = park(&mut b, t, v4(9, 7), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED: Ok");
-    // PROVISIONAL Q15: the copier wins.
+    assert!(acc.result.is_ok(), "Ok");
+    // The copier wins.
     assert_eq!(
         answered(&acc.d),
         (v4(9, 7), init_sender_index(&train[1])),
-        "PROVISIONAL Q15: the copier wins (first admitted, newest park)"
+        "the copier wins (first admitted, newest park)"
     );
-    assert!(!b.present(copy), "RATIFIED W8");
-    assert!(
-        b.present(genuine),
-        "PROVISIONAL Q15 / W5h: the genuine entry untouched"
-    );
+    assert!(!b.present(copy), "the copier's entry is consumed");
+    assert!(b.present(genuine), "the genuine entry untouched");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1705,10 +1594,9 @@ fn c_d3_a_passive_copier_parked_newest_is_admitted_provisional_q15() {
 // ═══════════════════════════════════════════════════════════════════════
 
 /// **C-B1(a)** — the fall-back against a LIVE `Some` basis NEWER than c: a
-/// newer chain D was accepted after c authenticated. Replaces version 1's
-/// C9, which relied on the guard defect.
-/// Broken: abeb28d (the absolute revert of c leaves greatest None under D's
-/// live connection).
+/// newer chain D was accepted after c authenticated.
+/// Broken: a build whose revert of c is absolute (it leaves greatest None
+/// under D's live connection).
 #[test]
 fn c_b1a_fallback_against_a_newer_live_some_basis_keeps_the_newer_record() {
     let t = t0();
@@ -1719,27 +1607,24 @@ fn c_b1a_fallback_against_a_newer_live_some_basis_keeps_the_newer_record() {
     assert!(accept(&mut b, t, dd).result.is_ok(), "fixture: D accepts");
 
     let acc = accept(&mut b, t, c);
-    assert!(is_stale(&acc), "RATIFIED §6.4 case (3): t_c ≤ the basis");
-    assert!(
-        acc.d.contested().is_empty(),
-        "RATIFIED: a Some basis marks nothing"
-    );
-    assert_eq!(acc.dh, 0, "RATIFIED: the arm refuses before ee/se");
+    assert!(is_stale(&acc), "t_c ≤ the basis");
+    assert!(acc.d.contested().is_empty(), "a Some basis marks nothing");
+    assert_eq!(acc.dh, 0, "the arm refuses before ee/se");
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t_d), 1, 0),
-        "PROVISIONAL Q12(a): c's revert does not erase D's committed record"
+        "c's revert does not erase D's committed record"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t_d)),
-        "RATIFIED"
+        "the replacement basis"
     );
 }
 
 /// **C-B1(c)** — the fall-back's PENDING arms, both sides, with one garbage
-/// candidate so the walk runs and falls back (W9, not W4). As abeb28d's
-/// existing PENDING tests, plus the guard.
+/// candidate, so the walk runs and falls back to c. Like the existing
+/// PENDING tests, plus the guard.
 /// Broken: a build whose fall-back skips the PENDING arms; one that leaves
 /// c's record outstanding on the winner side.
 #[test]
@@ -1754,45 +1639,43 @@ fn c_b1c_fallback_pending_arms_lose_installs_and_win_keeps_cs_record() {
         let junk = park(&mut b, t, v4(9, 2), &garbage);
 
         let acc = accept(&mut b, t, c);
-        assert!(
-            !b.present(junk),
-            "PROVISIONAL Q4 (no-claim): garbage removed"
-        );
+        assert!(!b.present(junk), "garbage removed");
         if b_wins {
-            assert!(is_stale(&acc), "RATIFIED §6.4 case (4): we win");
-            assert!(acc.d.failures().is_empty(), "RATIFIED: the pending stays");
-            assert_eq!(acc.dh, 1, "W13: the garbage's es only");
+            assert!(is_stale(&acc), "we win");
+            assert!(acc.d.failures().is_empty(), "the pending stays");
+            assert_eq!(acc.dh, 1, "the garbage's es only");
             assert_eq!(
                 snap(&b, a.canonical()),
                 g(Some(t_c), 1, 0),
-                "RATIFIED §6.4 exception + PROVISIONAL Q12(a): c's winner-side record committed"
+                "c's winner-side record committed"
             );
         } else {
-            assert!(acc.result.is_ok(), "RATIFIED §6.4: we lose and install");
+            assert!(acc.result.is_ok(), "we lose and install");
             assert_eq!(
                 acc.d.failures(),
                 vec![(dial, ConnectError::AlreadyConnected)],
-                "RATIFIED §6.4: the pending is cancelled"
+                "the pending is cancelled"
             );
-            assert_eq!(acc.dh, 3, "W13: garbage es (1) + ee/se (2)");
+            assert_eq!(acc.dh, 3, "garbage es (1) + ee/se (2)");
             assert_eq!(
                 answered(&acc.d),
                 (v4(9, 1), init_sender_index(&msg1)),
-                "DECIDED 7.1"
+                "the RESP answers that index at that source"
             );
             assert_eq!(
                 snap(&b, a.canonical()),
                 g(Some(t_c), 1, 0),
-                "RATIFIED + PROVISIONAL Q12(a): c's record committed"
+                "c's record committed"
             );
         }
     }
 }
 
 /// **C-B2(a)** — a candidate's admission replaces a LIVE `Some`-basis
-/// connection (version 1's C8): `Replaced` before the Transmit, in one
-/// drain; the new basis is the candidate's.
-/// Broken: abeb28d (replaces with c: basis `Some(t1)` of c, RESP to #0);
+/// connection: `Replaced` before the Transmit, in one drain; the new basis
+/// is the candidate's.
+/// Broken: a build with no walk (replaces with c: basis `Some(t1)` of c,
+/// RESP to #0);
 /// a build that emits the Transmit before `Replaced`.
 #[test]
 fn c_b2a_a_candidate_replaces_a_live_some_basis_connection() {
@@ -1809,15 +1692,8 @@ fn c_b2a_a_candidate_replaces_a_live_some_basis_connection() {
     let _x = park(&mut b, t, v4(9, 2), &train[2]);
 
     let acc = accept(&mut b, t, c);
-    assert!(
-        acc.result.is_ok(),
-        "RATIFIED §6.4 LIVE Some(t0), t_X > t0: replacement"
-    );
-    assert_eq!(
-        acc.d.replaced(),
-        vec![old],
-        "RATIFIED §5.4: Replaced fires at the install"
-    );
+    assert!(acc.result.is_ok(), "replacement");
+    assert_eq!(acc.d.replaced(), vec![old], "Replaced fires at the install");
     let replaced_at = acc
         .d
         .position(|o| matches!(o, EndpointOutput::Replaced(_)))
@@ -1825,28 +1701,26 @@ fn c_b2a_a_candidate_replaces_a_live_some_basis_connection() {
     let sent_at = acc
         .d
         .position(|o| matches!(o, EndpointOutput::Transmit(_)))
-        .expect("RATIFIED: msg2 sent");
-    assert!(
-        replaced_at < sent_at,
-        "RATIFIED §16.4: Replaced before the Transmit"
-    );
+        .expect("msg2 sent");
+    assert!(replaced_at < sent_at, "Replaced before the Transmit");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[2])),
-        "RATIFIED W8"
+        "the RESP answers that index at that source"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t2)),
-        "RATIFIED W8"
+        "the replacement basis"
     );
-    assert_eq!(acc.dh, 4, "RATIFIED");
+    assert_eq!(acc.dh, 4, "the candidate's es+ss plus ee+se");
 }
 
-/// **C-B2(b)** — a candidate admitted against a LIVE `None` basis
-/// (version 1's C10): exactly one Contested; both ids gone; greatest back.
-/// Broken: abeb28d (the mark is taken on c with DH 0, candidate present);
-/// a build that takes the mark twice (once for X, once for a fall-back to c).
+/// **C-B2(b)** — a candidate admitted against a LIVE `None` basis: exactly
+/// one Contested; both ids gone; greatest back.
+/// Broken: a build with no walk (the mark is taken on c with DH 0, candidate
+/// present); a build that takes the mark twice (once for X, once for a
+/// fall-back to c).
 #[test]
 fn c_b2b_a_candidate_refused_by_a_live_none_basis_marks_contested_once() {
     let t = t0();
@@ -1858,30 +1732,20 @@ fn c_b2b_a_candidate_refused_by_a_live_none_basis_marks_contested_once() {
     let x = park(&mut b, t, v4(9, 2), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(is_stale(&acc), "RATIFIED §6.4 case (3)");
-    assert_eq!(
-        acc.d.contested(),
-        vec![live],
-        "RATIFIED ruling 36/177: exactly one mark"
-    );
-    assert_eq!(
-        acc.dh, 2,
-        "RATIFIED: X's es+ss; the arm refuses before ee/se"
-    );
-    assert!(
-        !b.present(c) && !b.present(x),
-        "RATIFIED W10/W12: both ids gone"
-    );
+    assert!(is_stale(&acc), "the handle is stale");
+    assert_eq!(acc.d.contested(), vec![live], "exactly one mark");
+    assert_eq!(acc.dh, 2, "X's es+ss; the arm refuses before ee/se");
+    assert!(!b.present(c) && !b.present(x), "both ids gone");
     assert_eq!(
         snap(&b, a.canonical()),
         g(pre, 0, 0),
-        "RATIFIED revert + PROVISIONAL Q12(a)"
+        "the guard record reverts"
     );
 }
 
-/// **C-B2(c)** — PENDING, we lose, after a re-home (version 1's C11): the
-/// pending is cancelled and the install answers the candidate.
-/// Broken: abeb28d (installs answering #0).
+/// **C-B2(c)** — PENDING, we lose, after a re-home: the pending is
+/// cancelled and the install answers the candidate.
+/// Broken: a build with no walk (installs answering #0).
 #[test]
 fn c_b2c_pending_lose_after_a_rehome_cancels_the_dial_and_installs_the_candidate() {
     let t = t0();
@@ -1893,33 +1757,33 @@ fn c_b2c_pending_lose_after_a_rehome_cancels_the_dial_and_installs_the_candidate
     let _x = park(&mut b, t, v4(9, 2), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED §6.4: we lose and install");
+    assert!(acc.result.is_ok(), "we lose and install");
     assert_eq!(
         acc.d.failures(),
         vec![(dial, ConnectError::AlreadyConnected)],
-        "RATIFIED §6.4: the pending is cancelled"
+        "the pending is cancelled"
     );
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[1])),
-        "RATIFIED W8"
+        "the RESP answers that index at that source"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED W8"
+        "the replacement basis"
     );
-    assert!(b.ep.hints().is_empty(), "RATIFIED §16.1: the dial is gone");
-    assert_eq!(acc.dh, 4, "RATIFIED");
+    assert!(b.ep.hints().is_empty(), "the dial is gone");
+    assert_eq!(acc.dh, 4, "DH count");
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t1), 1, 0),
-        "PROVISIONAL Q12(a)"
+        "the guard record"
     );
 }
 
-/// **C-B2(d)** — PENDING, we win, after a re-home (version 1's C12): Stale;
-/// the pending stays; the winner-side record is the CANDIDATE's.
+/// **C-B2(d)** — PENDING, we win, after a re-home: Stale; the pending
+/// stays; the winner-side record is the CANDIDATE's.
 /// Broken: a winner record taken from c (greatest t0); c's absolute revert
 /// run after the candidate's commit (greatest None).
 #[test]
@@ -1933,28 +1797,24 @@ fn c_b2d_pending_win_after_a_rehome_commits_the_candidates_record() {
     let x = park(&mut b, t, v4(9, 2), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(is_stale(&acc), "RATIFIED §6.4 case (4)");
-    assert!(acc.d.failures().is_empty(), "RATIFIED: the pending stays");
-    assert_eq!(b.ep.hints(), vec![a.addr], "RATIFIED: still dialling A");
-    assert_eq!(acc.dh, 2, "RATIFIED: X's es+ss; no ee/se");
-    assert_ne!(
-        b.ep.greatest(a.canonical()),
-        Some(t0_),
-        "RATIFIED W10: not c's record"
-    );
+    assert!(is_stale(&acc), "the handle is stale");
+    assert!(acc.d.failures().is_empty(), "the pending stays");
+    assert_eq!(b.ep.hints(), vec![a.addr], "still dialling A");
+    assert_eq!(acc.dh, 2, "X's es+ss; no ee/se");
+    assert_ne!(b.ep.greatest(a.canonical()), Some(t0_), "not c's record");
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t1), 1, 0),
-        "RATIFIED W10 + PROVISIONAL Q12(a): X's winner-side record committed, c's reverted"
+        "X's winner-side record committed, c's reverted"
     );
-    assert!(!b.present(c) && !b.present(x), "RATIFIED W10");
+    assert!(!b.present(c) && !b.present(x), "both ids are gone");
 }
 
-/// **C-G1** — the guard fix alone (Part 3, PROVISIONAL Q12(a)): two chains
-/// for one static, rejected in either order, with an EMPTY guard.
-/// Broken: abeb28d (None after the FIRST reject — the previous = None wipe
-/// of t2); the conditional-revert shape (G6: Some(t1) after the second in
-/// the forward order).
+/// **C-G1** — the guard on its own: two chains for one static, rejected in
+/// either order, with an EMPTY guard.
+/// Broken: a revert that restores the saved previous value (None after the
+/// FIRST reject: it wipes t2); a conditional revert (Some(t1) after the
+/// second in the forward order).
 #[test]
 fn c_g1_reject_of_one_of_two_chains_keeps_the_others_record_provisional_q12a() {
     for forward in [true, false] {
@@ -1966,7 +1826,7 @@ fn c_g1_reject_of_one_of_two_chains_keeps_the_others_record_provisional_q12a() {
         assert_eq!(
             snap(&b, a.canonical()),
             g(Some(t2), 2, 2),
-            "PROVISIONAL Q12(a)"
+            "the guard record"
         );
 
         let (first, second, survivor) = if forward { (c1, c2, t2) } else { (c2, c1, t1) };
@@ -1975,23 +1835,23 @@ fn c_g1_reject_of_one_of_two_chains_keeps_the_others_record_provisional_q12a() {
         assert_eq!(
             snap(&b, a.canonical()),
             g(Some(survivor), 1, 1),
-            "PROVISIONAL Q12(a) G1 (forward = {forward}): the surviving chain's record stands"
+            "forward = {forward}: the surviving chain's record stands"
         );
         b.ep.reject(t, second);
         let _ = b.drain();
         assert_eq!(
             snap(&b, a.canonical()),
             g(None, 0, 0),
-            "PROVISIONAL Q12(a) G1/G3 (forward = {forward}): no record, entry gone"
+            "forward = {forward}: no record, entry gone"
         );
     }
 }
 
-/// **C-G1(b)** — with a LIVE pin (the case where abeb28d DOES restore an
-/// orphan, G0).
-/// Broken: abeb28d (Some(t0) after the first — t2 erased; Some(t1) after
-/// the second — an orphan of a rejected chain); the conditional-revert
-/// shape (Some(t1) after the second).
+/// **C-G1(b)** — with a LIVE pin (the case where restoring the saved
+/// previous value DOES bring back an orphan).
+/// Broken: a revert that restores the saved previous value (Some(t0) after
+/// the first: t2 erased; Some(t1) after the second: an orphan of a rejected
+/// chain); a conditional revert (Some(t1) after the second).
 #[test]
 fn c_g1b_with_a_live_pin_a_rejected_chains_record_is_never_restored_provisional_q12a() {
     let t = t0();
@@ -2010,22 +1870,23 @@ fn c_g1b_with_a_live_pin_a_rejected_chains_record_is_never_restored_provisional_
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t2), 2, 1),
-        "PROVISIONAL Q12(a) G1: C2's record survives C1's reject"
+        "C2's record survives C1's reject"
     );
     b.ep.reject(t, c2);
     let _ = b.drain();
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t0_), 1, 0),
-        "PROVISIONAL Q12(a) G1: back to the committed t0, never the rejected t1"
+        "back to the committed t0, never the rejected t1"
     );
 }
 
-/// **C-G2** — the A7 flow end to end: accept on the older handle is Stale
-/// (W2) and must not wipe the newer record; it survives the newer
-/// connection's retirement as the orphan record.
-/// Broken: v1 (greatest None under the LIVE connection; the replay
-/// authenticates); abeb28d (accept C1 Ok answering C1).
+/// **C-G2** — the stale-then-retire flow end to end: accept on the older
+/// handle is Stale (newer-read check) and must not wipe the newer record;
+/// the record survives the newer connection's retirement.
+/// Broken: a Stale that wipes the guard record (greatest None under the LIVE
+/// connection; the replay authenticates); a build with no walk (accept C1 is
+/// Ok and answers C1).
 #[test]
 fn c_g2_the_a7_flow_keeps_the_newer_record_through_stale_and_retire_provisional_q12a() {
     let t = t0();
@@ -2035,19 +1896,19 @@ fn c_g2_the_a7_flow_keeps_the_newer_record_through_stale_and_retire_provisional_
     let (c2, t2) = ladder(&mut b, t, v4(9, 2), &train[1]);
 
     let acc = accept(&mut b, t, c1);
-    assert!(is_stale(&acc), "DECIDED 7.3 (W2)");
+    assert!(is_stale(&acc), "the handle is stale");
     assert_eq!(
         b.ep.greatest(a.canonical()),
         Some(t2),
-        "PROVISIONAL Q12(a): attack A7 — C1's revert keeps C2's record"
+        "C1's revert keeps C2's record"
     );
 
     let acc = accept(&mut b, t, c2);
-    let conn = acc.result.expect("DECIDED 7.3: the newer handle accepts");
+    let conn = acc.result.expect("the newer handle accepts");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t2)),
-        "RATIFIED"
+        "the replacement basis"
     );
     let (_to, resp) = acc.d.one_transmit();
     let (our_index, _theirs) = resp_indices(&resp);
@@ -2056,7 +1917,7 @@ fn c_g2_the_a7_flow_keeps_the_newer_record_through_stale_and_retire_provisional_
     assert_eq!(
         b.ep.greatest(a.canonical()),
         Some(t2),
-        "RATIFIED §17.1: a retired connection releases its pin, not its record"
+        "a retired connection releases its pin, not its record"
     );
     for (k, port) in [(0usize, 1u16), (1, 2)] {
         let id = park(&mut b, t, v4(11, port), &train[k]);
@@ -2065,16 +1926,16 @@ fn c_g2_the_a7_flow_keeps_the_newer_record_through_stale_and_retire_provisional_
         let (r, _) = authenticate(&mut b, t, id);
         assert!(
             matches!(r, Err(AuthError::Replay)),
-            "RATIFIED §17.1: a replay of C{} is refused",
+            "a replay of C{} is refused",
             k + 1
         );
     }
 }
 
-/// **C-G3** — the commit sites (G2). After a walk install on X: greatest ==
+/// **C-G3** — the commit sites. After a walk install on X: greatest ==
 /// t_X survives c's revert, a replay of X is Replay, and nothing is
 /// outstanding — the only observation that separates a build that forgets
-/// to revert c on the walk-install branch (W8, V7). After a PENDING-winner
+/// to revert c on the walk-install branch. After a PENDING-winner
 /// refusal on X: t_X survives the pending's completion; nothing outstanding.
 #[test]
 fn c_g3_commit_sites_leave_no_outstanding_record_provisional_q12a() {
@@ -2089,20 +1950,17 @@ fn c_g3_commit_sites_leave_no_outstanding_record_provisional_q12a() {
         accept(&mut b, t, c).result.is_ok(),
         "fixture: C-W1's install"
     );
-    assert_eq!(b.ep.greatest(a.canonical()), Some(t1), "RATIFIED W8");
+    assert_eq!(b.ep.greatest(a.canonical()), Some(t1), "the guard record");
     assert_eq!(
         outstanding(&b, a.canonical()),
         0,
-        "PROVISIONAL Q12(a) W8: c's provisional record reverted, X's committed"
+        "c's provisional record reverted, X's committed"
     );
     let id = park(&mut b, t, v4(11, 1), &train[1]);
     let (r, _) = read(&mut b, t, id);
     r.expect("fixture: readable");
     let (r, _) = authenticate(&mut b, t, id);
-    assert!(
-        matches!(r, Err(AuthError::Replay)),
-        "RATIFIED §17.1: X's msg1 replayed"
-    );
+    assert!(matches!(r, Err(AuthError::Replay)), "X's msg1 replayed");
 
     // (2) PENDING-winner refusal on X, then the pending completes.
     let t = t0();
@@ -2119,10 +1977,10 @@ fn c_g3_commit_sites_leave_no_outstanding_record_provisional_q12a() {
     assert_eq!(
         snap(&b, a.canonical()),
         g(Some(t1), 1, 0),
-        "PROVISIONAL Q12(a): the winner-side commit leaves nothing outstanding"
+        "the winner-side commit leaves nothing outstanding"
     );
 
-    // A (the §6.6 loser: it dialled B at b.addr, so b.addr is hinted on A)
+    // A (the tie-break loser: it dialled B at b.addr, so b.addr is hinted on A)
     // answers B's dial; B's pending completes.
     let from_a = a.feed(t, b.addr, &dial_msg1);
     let (to, resp) = from_a.one_transmit();
@@ -2135,13 +1993,13 @@ fn c_g3_commit_sites_leave_no_outstanding_record_provisional_q12a() {
     assert_eq!(
         b.ep.greatest(a.canonical()),
         Some(t1),
-        "RATIFIED §17.1: the winner-side record survives the pending's completion"
+        "the winner-side record survives the pending's completion"
     );
-    assert_eq!(outstanding(&b, a.canonical()), 0, "PROVISIONAL Q12(a)");
+    assert_eq!(outstanding(&b, a.canonical()), 0, "nothing outstanding");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// C-ST — the guard after EVERY (non-husk) Stale path, table-driven
+// C-ST — the guard after EVERY Stale path, table-driven
 // ═══════════════════════════════════════════════════════════════════════
 
 /// One C-ST row: the guard for A before c's authenticate, after it, and
@@ -2155,7 +2013,7 @@ struct StRow {
     expected: GuardSnap,
 }
 
-/// W1 — an absent id: c (Proven) exists and is untouched.
+/// An absent id: c (Proven) exists and is untouched.
 fn st_w1_absent() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2165,7 +2023,7 @@ fn st_w1_absent() -> StRow {
     let after_auth = snap(&b, a.canonical());
     let acc = accept(&mut b, t, IntroId::from_raw(u64::MAX));
     StRow {
-        name: "W1 absent id",
+        name: "absent id",
         stale: is_stale(&acc) && acc.dh == 0,
         before_auth,
         after_auth,
@@ -2174,7 +2032,7 @@ fn st_w1_absent() -> StRow {
     }
 }
 
-/// W1 — not Proven: c is only Claimed; it is left as it is.
+/// Not Proven: c is only Claimed; it is left as it is.
 fn st_w1_not_proven() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2187,7 +2045,7 @@ fn st_w1_not_proven() -> StRow {
     let acc = accept(&mut b, t, c);
     let left = b.present(c);
     StRow {
-        name: "W1 not Proven",
+        name: "chain not Proven",
         stale: is_stale(&acc) && acc.dh == 0 && left,
         before_auth,
         after_auth,
@@ -2196,7 +2054,7 @@ fn st_w1_not_proven() -> StRow {
     }
 }
 
-/// W2 — a newer READ Proven entry (C-R1).
+/// A newer READ Proven entry (C-R1).
 fn st_w2_proven() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2207,7 +2065,7 @@ fn st_w2_proven() -> StRow {
     let (_n, t1) = ladder(&mut b, t, v4(9, 2), &train[1]);
     let acc = accept(&mut b, t, c);
     StRow {
-        name: "W2 Proven (C-R1)",
+        name: "newer read Proven (C-R1)",
         stale: is_stale(&acc),
         before_auth,
         after_auth,
@@ -2216,7 +2074,7 @@ fn st_w2_proven() -> StRow {
     }
 }
 
-/// W2 — a newer READ Claimed genuine entry, verified (C-R2).
+/// A newer READ Claimed genuine entry, verified (C-R2).
 fn st_w2_claimed() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2229,7 +2087,7 @@ fn st_w2_claimed() -> StRow {
     r.expect("fixture");
     let acc = accept(&mut b, t, c);
     StRow {
-        name: "W2 Claimed genuine, verified (C-R2)",
+        name: "newer read Claimed genuine, verified (C-R2)",
         stale: is_stale(&acc),
         before_auth,
         after_auth,
@@ -2238,7 +2096,7 @@ fn st_w2_claimed() -> StRow {
     }
 }
 
-/// W2 — a READ Proven entry counted by timestamp (C-P2).
+/// A READ Proven entry counted by timestamp (C-P2).
 fn st_w2_by_timestamp() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2251,7 +2109,7 @@ fn st_w2_by_timestamp() -> StRow {
     let t2 = prove(&mut b, t, n2);
     let acc = accept(&mut b, t, c);
     StRow {
-        name: "W2 Proven by timestamp (C-P2)",
+        name: "read Proven by timestamp (C-P2)",
         stale: is_stale(&acc),
         before_auth,
         after_auth,
@@ -2260,7 +2118,7 @@ fn st_w2_by_timestamp() -> StRow {
     }
 }
 
-/// W5b — our own provider fails on the first candidate (C-K1).
+/// Our own provider fails on the first candidate (C-K1).
 fn st_w5b_local() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2273,7 +2131,7 @@ fn st_w5b_local() -> StRow {
     let acc = accept(&mut b, t, c);
     b.ctl.fail_open.set(false);
     StRow {
-        name: "W5b Local (C-K1)",
+        name: "own provider fails (C-K1)",
         stale: is_stale(&acc),
         before_auth,
         after_auth,
@@ -2282,7 +2140,7 @@ fn st_w5b_local() -> StRow {
     }
 }
 
-/// W8 — `write_msg2` fails on the admitted candidate (our provider's ee).
+/// `write_msg2` fails on the admitted candidate (our provider's ee).
 fn st_w8_write_failure() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2297,7 +2155,7 @@ fn st_w8_write_failure() -> StRow {
     b.ctl.dh_budget.set(None);
     let gone = !b.present(x) && !b.present(c);
     StRow {
-        name: "W8 write_msg2 failure (PROVISIONAL Q7(w))",
+        name: "write_msg2 failure on the candidate",
         stale: is_stale(&acc) && acc.dh == 2 && acc.d.transmits().is_empty() && gone,
         before_auth,
         after_auth,
@@ -2306,7 +2164,7 @@ fn st_w8_write_failure() -> StRow {
     }
 }
 
-/// W9 — LIVE `Some` basis newer than c (C-B1(a)).
+/// Fall-back against a LIVE `Some` basis newer than c (C-B1(a)).
 fn st_w9_live_some() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2318,7 +2176,7 @@ fn st_w9_live_some() -> StRow {
     assert!(accept(&mut b, t, dd).result.is_ok(), "fixture: D accepts");
     let acc = accept(&mut b, t, c);
     StRow {
-        name: "W9 LIVE Some (C-B1(a))",
+        name: "fall-back, live Some basis (C-B1(a))",
         stale: is_stale(&acc) && acc.d.contested().is_empty(),
         before_auth,
         after_auth,
@@ -2327,7 +2185,7 @@ fn st_w9_live_some() -> StRow {
     }
 }
 
-/// W9 — LIVE `None` basis, no candidates.
+/// Fall-back against a LIVE `None` basis, no candidates.
 fn st_w9_live_none() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2338,7 +2196,7 @@ fn st_w9_live_none() -> StRow {
     let after_auth = snap(&b, a.canonical());
     let acc = accept(&mut b, t, c);
     StRow {
-        name: "W9 LIVE None",
+        name: "fall-back, live None basis",
         stale: is_stale(&acc) && acc.d.contested() == vec![live],
         before_auth,
         after_auth,
@@ -2347,7 +2205,7 @@ fn st_w9_live_none() -> StRow {
     }
 }
 
-/// W10 — a candidate refused by a LIVE `None` basis (C-B2(b)).
+/// A candidate refused by a LIVE `None` basis (C-B2(b)).
 fn st_w10_live_none() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair(t);
@@ -2359,7 +2217,7 @@ fn st_w10_live_none() -> StRow {
     let _x = park(&mut b, t, v4(9, 2), &train[1]);
     let acc = accept(&mut b, t, c);
     StRow {
-        name: "W10 candidate LIVE None (C-B2(b))",
+        name: "candidate refused by live None basis (C-B2(b))",
         stale: is_stale(&acc) && acc.d.contested() == vec![live],
         before_auth,
         after_auth,
@@ -2368,7 +2226,7 @@ fn st_w10_live_none() -> StRow {
     }
 }
 
-/// W10 — PENDING win via a candidate (C-B2(d)).
+/// PENDING win via a candidate (C-B2(d)).
 fn st_w10_pending_win() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair_for_tiebreak(t, true);
@@ -2381,7 +2239,7 @@ fn st_w10_pending_win() -> StRow {
     let _x = park(&mut b, t, v4(9, 2), &train[1]);
     let acc = accept(&mut b, t, c);
     StRow {
-        name: "W10 PENDING win via a candidate (C-B2(d))",
+        name: "pending win via a candidate (C-B2(d))",
         stale: is_stale(&acc),
         before_auth,
         after_auth,
@@ -2390,7 +2248,7 @@ fn st_w10_pending_win() -> StRow {
     }
 }
 
-/// W9 — PENDING win on c itself (no candidate).
+/// PENDING win on c itself (no candidate).
 fn st_w9_pending_win() -> StRow {
     let t = t0();
     let (mut a, mut b) = pair_for_tiebreak(t, true);
@@ -2401,7 +2259,7 @@ fn st_w9_pending_win() -> StRow {
     let (_dial, _m) = b_dials_a(&mut b, t, &a);
     let acc = accept(&mut b, t, c);
     StRow {
-        name: "W9 PENDING win",
+        name: "pending win on c itself",
         stale: is_stale(&acc),
         before_auth,
         after_auth,
@@ -2410,14 +2268,14 @@ fn st_w9_pending_win() -> StRow {
     }
 }
 
-/// **C-ST** — the guard after every non-husk Stale path. Expected
-/// everywhere: the maximum of A's committed records and of the provisional
-/// records of A's chains that still exist (W12, PROVISIONAL Q12(a)); the
-/// pin and outstanding counts are the chains and connections that remain.
-/// The husk rows (C-H1, C-H9) are slice 2.
+/// **C-ST** — the guard after every Stale path. Expected everywhere: the
+/// maximum of A's committed records and of the provisional records of A's
+/// chains that still exist; the pin and outstanding counts are the chains
+/// and connections that remain.
 ///
-/// Broken: abeb28d (W2 rows Ok, W9 LIVE Some wiped to None, W8 Ok); v1
-/// (W2 rows wiped to None — attack A7).
+/// Broken: a build with no walk (the newer-read rows are Ok, the live Some
+/// row is wiped to None, the `write_msg2` failure is Ok); a Stale that
+/// wipes the guard record (the newer-read rows go to None).
 #[test]
 fn c_st_the_guard_after_every_stale_path_provisional_q12a() {
     let rows = [
@@ -2445,7 +2303,7 @@ fn c_st_the_guard_after_every_stale_path_provisional_q12a() {
     }
     assert!(
         failures.is_empty(),
-        "RATIFIED §6.4 revert-on-Stale + PROVISIONAL Q12(a) G1, rows failing:\n{}",
+        "the guard record reverts, rows failing:\n{}",
         failures.join("\n")
     );
 }
@@ -2454,11 +2312,11 @@ fn c_st_the_guard_after_every_stale_path_provisional_q12a() {
 // Own-provider failure, PSK, park order
 // ═══════════════════════════════════════════════════════════════════════
 
-/// **C-K1** — our own provider fails on the walk's first candidate
-/// (PROVISIONAL Q7(a)): Stale; the candidate present and UNREAD; c gone; no
-/// Transmit; a Local fault trace with verb = "accept".
-/// Broken: Q7(c) (falls back to c: Ok); a build that discards the candidate
-/// on our fault (ruling 72's misattribution).
+/// **C-K1** — our own provider fails on the walk's first candidate: Stale;
+/// the candidate present and UNREAD; c gone; no Transmit; a Local fault
+/// trace with verb = "accept".
+/// Broken: a walk that falls back to c on our fault (Ok); a build that
+/// discards the candidate on our fault (misattributing it to the peer).
 #[test]
 fn c_k1_our_provider_failing_in_the_walk_is_stale_and_keeps_the_candidate_provisional_q7a() {
     let t = t0();
@@ -2474,49 +2332,34 @@ fn c_k1_our_provider_failing_in_the_walk_is_stale_and_keeps_the_candidate_provis
     let acc = accept(&mut b, t, c);
     b.ctl.fail_open.set(false);
 
-    assert!(is_stale(&acc), "PROVISIONAL Q7(a): our fault, Stale");
-    assert!(
-        acc.d.transmits().is_empty(),
-        "PROVISIONAL Q7(a): no fall-back"
-    );
-    assert_eq!(acc.dh, 0, "PROVISIONAL Q7(a): open failed before any DH");
-    assert!(!b.present(c), "PROVISIONAL Q7(a) (W12): c is disposed of");
-    assert!(
-        b.present(x),
-        "PROVISIONAL Q7(a) + ruling 72: X left exactly as found"
-    );
-    assert_eq!(b.ep.intro_sender_index(x), x_index, "PROVISIONAL Q7(a)");
-    assert_eq!(
-        snap(&b, a.canonical()),
-        pre,
-        "RATIFIED revert + PROVISIONAL Q12(a)"
-    );
+    assert!(is_stale(&acc), "our fault, Stale");
+    assert!(acc.d.transmits().is_empty(), "no fall-back");
+    assert_eq!(acc.dh, 0, "open failed before any DH");
+    assert!(!b.present(c), "c is disposed of");
+    assert!(b.present(x), "X left exactly as found");
+    assert_eq!(b.ep.intro_sender_index(x), x_index, "X is as found");
+    assert_eq!(snap(&b, a.canonical()), pre, "the guard record reverts");
     let local = capture
         .with_target("slither::io")
         .iter()
         .filter(|e| e.field("verb") == Some("accept"))
         .count();
-    assert!(
-        local >= 1,
-        "PROVISIONAL Q7(a) (W5b): a Local fault trace, verb = accept"
-    );
+    assert!(local >= 1, "a Local fault trace, verb = accept");
 
     let (r, dh) = read(&mut b, t, x);
     assert_eq!(
-        r.expect("PROVISIONAL Q7(a): X reads once our provider recovers")
-            .as_ref(),
+        r.expect("X reads once our provider recovers").as_ref(),
         a.canonical(),
-        "PROVISIONAL Q7(a)"
+        "X reads as the canonical static"
     );
-    assert_eq!(dh, 1, "PROVISIONAL Q7(a): X was still unread");
+    assert_eq!(dh, 1, "X was still unread");
 }
 
 /// **C-PSK1** — on an `IKpsk1` suite the walk runs the candidate's `ss`
-/// under the PSK c was authenticated with (K3, PROVISIONAL Q8(a)); C-W1's
-/// scenario.
+/// under the PSK c was authenticated with; C-W1's scenario.
 /// Broken: a walk that passes any other PSK (the candidate fails its tail,
-/// is removed, and the fall-back answers #0); version 1's D5 (Stale on PSK
-/// suites).
+/// is removed, and the fall-back answers #0); a walk that is Stale on PSK
+/// suites.
 #[test]
 fn c_psk1_the_walk_uses_the_chains_own_psk_provisional_q8a() {
     let t = t0();
@@ -2528,24 +2371,24 @@ fn c_psk1_the_walk_uses_the_chains_own_psk_provisional_q8a() {
     let x = park(&mut b, t, v4(9, 2), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "PROVISIONAL Q8(a): Ok on IKpsk1");
-    assert_eq!(b.dhs.get(), 6, "PROVISIONAL Q8(a): 6 cumulative, as C-W1");
+    assert!(acc.result.is_ok(), "Ok on IKpsk1");
+    assert_eq!(b.dhs.get(), 6, "6 cumulative, as C-W1");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[1])),
-        "PROVISIONAL Q8(a) K3: X's tail verified under c's own PSK"
+        "X's tail verified under c's own PSK"
     );
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED W8"
+        "the replacement basis"
     );
-    assert!(!b.present(x), "RATIFIED W8");
+    assert!(!b.present(x), "X's entry is gone");
 }
 
 /// **C-O1** — an entry parked BEFORE c's msg1 and REFRESHED after it is
-/// newer (PROVISIONAL Q11(a): park order is the arrival of the bytes it
-/// holds). Broken: IntroId ordering (fast path; RESP answers c's index).
+/// newer (park order is the arrival of the bytes the entry holds).
+/// Broken: IntroId ordering (fast path; RESP answers c's index).
 #[test]
 fn c_o1_an_entry_refreshed_after_the_chain_is_newer_provisional_q11a() {
     let t = t0();
@@ -2558,30 +2401,29 @@ fn c_o1_an_entry_refreshed_after_the_chain_is_newer_provisional_q11a() {
     let d = b.feed(t, v4(9, 2), &train[1]);
     assert!(
         d.intros().is_empty(),
-        "fixture: RATIFIED §6.3 in-place refresh"
+        "fixture: a refresh in place surfaces no second intro"
     );
     assert!(x < c, "fixture: X's IntroId is OLDER than c's");
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "RATIFIED: Ok");
+    assert!(acc.result.is_ok(), "Ok");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[1])),
-        "PROVISIONAL Q11(a): the refreshed entry is newer than c and is admitted"
+        "the refreshed entry is newer than c and is admitted"
     );
-    assert_eq!(acc.dh, 4, "PROVISIONAL Q11(a)");
+    assert_eq!(acc.dh, 4, "the candidate's es+ss plus ee+se");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED W8"
+        "the replacement basis"
     );
 }
 
-/// **C-O2** — park order is never restamped at consume (attack 2 T1, D1).
-/// #0 parks, #1 parks (the NAT rebind before the read 7.2 exists for), THEN
-/// #0 is read and authenticated.
+/// **C-O2** — park order is never restamped at consume. #0 parks, #1 parks
+/// (a NAT rebind before the read), THEN #0 is read and authenticated.
 /// Broken: a build that sets parked_seq at consume (#0 becomes newer than
-/// #1, U is empty, the fast path answers #0: dead).
+/// #1, there is no candidate, the fast path answers #0: dead).
 #[test]
 fn c_o2_park_order_is_not_restamped_at_consume_provisional_q11a() {
     let t = t0();
@@ -2593,38 +2435,35 @@ fn c_o2_park_order_is_not_restamped_at_consume_provisional_q11a() {
     let _t0 = prove(&mut b, t, c);
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "DECIDED 7.2: Ok");
+    assert!(acc.result.is_ok(), "Ok");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 2), init_sender_index(&train[1])),
-        "PROVISIONAL Q11(a) D1: #1 is newer than c by the arrival of its bytes"
+        "#1 is newer than c by the arrival of its bytes"
     );
-    assert_eq!(acc.dh, 4, "PROVISIONAL Q11(a)");
+    assert_eq!(acc.dh, 4, "the candidate's es+ss plus ee+se");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t1)),
-        "RATIFIED W8"
+        "the replacement basis"
     );
-    assert!(!b.present(x) && !b.present(c), "RATIFIED W8/W12");
+    assert!(!b.present(x) && !b.present(c), "both ids are gone");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Fixer round 1: tests for the mutation review's survivors and weak kills
+// Mutation-killing tests
 // ═══════════════════════════════════════════════════════════════════════
 //
-// Written by the fixer, not the blind author, from the contract's W2, W3,
-// W5f, W12 and W13 and the mutation review's findings (mutate1-notes F1–F6).
-// Each names the mutant it kills; each passes on the build it was added to.
+// Each names the broken build it separates.
 
-/// **C-L3** — W2's verifications count against the walk's fixed limit of
-/// four (W3: "truncated to the first FOUR minus the number of READ Claimed
-/// entries W2 verified"; W13's ceiling of 10 DH, W2 included). Two READ
+/// **C-L3** — the newer-read check's verifications count against the walk's
+/// fixed limit of four, and the ceiling of 10 DH includes them. Two READ
 /// rubbish claims of A at two other source keys are verified first (2 × 2);
-/// three UNREAD corrupted-tail entries sit in K, and only the newest two are
-/// walked (2 × 2); the fall-back answers #0 (+2).
+/// three UNREAD corrupted-tail entries are candidates, and only the newest
+/// two are walked (2 × 2); the fall-back answers #0 (+2).
 ///
-/// Broken: a walk that does not subtract W2's verifications (mutant M11d):
-/// all three K entries walked, DH 12, the oldest removed.
+/// Broken: a walk that does not subtract the verifications: all three
+/// candidates walked, DH 12, the oldest removed.
 #[test]
 fn c_l3_w2_verifications_count_against_the_walk_limit_provisional_q10b() {
     let t = t0();
@@ -2646,33 +2485,33 @@ fn c_l3_w2_verifications_count_against_the_walk_limit_provisional_q10b() {
     }
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "DECIDED 7.1: the fall-back answers #0");
+    assert!(acc.result.is_ok(), "the fall-back answers #0");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[0])),
-        "DECIDED 7.1"
+        "the RESP answers that index at that source"
     );
     assert_eq!(
         acc.dh, 10,
-        "PROVISIONAL Q10(b) (W3/W13): 2 verified (4) + 2 walked (4) + ee/se (2) — the ceiling"
+        "2 verified (4) + 2 walked (4) + ee/se (2) — the ceiling"
     );
     assert!(
         b.present(unread[0]),
-        "PROVISIONAL Q10(b): the oldest K entry is the fifth examined and is not walked"
+        "the oldest candidate is the fifth examined and is not walked"
     );
     assert!(
         !b.present(unread[1]) && !b.present(unread[2]),
-        "PROVISIONAL Q4(b): the two walked rubbish entries are removed"
+        "the two walked rubbish entries are removed"
     );
 }
 
-/// **C-R6** — a READ entry that W2 does not count, in K and newer than c, is
-/// never walked (W3: "Never in U: ... any READ entry"; W14: "never modifies
-/// a READ entry other than c"). C-R2b with the rubbish in c's OWN source
-/// key: W2 verifies it (2) and refuses to count it; the walk must not
-/// examine it again.
+/// **C-R6** — a READ entry that the newer-read check does not count, in c's
+/// source key and newer than c, is never walked, and the walk never modifies
+/// a READ entry other than c. C-R2b with the rubbish in c's OWN source key:
+/// the newer-read check verifies it (2) and refuses to count it; the walk
+/// must not examine it again.
 ///
-/// Broken: a walk that takes READ entries into U (mutant M08): DH 5 (its
+/// Broken: a walk that takes READ entries into the candidates: DH 5 (its
 /// cached claim is free, its `ss` is not) and the READ entry removed.
 #[test]
 fn c_r6_a_read_rubbish_claim_in_the_chains_own_source_key_is_never_walked() {
@@ -2690,35 +2529,35 @@ fn c_r6_a_read_rubbish_claim_in_the_chains_own_source_key_is_never_walked() {
     );
 
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "DECIDED 7.1 + PROVISIONAL Q13(a)");
+    assert!(acc.result.is_ok(), "the fall-back accepts");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[0])),
-        "DECIDED 7.1"
+        "the RESP answers that index at that source"
     );
     assert_eq!(
         acc.dh, 4,
-        "PROVISIONAL Q13(a): W2's verification (2) + ee/se (2); the READ entry is not walked"
+        "the verification (2) + ee/se (2); the READ entry is not walked"
     );
     assert!(
         b.present(y),
-        "DECIDED 7.3 (W3/W14): a READ entry is never walked, so never removed"
+        "a READ entry is never walked, so never removed"
     );
     let (r, dh) = authenticate(&mut b, t, y);
     assert!(
         matches!(r, Err(AuthError::HandshakeFailed)),
-        "DECIDED 7.3: the rubbish is still Claimed and fails its own ss"
+        "the rubbish is still Claimed and fails its own ss"
     );
-    assert_eq!(dh, 1, "DECIDED 7.3: its own mid-state was intact");
+    assert_eq!(dh, 1, "its own mid-state was intact");
 }
 
-/// **C-G4** — W2's Stale disposes of c on the refusal branch (W12: "revert
-/// c's provisional record"), observed once the newer handle's record no
+/// **C-G4** — the newer-read check's Stale disposes of c and reverts c's
+/// provisional record. This is observed once the newer handle's record no
 /// longer masks c's: reject the newer handle and A's guard must be exactly
 /// as it was before either chain was laddered.
 ///
-/// Broken: a W2 Stale that COMMITS c's record instead (mutant M14a): a
-/// permanent committed `t_c` for a refused chain, `greatest` = `Some(t_c)`.
+/// Broken: a Stale that COMMITS c's record instead: a permanent committed
+/// `t_c` for a refused chain, `greatest` = `Some(t_c)`.
 #[test]
 fn c_g4_a_w2_stale_reverts_cs_record_provisional_q12a() {
     let t = t0();
@@ -2729,23 +2568,19 @@ fn c_g4_a_w2_stale_reverts_cs_record_provisional_q12a() {
     let (n, _t1) = ladder(&mut b, t, v4(9, 2), &train[1]);
 
     let acc = accept(&mut b, t, c);
-    assert!(is_stale(&acc), "DECIDED 7.3 (W2)");
+    assert!(is_stale(&acc), "the handle is stale");
     b.ep.reject(t, n);
     let _ = b.drain();
-    assert_eq!(
-        snap(&b, a.canonical()),
-        pre,
-        "RATIFIED §6.4 revert-on-Stale (W12) + PROVISIONAL Q12(a) G1: nothing of c or #1 remains"
-    );
+    assert_eq!(snap(&b, a.canonical()), pre, "nothing of c or #1 remains");
 }
 
-/// **C-PSK2** — on an `IKpsk1` suite W2's read-only verification runs `ss`
-/// under the PSK c was authenticated with (W2: "ss with tail-tag
-/// verification under psk_c"; K3). C-R2's scenario on `WalkPskSuite`.
+/// **C-PSK2** — on an `IKpsk1` suite the newer-read check's read-only
+/// verification runs `ss`, with tail-tag verification, under the PSK c was
+/// authenticated with. C-R2's scenario on `WalkPskSuite`.
 ///
-/// Broken: a W2 verification under any other PSK (mutant M15c): the genuine
-/// newer READ claim fails its tail, is not counted, and the fall-back
-/// answers #0 — the Ok-but-dead DECIDED 7.3 rules out (DH 4).
+/// Broken: a verification under any other PSK: the genuine newer READ claim
+/// fails its tail, is not counted, and the fall-back answers #0 — Ok but
+/// dead (DH 4).
 #[test]
 fn c_psk2_w2_verifies_under_the_chains_own_psk_provisional_q13a() {
     let t = t0();
@@ -2760,30 +2595,27 @@ fn c_psk2_w2_verifies_under_the_chains_own_psk_provisional_q13a() {
     let acc = accept(&mut b, t, c);
     assert!(
         is_stale(&acc),
-        "PROVISIONAL Q13(a) + K3: the genuine newer READ claim verifies under c's PSK"
+        "the genuine newer READ claim verifies under c's PSK"
     );
-    assert_eq!(
-        acc.dh, 2,
-        "PROVISIONAL Q13(a): the verification's fresh es + ss"
-    );
-    assert!(acc.d.transmits().is_empty(), "PROVISIONAL Q13(a)");
-    assert!(b.present(n), "PROVISIONAL Q13(a): #1 untouched");
+    assert_eq!(acc.dh, 2, "the verification's fresh es + ss");
+    assert!(acc.d.transmits().is_empty(), "no transmit");
+    assert!(b.present(n), "#1 untouched");
 }
 
 /// **C-L4** — the guard, not the floor, refuses a candidate above c's
-/// timestamp (W5f: "guard.admits(P, t_X) AND t_X > t_c"). A newer chain D is
-/// accepted and its connection retired, leaving a COMMITTED record t_D > t_c;
-/// a replay of D's msg1 then parks in K, newer than c. The walk proves the
-/// peer, the guard refuses it (a `guard_replay` trace), it is removed, and
-/// the fall-back answers c.
+/// timestamp (a candidate needs both `guard.admits(P, t_X)` and
+/// `t_X > t_c`). A newer chain D is accepted and its connection retired,
+/// leaving a COMMITTED record t_D > t_c; a replay of D's msg1 then parks
+/// among the candidates, newer than c. The walk proves the peer, the guard
+/// refuses it (a `guard_replay` trace), it is removed, and the fall-back
+/// answers c.
 ///
-/// Broken: a candidate test that keeps only the floor `t_X > t_c` (mutant
-/// M04a): the replay passes it, is admitted, and the RESP answers the
-/// replay's index at its source.
+/// Broken: a candidate test that keeps only the floor `t_X > t_c`: the
+/// replay passes it, is admitted, and the RESP answers the replay's index
+/// at its source.
 ///
-/// The Ok on c is TODAY's W9 (PROVISIONAL Q20: the committed `t_D > t_c` is
-/// not re-tested at the fall-back); an answer the other way edits the lines
-/// marked Q20 and nothing else.
+/// The Ok on c is the fall-back's: the committed `t_D > t_c` is not
+/// re-tested there.
 #[test]
 fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_provisional_q20() {
     let t = t0();
@@ -2791,7 +2623,7 @@ fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_provisional_q20() {
     let train = msg1_train(&mut a, t, &b, 2);
     let (c, t_c) = ladder(&mut b, t, v4(9, 1), &train[0]);
     let (d, t_d) = ladder(&mut b, t, v4(11, 1), &train[1]);
-    assert!(t_d > t_c, "fixture: §5.5 retransmit timestamps increase");
+    assert!(t_d > t_c, "fixture: retransmit timestamps increase");
     let acc = accept(&mut b, t, d);
     let conn = acc.result.expect("fixture: D accepts (c is older)");
     let (_to, resp) = acc.d.one_transmit();
@@ -2801,7 +2633,7 @@ fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_provisional_q20() {
     assert_eq!(
         b.ep.greatest(a.canonical()),
         Some(t_d),
-        "fixture: RATIFIED §17.1, D's record outlives its connection"
+        "fixture: D's record outlives its connection"
     );
     let replay = park(&mut b, t, v4(9, 2), &train[1]);
 
@@ -2809,12 +2641,9 @@ fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_provisional_q20() {
     let acc = accept(&mut b, t, c);
     assert!(
         acc.d.transmits().iter().all(|(to, _)| *to != v4(9, 2)),
-        "RATIFIED W5f: the replay is never answered"
+        "the replay is never answered"
     );
-    assert!(
-        !b.present(replay),
-        "RATIFIED W5f + PROVISIONAL Q4(b): the replay is removed"
-    );
+    assert!(!b.present(replay), "the replay is removed");
     let replays_traced = capture
         .with_target("slither::policy")
         .iter()
@@ -2822,28 +2651,27 @@ fn c_l4_a_replay_above_the_chains_timestamp_fails_the_guard_provisional_q20() {
         .count();
     assert_eq!(
         replays_traced, 1,
-        "RATIFIED §18.2 (W5f): the GUARD refused it, so guard_replay is traced"
+        "the GUARD refused it, so guard_replay is traced"
     );
     assert!(
         acc.result.is_ok(),
-        "PROVISIONAL Q20: the fall-back does not re-test the committed record"
+        "the fall-back does not re-test the committed record"
     );
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[0])),
-        "PROVISIONAL Q20: W9 answers c"
+        "the fall-back answers c"
     );
-    assert_eq!(acc.dh, 4, "PROVISIONAL Q20: es + ss on the replay, ee + se");
+    assert_eq!(acc.dh, 4, "es + ss on the replay, ee + se");
 }
 
-/// **C-L5** — the guard's strictly-greater boundary at a candidate (RATIFIED
-/// §6.4: "the guard strictly greater"; §17.1). A replay of c's OWN msg1 from
-/// another port of K carries `t_X == t_c`: the guard (which counts c's
-/// outstanding `t_c`) refuses it, it is removed, and the fall-back answers c
-/// at 4 DH.
+/// **C-L5** — the guard's strictly-greater boundary at a candidate. A
+/// replay of c's OWN msg1 from another port of c's source key carries
+/// `t_X == t_c`: the guard (which counts c's outstanding `t_c`) refuses it,
+/// it is removed, and the fall-back answers c at 4 DH.
 ///
-/// Broken: a non-strict candidate test (mutant M04b, `>=`): the replay is
-/// admitted and the RESP goes to its source.
+/// Broken: a non-strict candidate test (`>=`): the replay is admitted and
+/// the RESP goes to its source.
 #[test]
 fn c_l5_a_replay_of_the_chains_own_initiation_is_refused_at_equality() {
     let t = t0();
@@ -2854,26 +2682,23 @@ fn c_l5_a_replay_of_the_chains_own_initiation_is_refused_at_equality() {
 
     let capture = Capture::install();
     let acc = accept(&mut b, t, c);
-    assert!(acc.result.is_ok(), "DECIDED 7.1: the fall-back");
+    assert!(acc.result.is_ok(), "the fall-back");
     assert_eq!(
         answered(&acc.d),
         (v4(9, 1), init_sender_index(&train[0])),
-        "RATIFIED §17.1 strictly greater: t_X == t_c is refused, so W9 answers c at c's source"
+        "t_X == t_c is refused, so the fall-back answers c at c's source"
     );
-    assert_eq!(acc.dh, 4, "RATIFIED W13: es + ss on the replay, ee + se");
-    assert!(
-        !b.present(replay),
-        "RATIFIED W5f + PROVISIONAL Q4(b): the replay is removed"
-    );
+    assert_eq!(acc.dh, 4, "es + ss on the replay, ee + se");
+    assert!(!b.present(replay), "the replay is removed");
     let replays_traced = capture
         .with_target("slither::policy")
         .iter()
         .filter(|e| e.field("event") == Some("guard_replay"))
         .count();
-    assert_eq!(replays_traced, 1, "RATIFIED §18.2 (W5f)");
+    assert_eq!(replays_traced, 1, "one guard_replay event");
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         Some(Some(t_c)),
-        "RATIFIED W9"
+        "the replacement basis"
     );
 }

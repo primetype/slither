@@ -1,27 +1,28 @@
-//! **Ruling 265, end to end — a peer that vanishes behind a starved budget.**
+//! End to end: a peer that vanishes behind a starved send budget.
 //!
 //! The core half is `src/core/connection/tests_park.rs`: a connection that
-//! owes §7.5's passive keepalive, cannot send it, and has **no timer armed
-//! at all**, because §7.4 clears `armed` on the very receive that sets the
-//! debt and §7.3's budget then vetoes the one send that would re-arm it.
-//! This is the same construction driven through the shell, and it asks the
-//! only question the shell can answer: **does the connection die?**
+//! owes the passive keepalive (SE-5(2)), cannot send it, and has **no timer
+//! armed at all**, because the death deadline is disarmed on the very
+//! receive that sets the debt and the amplification budget (SE-7) then
+//! vetoes the one send that would re-arm it. This is the same construction
+//! driven through the shell, and it asks the only question the shell can
+//! answer: **does the connection die?**
 //!
-//! §7.4 is unambiguous that it must — *"A sender writing into a black hole
-//! therefore dies 25 s after its last authenticated receive no matter how
-//! often, or how quietly, it writes"*. Before ruling 265 this connection
-//! lived past 60 s of virtual time having sent nothing at all.
+//! It must. A sender writing into a black hole dies `DEAD_TIMEOUT` after its
+//! last authenticated receive, no matter how often, or how quietly, it
+//! writes (SE-5(3)). A build without that guarantee leaves this connection
+//! alive past 60 s of virtual time having sent nothing at all.
 //!
 //! # How each core lever transposes to `FlakyWire`
 //!
 //! | core | shell |
 //! |---|---|
-//! | burn a counter, deliver | [`FlakyPolicy::lossy`]`(0.5)` on B's wire across many small B writes — about half the counters never arrive, so A's window keeps the gaps §12.2 needs one range pair each for |
+//! | burn a counter, deliver | [`FlakyPolicy::lossy`]`(0.5)` on B's wire across many small B writes — about half the counters never arrive, so A's window keeps the gaps, each of which needs one ACK range pair |
 //! | freeze the window | `lossy(1.0)`. **Not** `block_path`: a blocked path returns before the tap records anything (`Wire::send_to` step 3), while loss is applied after it (step 5), and the roam below needs a *tapped but undelivered* datagram |
-//! | flight ≥ cwnd | A writes bulk with every ACK from B lost. No byte-exact top-up is needed here — A's own PTO probes are **cwnd-exempt** (§14.5) and keep adding to `bytes_in_flight`, so §14.5's gate shuts on its own |
-//! | `Solo::deliver_from` | [`Network::inject`] from [`addr_c`] with a **fresh** b→a datagram. §7.2 refuses to roam on a replay, so a datagram the tap saw *delivered* would pin the rejection, not the roam |
+//! | flight ≥ cwnd | A writes bulk with every ACK from B lost. No byte-exact top-up is needed here — A's own PTO probes are **cwnd-exempt** and keep adding to `bytes_in_flight`, so the congestion-window gate shuts on its own |
+//! | `Solo::deliver_from` | [`Network::inject`] from [`addr_c`] with a **fresh** b→a datagram. A replay never moves the peer address, so a datagram the tap saw *delivered* would pin the rejection, not the roam |
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! `tokio::time::timeout` is the instrument in both directions: its `Err` is
 //! *"still pending at `now + d`"* and its `Ok` is *"it resolved by then"*.
@@ -29,10 +30,10 @@
 //! timer, so a 60 s observation costs nothing and still lets every keepalive
 //! and PTO in between fire. There is no `sleep`.
 //!
-//! # Working rule 9 — the builds this separates
+//! # The broken builds this separates
 //!
-//! * **before ruling 265** — `still_alive` at 60 s with nothing sent. Fails
-//!   the death assertion.
+//! * **a build with no timer armed** — `still_alive` at 60 s with nothing
+//!   sent. Fails the death assertion.
 //! * **a build that never roamed** — `remote_address()` is still B's, the
 //!   budget never re-arms, and the connection dies for the ordinary reason.
 //!   Fails the roam premise, which is asserted before anything else.
@@ -54,8 +55,8 @@ use slither::testutil::{
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Small B→A messages sent under 50 % loss, to fragment A's replay window.
-/// §12.2's ACK needs one range pair per gap, and the room the roam funds
-/// holds a few dozen.
+/// An ACK needs one range pair per gap, and the room the roam funds holds a
+/// few dozen.
 const FRAGMENTS: u32 = 160;
 
 /// How long A's PTO train is allowed to run, pushing `bytes_in_flight` past
@@ -73,7 +74,7 @@ fn last_datagram(snapshot: &[Spied], from: SocketAddr, to: SocketAddr) -> Vec<u8
         .unwrap_or_default()
 }
 
-/// Write the whole buffer, looping over partial writes as §16.2 requires.
+/// Write the whole buffer, looping over partial writes.
 async fn write_all(s: &mut TestSendStream, buf: &[u8], what: &str) {
     let mut done = 0usize;
     while done < buf.len() {
@@ -154,8 +155,8 @@ async fn s5_a_peer_that_vanishes_behind_a_starved_budget_is_still_reaped() {
 
         // ── The roam, onto an address nothing answers from ───────────
         // A fresh b→a datagram: the wire tapped it and then dropped it, so
-        // §7.2 marks it window-fresh and §7.3 re-homes on it. A replay would
-        // pin the rejection instead.
+        // A sees it as window-fresh and re-homes on it (SE-6). A replay
+        // would pin the rejection instead.
         let before = tap.snapshot().len();
         write_all(&mut sb, b"roam", "the roam trigger").await;
         settle().await;
@@ -170,8 +171,8 @@ async fn s5_a_peer_that_vanishes_behind_a_starved_budget_is_still_reaped() {
         assert_eq!(
             ca.remote_address(),
             addr_c(),
-            "premise: §7.3 must have re-homed onto the dead address, or the \
-             budget never re-arms and this test asserts nothing"
+            "premise: the connection must have re-homed onto the dead address, \
+             or the budget never re-arms and this test asserts nothing"
         );
 
         // ── The measurement ─────────────────────────────────────────
@@ -185,16 +186,16 @@ async fn s5_a_peer_that_vanishes_behind_a_starved_budget_is_still_reaped() {
 
         let elapsed = died.unwrap_or_else(|| {
             panic!(
-                "§7.4: a connection whose peer has vanished must be reaped at \
+                "a connection whose peer has vanished must be reaped at \
                  DEAD_TIMEOUT ({DEAD_TIMEOUT:?}). It was still alive well past \
-                 that, having sent {sent:?} in the meantime — §7.5's keepalive \
-                 is owed, §7.3 vetoes it, and §7.4's clock was never armed, so \
-                 the shell sleeps on Timeout(None) for ever."
+                 that, having sent {sent:?} in the meantime — the keepalive \
+                 is owed, the budget vetoes it, and the death deadline was \
+                 never armed, so the shell sleeps on Timeout(None) for ever."
             )
         });
         assert!(
             elapsed >= DEAD_TIMEOUT,
-            "§7.4: the clock is anchored to the last authenticated receive — \
+            "the clock is anchored to the last authenticated receive — \
              the roam — so the death may not land before {DEAD_TIMEOUT:?}; it \
              landed after {elapsed:?}"
         );

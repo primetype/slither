@@ -1,8 +1,7 @@
 //! Acceptance tests T1-T22 of the KEM responder's message-1 reassembly
-//! and its stage-0 park (rulings 288, 289, 302).
+//! and its stage-0 park.
 //!
-//! Written from the slice contract, blind to the implementation. Every
-//! test runs on both parameter sets unless it is cross-set or
+//! Every test runs on both parameter sets unless it is cross-set or
 //! cross-family by nature (T14, T22), and every test names the broken
 //! build it exists to turn red. Every expected value is a literal: the
 //! message lengths 4748 / 3500, the counts 5 / 3, the datagram and chunk
@@ -51,7 +50,7 @@ type DhId = SoftwareIdentity<ReferenceSuite>;
 // Shared helpers (not generic over the suite)
 // ═══════════════════════════════════════════════════════════════════════
 
-/// The lifetime of a partial, 2 s, as a literal (ruling 308 answer 10).
+/// The lifetime of a partial, 2 s, as a literal.
 const TTL: Duration = Duration::from_secs(2);
 
 /// One nanosecond: the instant just before a boundary.
@@ -66,9 +65,8 @@ fn v4(a: u8, b: u8, c: u8, d: u8, port: u16) -> SocketAddr {
 }
 
 /// A message of `len` bytes of a fixed, non-constant pattern: byte `i`
-/// is `(7 i + 3 + salt) mod 256`. The table never interprets bytes
-/// (ruling 290), so a pattern pins what is built as well as a real
-/// message 1 would.
+/// is `(7 i + 3 + salt) mod 256`. The table never interprets bytes, so a
+/// pattern pins what is built as well as a real message 1 would.
 fn pattern(len: usize, salt: u8) -> Vec<u8> {
     (0..len)
         .map(|i| {
@@ -661,7 +659,7 @@ macro_rules! frag_tests {
                     .count();
                 assert_eq!(
                     live, 4,
-                    "§6.3's per-IP cap (4) applies to completed messages"
+                    "the per-IP cap (4) applies to completed messages"
                 );
                 assert_eq!(ep.frag_partials_len(), 0, "every partial completed");
             }
@@ -1318,8 +1316,7 @@ macro_rules! frag_extra_tests {
             /// Broken: the parked Intro carries a `sender_index` other than
             /// the one the initiator framed its fragments with (0, or any
             /// constant), so a message 2 would go to the wrong
-            /// `receiver_index`. Read through §16.4's `intro_sender_index`
-            /// (ruling 71).
+            /// `receiver_index`. Read through `intro_sender_index`.
             #[test]
             fn the_parked_intro_carries_the_initiators_sender_index() {
                 let t0 = Instant::now();

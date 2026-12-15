@@ -1,18 +1,12 @@
-//! **Path validation — S18's amplification half, under ruling 208.**
+//! **Path validation: a roamed address and the amplification limit.**
 //!
-//! | Story | What this file covers |
-//! |---|---|
-//! | **S18** | a roamed address is validated by an unforgeable challenge, and a transfer across the move completes |
-//! | **S18** | §7.3's 3× ceiling still binds an address that never answers |
+//! * A roamed address is validated by an unforgeable challenge, and a
+//!   transfer across the move completes.
+//! * The 3× ceiling (SE-7) still binds an address that never answers.
 //!
-//! # Authorship (CLAUDE.md working rule 6)
+//! Test names that begin `s18_` belong to these two clauses.
 //!
-//! Written by slice 7b's blind test author, from `STORIES.md` S18,
-//! `.slices/07b-remediation/CONTRACT-7b.md` and `SPEC.md` §7.3, in a
-//! worktree cut at `c131904` with no slice-7b implementation in it. The two
-//! implementers worked concurrently and were never read.
-//!
-//! # What this file can and cannot see — working rule 13, stated up front
+//! # What this file can and cannot see
 //!
 //! **The tap sees ciphertext.** `Spied` carries `src`, `dst` and the
 //! datagram verbatim, and every Data packet's frames are under AEAD. So no
@@ -21,22 +15,22 @@
 //! half can open the packet.
 //!
 //! What this file *can* see is **bytes, addresses and time**, which is
-//! exactly what §7.3's security property is stated in: *"total bytes sent
-//! MUST NOT exceed `AMPLIFICATION_FACTOR` (= 3) × total bytes received from
-//! it"*. That is asserted here and nowhere else.
+//! exactly what the amplification limit (SE-7) is stated in: the bytes sent
+//! to an unvalidated address may not exceed `AMPLIFICATION_FACTOR` (= 3)
+//! times the bytes received from it. That is asserted here and nowhere else.
 //!
-//! **One thing neither file can reach, and it is ruling 208's own attack.**
+//! **One thing neither file can reach: the forged-acknowledgement attack.**
 //! The forged ACK requires a party that *holds the session key* to seal a
 //! fresh ACK and have it arrive from a spoofed source. `Network::inject`
 //! can spoof the source but cannot seal, and a captured datagram re-injected
-//! from a new source is a **replay**, which §7.2's window refuses before
-//! §7.3 ever sees it — so the injection pins the replay window, not the
-//! amplification budget. The core-level twin
+//! from a new source is a **replay**, which the replay window (SE-3) refuses
+//! before the amplification limit ever sees it, so the injection pins the
+//! replay window, not the amplification budget. The core-level twin
 //! (`tests_path::an_ack_covering_everything_validates_nothing`) is where
-//! that property is pinned, by handing the core an ACK directly. Working
-//! rule 13: the fixture bounds the coverage, and this is the boundary.
+//! that property is pinned, by handing the core an ACK directly. The
+//! fixture bounds the coverage, and this is the boundary.
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! Every test is `#[tokio::test(start_paused = true)]` inside `local`.
 //! `tokio::time::timeout` is the instrument: on the paused clock it
@@ -57,11 +51,10 @@ use slither::testutil::{
 // ══════════════════════════════════════════════════════════════════════
 // harness
 //
-// Deliberately a copy of `story_mobility.rs`'s, not a shared module: these
-// two files are written by different authors in different slices and
+// Deliberately a copy of `story_mobility.rs`'s, not a shared module:
 // `tests/` has no common crate. Divergence between the two copies is
-// visible in review; a shared helper that one slice edits for its own
-// reasons is not.
+// visible in review; a shared helper edited for one file's own reasons is
+// not.
 // ══════════════════════════════════════════════════════════════════════
 
 /// Virtual-time budget for "this resolves".
@@ -175,7 +168,7 @@ async fn bi_pair(opener: &TestConnection, peer: &TestConnection, what: &str) -> 
 
 /// **Bytes**, not datagrams, that left `from` addressed to `to`.
 ///
-/// §7.3's cap is stated in bytes and a datagram count cannot express it: a
+/// The cap is stated in bytes and a datagram count cannot express it: a
 /// build sending three full-size packets against three 30-byte keepalives
 /// satisfies "three for three" and violates the rule by 40×.
 fn bytes_from_to(spied: &[Spied], from: SocketAddr, to: SocketAddr) -> u64 {
@@ -187,25 +180,22 @@ fn bytes_from_to(spied: &[Spied], from: SocketAddr, to: SocketAddr) -> u64 {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// S18 — the roam completes, and the transfer across it completes
+// The roam completes, and the transfer across it completes
 // ══════════════════════════════════════════════════════════════════════
 
 /// A large transfer across a roam completes **promptly**.
 ///
-/// This is S18's *"streams continue with no re-handshake and no data
-/// loss"*, measured against the clock rather than against eventual
-/// delivery — and under ruling 208 the clock is the whole point.
+/// Streams continue with no re-handshake and no data loss, measured against
+/// the clock rather than against eventual delivery; the clock is the whole
+/// point.
 ///
 /// # BROKEN BUILD this separates
 ///
-/// **The stall.** Ruling 203 found that a sender which builds a full-size
-/// packet, has it refused by the budget, and holds it whole makes §7.3's
-/// escape unreachable. Ruling 208 replaces the escape's *predicate* — an
-/// ACK no longer validates anything, only a matching `PATH_RESPONSE` does —
-/// so a build that shrinks correctly but never puts a `PATH_CHALLENGE` in
-/// the shrunken packet reproduces the stall exactly, one indirection later.
-/// §7.3:2249-2256 says this design *"does not repair and does not weaken"*
-/// that defect.
+/// **The stall.** A sender which builds a full-size packet, has it refused by
+/// the budget, and holds it whole makes the way out of the limit unreachable.
+/// An ACK validates nothing; only a matching `PATH_RESPONSE` does. So a build
+/// that shrinks correctly but never puts a `PATH_CHALLENGE` in the shrunken
+/// packet reproduces the stall exactly, one indirection later.
 ///
 /// Such a build still makes progress: the peer's ACKs are authenticated and
 /// window-fresh, so they fund the budget at ~40 bytes a round trip and 3×
@@ -229,8 +219,8 @@ async fn s18_a_large_transfer_across_a_roam_completes_promptly() {
         let bi = bi_pair(&ca, &cb, "a opens, b accepts").await;
         let (mut sa, mut rb, mut sb, mut ra) = (bi.o_send, bi.p_recv, bi.p_send, bi.o_recv);
 
-        // Traffic before the move, so the connection is in the state S18
-        // describes rather than a freshly-established one.
+        // Traffic before the move, so the connection is established and busy
+        // rather than freshly established.
         let warm = payload(0x01, 2048);
         write_all(&mut sa, &warm, "pre-move a→b").await;
         read_expect(&mut rb, &warm, "pre-move b reads").await;
@@ -239,7 +229,7 @@ async fn s18_a_large_transfer_across_a_roam_completes_promptly() {
         // ── the peer's network changes ───────────────────────────────
         pair.b.rebind(addr_c());
 
-        // The mover sends: roaming is receive-driven (§7.3).
+        // The mover sends: roaming is receive-driven (SE-6).
         let nudge = payload(0x02, 512);
         write_all(&mut sb, &nudge, "post-move b→a").await;
         read_expect(&mut ra, &nudge, "post-move a reads").await;
@@ -248,7 +238,7 @@ async fn s18_a_large_transfer_across_a_roam_completes_promptly() {
         assert_eq!(
             ca.remote_address(),
             addr_c(),
-            "S18: the anchor followed the move",
+            "the anchor followed the move",
         );
 
         // ── the transfer that the budget must stop throttling ────────
@@ -277,13 +267,13 @@ async fn s18_a_large_transfer_across_a_roam_completes_promptly() {
     .await;
 }
 
-/// §7.3's 3× ceiling binds an address that never answers.
+/// The 3× ceiling binds an address that never answers.
 ///
-/// *"total bytes sent to the address MUST NOT exceed `AMPLIFICATION_FACTOR`
-/// (= 3) × total bytes **received from it**, authenticated, and
-/// window-fresh."* This is the reflector property the whole section exists
-/// for, and it is the one assertion in this slice that is stated in units
-/// the tap can actually measure.
+/// The bytes sent to the address may not exceed `AMPLIFICATION_FACTOR`
+/// (= 3) × the bytes **received from it**, authenticated and window-fresh.
+/// This is the reflector property the whole limit exists for, and it is the
+/// one assertion in this file that is stated in units the tap can actually
+/// measure.
 ///
 /// The peer roams to `addr_c` and then the return path is cut, so nothing
 /// ever echoes the challenge and the address stays unvalidated for the rest
@@ -291,18 +281,18 @@ async fn s18_a_large_transfer_across_a_roam_completes_promptly() {
 ///
 /// # BROKEN BUILDS this separates
 ///
-/// * **No budget at all**, or one whose arming was lost in the ruling-168
-///   removal: 64 KiB of application data leaves for an address that has
+/// * **No budget at all**, or one whose arming was lost: 64 KiB of
+///   application data leaves for an address that has
 ///   sent us a few hundred bytes. Caught by the ratio.
 /// * **A build that holds everything and never escapes**: sends nothing at
-///   all, which satisfies any `<=` bound for free — working rule 9's
-///   degenerate case exactly. Caught by the `> 0` assertion, which is why
+///   all, which satisfies any `<=` bound for free (the degenerate case of
+///   an upper bound). Caught by the `> 0` assertion, which is why
 ///   the bound is two-sided.
 ///
 /// # What it does *not* separate, stated rather than implied
 ///
-/// It does not distinguish ruling 208's predicate from ruling 168's,
-/// because with the return path cut **neither** an ACK nor a
+/// It does not distinguish validation by a `PATH_RESPONSE` from validation
+/// by an ACK, because with the return path cut **neither** an ACK nor a
 /// `PATH_RESPONSE` can arrive. A build still validating on ACKs passes this
 /// test. That build is caught in `tests_path.rs`, and the reason it cannot
 /// be caught here is in this file's header.
@@ -364,16 +354,16 @@ async fn s18_an_address_that_never_answers_stays_under_the_three_times_ceiling()
 
         assert!(
             sent > 0,
-            "**working rule 9's other side**: a build that holds everything \
-             and never escapes satisfies the ceiling for free. §7.3 requires \
+            "a build that holds everything \
+             and never escapes satisfies the ceiling for free. The limit requires \
              the budget to admit *something* — the roaming packet funds 3× \
              its own size and the challenge must fit inside that.",
         );
         assert!(
             sent <= AMPLIFICATION_FACTOR * recv,
-            "§7.3: {sent} bytes sent to an unvalidated address against \
+            "amplification limit: {sent} bytes sent to an unvalidated address against \
              {recv} received from it — the ceiling is {}× and this is {:.2}×. \
-             This is the reflector the section exists to prevent.",
+             This is the reflector the limit exists to prevent.",
             AMPLIFICATION_FACTOR,
             sent as f64 / recv.max(1) as f64,
         );
@@ -384,13 +374,12 @@ async fn s18_an_address_that_never_answers_stays_under_the_three_times_ceiling()
 /// A peer that moves to an address which never answers dies at
 /// `DEAD_TIMEOUT`, with the **existing** `ConnectionLost::TimedOut`.
 ///
-/// `CONTRACT-7b.md` §1.5: *"Nothing new. No new timer, no new event, no new
-/// error variant... An implementer who invents a `PathValidationFailed`
-/// variant, a validation timer, or a challenge retry counter has exceeded
-/// this contract."* §7.3 says the same from the protocol side: *"If nothing
-/// at the new address ever answers, nothing is validated and the session
-/// dies by liveness inside 25 s — unconditionally, since any ack-eliciting
-/// output we aim at the address arms the death clock by itself."*
+/// Path validation adds no new timer, no new event and no new error
+/// variant: no `PathValidationFailed`, no validation timer, no challenge
+/// retry counter. If nothing at the new address ever answers, nothing is
+/// validated and the session dies by liveness inside 25 s, since any
+/// ack-eliciting output aimed at the address arms the death clock by
+/// itself.
 ///
 /// # BROKEN BUILDS this separates
 ///
@@ -398,10 +387,9 @@ async fn s18_an_address_that_never_answers_stays_under_the_three_times_ceiling()
 ///   challenge. Caught by the equality, which a `matches!` on "some death"
 ///   would not be.
 /// * One that suppresses the death clock along with the held keepalive —
-///   `CONTRACT-7b.md` §4.1 warns that this turns a spinning connection into
-///   an **immortal** one, *"which is worse and is precisely the collapse
-///   ruling 182's beacon proof warns about"*. Caught because the connection
-///   must actually die inside the window.
+///   this turns a spinning connection into an **immortal** one, which is
+///   worse. Caught because the connection must actually die inside the
+///   window.
 #[tokio::test(start_paused = true)]
 async fn s18_an_address_that_never_answers_dies_as_an_ordinary_timeout() {
     local(async {
@@ -442,8 +430,8 @@ async fn s18_an_address_that_never_answers_dies_as_an_ordinary_timeout() {
         assert_eq!(
             lost,
             ConnectionLost::TimedOut,
-            "§7.5's existing verdict, and **no new variant**: ruling 208 \
-             adds two frame types and nothing else",
+            "the existing liveness verdict, and **no new variant**: path \
+             validation adds two frame types and nothing else",
         );
     })
     .await;
@@ -451,10 +439,9 @@ async fn s18_an_address_that_never_answers_dies_as_an_ordinary_timeout() {
 
 /// Path validation is not an application-visible event.
 ///
-/// §7.3's observability is *"the `remote_address()` accessor plus the
-/// `slither::roam` trace target"*, and the only event a move emits is
-/// `AddressMoved`. `CONTRACT-7b.md` §1.5 adds no event, and working rule 8
-/// reads ruling 208's list of what it introduces as closed.
+/// Observability is the `remote_address()` accessor plus the `slither::roam`
+/// trace target, and the only event a move emits is `AddressMoved`. Path
+/// validation adds no event.
 ///
 /// # BROKEN BUILD this separates
 ///

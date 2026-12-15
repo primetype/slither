@@ -1,27 +1,13 @@
-//! Internal-surface tests for `slither::packet` — slice 1, "Packets & the
-//! gate".
+//! Internal-surface tests for `slither::packet`: the packet gate, headers,
+//! mac1 and the message 1 payload.
 //!
-//! **Authorship (CLAUDE.md working rule 6, `.slices/01-packets/PLAN.md`
-//! §9.1).** Written by an author who has not read `src/packet/`'s
-//! implementation, from `SPEC.md` §§2-5 and §17.3 plus `PLAN.md` §§2-7 (the
-//! declared API surface — names and signatures, no bytes, no offsets)
-//! alone. Slice 1 is pure wire transcription: a wrong byte order, a
+//! The packet layer is pure wire transcription: a wrong byte order, a
 //! swapped field, or a mac1 preimage one byte short all round-trip
-//! perfectly against themselves and pass any test their own author writes.
-//! The tests below deliberately assert byte positions and byte order
-//! explicitly rather than only round-tripping, per the brief.
-//!
-//! Every `golden_vectors::*` path referenced here is `PLAN.md` §8.2's own
-//! **indicative** schema, transcribed as given (module names
-//! `init_header`, `resp_header`, `data_header`, `msg1_payload`,
-//! `mac1_init`, `mac1_resp`, `prologue`, `mac1_label`, `sizes`, plus
-//! `canonical_static` and `mac1_key` for §8.3 properties 8 and 10). The
-//! plan states the derivation agent may rename; `src/packet/` is off
-//! limits to this file's author for the whole task, including
-//! `golden_vectors.rs` itself, so this schema could not be confirmed
-//! against what was actually written. A compile error here pointing at a
-//! `golden_vectors::` path is that reconciliation surfacing, not a bug in
-//! this file's reasoning.
+//! perfectly against themselves. The tests below therefore assert byte
+//! positions and byte order explicitly rather than only round-tripping, and
+//! check the golden vectors in `golden_vectors` (modules `init_header`,
+//! `resp_header`, `data_header`, `msg1_payload`, `mac1_init`, `mac1_resp`,
+//! `prologue`, `mac1_label`, `sizes`, `canonical_static` and `mac1_key`).
 
 use super::header::{DataHeader, InitHeader, RespHeader};
 use super::mac::Mac1Key;
@@ -33,7 +19,7 @@ use packtool::{Packed, Packet, View};
 
 // ═══════════════════════════════════════════════════════════════════════
 // Helpers — syntactically well-formed, cryptographically meaningless
-// datagrams. `classify` never validates content (§6.6: "not verify mac1"),
+// datagrams. `classify` never validates content (it does not verify mac1),
 // only type/version/length, so a fixed non-zero filler pattern is enough.
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -63,12 +49,11 @@ fn min_data_len() -> usize {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The gate (§3.1)
+// The gate
 // ═══════════════════════════════════════════════════════════════════════
 
 /// Every byte `0x00..=0xff` except `VERSION`, over all three well-formed
-/// packet shapes, must be dropped. §3.1: "unknown [version] ⇒ silent
-/// drop."
+/// packet shapes, must be dropped silently.
 #[test]
 fn unknown_version_is_dropped_silently() {
     for version in 0u8..=0xFF {
@@ -98,11 +83,10 @@ fn unknown_version_is_dropped_silently() {
     );
 }
 
-/// `0x00`, `0x04`, `0x05` and `0x06..=0xff` all take the same silent-drop
-/// path as an unknown type — "there is no third behaviour" (§9.3 item 2).
-/// Swept at each type's own would-be length plus several others, so a
-/// length check that accidentally only runs for the three real types
-/// cannot hide a reserved-type bug.
+/// `0x00`, `0x04`, `0x05` and `0x06..=0xff` all take the same silent-drop path
+/// as an unknown type: there is no third behaviour. Swept at each type's own
+/// would-be length plus several others, so a length check that accidentally
+/// only runs for the three real types cannot hide a reserved-type bug.
 #[test]
 fn unknown_and_reserved_types_are_dropped() {
     let lengths = [
@@ -130,7 +114,7 @@ fn unknown_and_reserved_types_are_dropped() {
     }
 }
 
-/// §3.5: "Oversize receive (> `MAX_DATAGRAM`) is a silent drop." The
+/// A received datagram larger than `MAX_DATAGRAM` is a silent drop. The
 /// boundary is inclusive: exactly `MAX_DATAGRAM` is still admissible.
 #[test]
 fn oversize_is_dropped() {
@@ -147,10 +131,10 @@ fn oversize_is_dropped() {
     );
 }
 
-/// 0 bytes, 1 byte, and each type exactly one byte short of its own
-/// minimum, all dropped. Ruling 65: the handshake types are exact, so
-/// "one byte short" here means `INIT_PACKET_LEN - 1` / `RESP_PACKET_LEN -
-/// 1`, not merely "below some floor".
+/// 0 bytes, 1 byte, and each type exactly one byte short of its own minimum,
+/// all dropped. The handshake types are exact, so "one byte short" here means
+/// `INIT_PACKET_LEN - 1` / `RESP_PACKET_LEN - 1`, not merely "below some
+/// floor".
 #[test]
 fn short_is_dropped() {
     assert!(classify::<ReferenceSuite>(&[]).is_none());
@@ -168,12 +152,11 @@ fn short_is_dropped() {
     );
 }
 
-/// Ruling 65: the pre-AEAD length gate is **exact** for the two
-/// fixed-size handshake packets, not the superseded "shorter than a fixed
-/// minimum" reading. Under that superseded reading a 197-byte
-/// HandshakeInit would pass the gate — §4.1's preimage extent would stop
-/// being a constant, and because mac1's key is derived from public data
-/// (§4.3), anyone could pad an initiation and recompute a valid tag.
+/// The pre-AEAD length gate is **exact** for the two fixed-size handshake
+/// packets, not "shorter than a fixed minimum". Under a minimum, a
+/// 197-byte HandshakeInit would pass the gate, the mac1 preimage extent
+/// would stop being a constant, and because mac1's key is derived from
+/// public data, anyone could pad an initiation and recompute a valid tag.
 ///
 /// The short side of this boundary (`LEN - 1` ⇒ `None`) is already
 /// covered by `short_is_dropped`, and by itself does not distinguish
@@ -200,7 +183,7 @@ fn handshake_length_is_exact_not_a_minimum() {
     );
     assert!(
         classify::<ReferenceSuite>(&over_init).is_none(),
-        "INIT_PACKET_LEN + 1 must be dropped (ruling 65: exact, not a minimum)"
+        "INIT_PACKET_LEN + 1 must be dropped (exact, not a minimum)"
     );
 
     let resp = resp_datagram(constants::VERSION);
@@ -219,26 +202,23 @@ fn handshake_length_is_exact_not_a_minimum() {
     );
     assert!(
         classify::<ReferenceSuite>(&over_resp).is_none(),
-        "RESP_PACKET_LEN + 1 must be dropped (ruling 65: exact, not a minimum)"
+        "RESP_PACKET_LEN + 1 must be dropped (exact, not a minimum)"
     );
 }
 
-/// §2.2 (as amended by ruling 279): a mismatched-suite packet dies at the
-/// length gate or at mac1 *when the suites differ in curve* — the branch
-/// this test pins; a same-curve sibling passes both gates and dies at the
-/// first AEAD open instead. This test is `classify`-only, so it
-/// stays independent of any live second `Channel` even though one is now
-/// available (Q-O2 was in fact adopted — see
-/// `tests/spec_packet.rs`'s `a_second_curve_derives_different_sizes`,
-/// which exercises a real X25519 suite and confirms these same 130 bytes
-/// via `channel!`'s own arithmetic rather than by hand). The length here
-/// is computed from SPEC.md §2.3's own formula with a different `PK`,
-/// which is exactly the wire-level fact the story clause is about.
+/// A mismatched-suite packet dies at the length gate or at mac1 *when the
+/// suites differ in curve* — the branch this test pins; a same-curve
+/// sibling passes both gates and dies at the first AEAD open instead. This
+/// test is `classify`-only, so it stays independent of any live second
+/// `Channel`; `tests/spec_packet.rs`'s `a_second_curve_derives_different_sizes`
+/// exercises a real X25519 suite and confirms these same 130 bytes via
+/// `channel!`'s own arithmetic rather than by hand. The length here is
+/// computed from the size formula with a different public-key length.
 #[test]
 fn a_mismatched_suite_dies_at_the_length_gate() {
     // A hypothetical suite over a 32-byte-public-key curve (X25519's
     // well-known size, not the reference suite's 65-byte P-256 points),
-    // ChaCha20-Poly1305 held fixed (TAG = 16, suite-independent per §2.3):
+    // ChaCha20-Poly1305 held fixed (TAG = 16, suite-independent):
     //   MSG1_LEN = PK + (PK + TAG) + (MSG1_PAYLOAD_LEN + TAG)
     //            = 32 + 48 + 28 = 108
     //   INIT_PACKET_LEN = INIT_HEADER_LEN + MSG1_LEN + MAC1_LEN
@@ -252,9 +232,9 @@ fn a_mismatched_suite_dies_at_the_length_gate() {
     assert!(classify::<ReferenceSuite>(&dgram).is_none());
 }
 
-/// §3.4: "An empty plaintext (16-byte tag-only ciphertext; a 30-byte
-/// datagram) is the keepalive." It must survive the gate at exactly the
-/// minimum, and one byte less must not.
+/// An empty plaintext (16-byte tag-only ciphertext; a 30-byte datagram) is the
+/// keepalive. It must survive the gate at exactly the minimum, and one byte
+/// less must not.
 #[test]
 fn keepalive_is_the_minimum_data_packet() {
     assert!(
@@ -266,11 +246,11 @@ fn keepalive_is_the_minimum_data_packet() {
     );
 }
 
-/// A seeded sweep of random datagrams of random length `0..=1300`. The
-/// only property under test is "does not panic" — the result is always
+/// A seeded sweep of random datagrams of random length `0..=1300`. The only
+/// property under test is "does not panic" — the result is always
 /// `Option<Inbound>`, so there is nothing else to assert against a
-/// deliberately-garbage input. No `proptest` dependency (slice 0's scope
-/// fence): a fixed-seed `ChaCha20Rng` sweep is deterministic and cheap.
+/// deliberately-garbage input. No `proptest` dependency: a fixed-seed
+/// `ChaCha20Rng` sweep is deterministic and cheap.
 #[test]
 fn the_gate_never_panics() {
     use rand_chacha::ChaCha20Rng;
@@ -286,10 +266,9 @@ fn the_gate_never_panics() {
     }
 }
 
-/// §3.4: "The 14 header bytes are the AEAD associated data, verbatim."
-/// Checked by pointer identity against the input, not only by equality —
-/// a re-encoded AD would pass an equality check today and be a permanent
-/// hazard tomorrow.
+/// The 14 header bytes are the AEAD associated data, verbatim. Checked by
+/// pointer identity against the input, not only by equality — a re-encoded AD
+/// would pass an equality check today and be a permanent hazard tomorrow.
 #[test]
 fn data_ad_is_the_leading_header_bytes_verbatim() {
     let dgram = data_datagram(constants::VERSION, min_data_len() + 5);
@@ -307,10 +286,10 @@ fn data_ad_is_the_leading_header_bytes_verbatim() {
     }
 }
 
-/// §4.1: the mac1 preimage is "all packet bytes preceding the tag" — for
-/// both handshake types (ruling 65's exact-length reading), `preimage` and
-/// `mac1` must partition the whole datagram with no gap and no overlap,
-/// and both must be borrows of the input, not copies.
+/// The mac1 preimage is all packet bytes preceding the tag. For both handshake
+/// types (exact lengths), `preimage` and `mac1` must partition the whole
+/// datagram with no gap and no overlap, and both must be borrows of the input,
+/// not copies.
 #[test]
 fn handshake_preimage_and_tag_partition_the_datagram() {
     let init = init_datagram(constants::VERSION);
@@ -337,11 +316,11 @@ fn handshake_preimage_and_tag_partition_the_datagram() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The headers (§3.2-3.4)
+// The headers
 // ═══════════════════════════════════════════════════════════════════════
 
 /// A runtime mirror of `header.rs`'s `const _: () = assert!(...)` pins
-/// (§4.3), so the guarantee survives if a const assert is ever dropped.
+/// so the guarantee survives if a const assert is ever dropped.
 #[test]
 fn header_sizes_match_constants() {
     assert_eq!(<InitHeader as Packed>::SIZE, constants::INIT_HEADER_LEN);
@@ -354,7 +333,7 @@ fn header_sizes_match_constants() {
 }
 
 /// Pack then unpack over a sweep including `0`, `1`, `u32::MAX` and
-/// `u64::MAX`/`u64::MAX - 1`. Not a byte test — the bytes are §8's golden
+/// `u64::MAX`/`u64::MAX - 1`. Not a byte test — the bytes are the golden
 /// vectors.
 #[test]
 fn headers_round_trip() {
@@ -399,11 +378,10 @@ fn headers_round_trip() {
     }
 }
 
-/// §4.1's asymmetry: "RespHeader is `sender` then `receiver`". Distinct,
-/// non-palindromic values so a field swap cannot hide behind equal inputs.
-/// Stated dependency (§9.3 item 12): a *consistently* swapped encode+decode
-/// passes this test and is caught only by golden vector group 4 — both
-/// tests are necessary, neither alone suffices.
+/// RespHeader is `sender` then `receiver`. Distinct, non-palindromic values so
+/// a field swap cannot hide behind equal inputs. A *consistently* swapped
+/// encode+decode passes this test and is caught only by the golden vectors for
+/// the response header: both tests are necessary, neither alone suffices.
 #[test]
 fn resp_header_fields_do_not_swap() {
     const SENDER: u32 = 0x0A0B_0C0D;
@@ -420,22 +398,19 @@ fn resp_header_fields_do_not_swap() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// mac1 (§4)
+// mac1
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Vector group 8, stage one alone, so a failure localises to the
-/// derivation rather than the tag.
+/// The mac1 key-derivation vector, stage one alone, so a failure localises
+/// to the derivation rather than the tag.
 ///
-/// **Gap, reported rather than worked around silently (CLAUDE.md working
-/// rule 1):** `PLAN.md` §5.3's `Mac1Key` sketch exposes no accessor for
-/// the derived 32-byte key and no `PartialEq` on `Mac1Key` itself, so
-/// stage one cannot actually be isolated through the declared API — any
+/// **Gap:** `Mac1Key` exposes no accessor for the derived 32-byte key and
+/// no `PartialEq`, so stage one cannot actually be isolated — any
 /// check must go through `.tag()` or `.verify()`, both of which also
 /// exercise stage two. `.verify()` is used here (rather than `.tag()`,
 /// which `mac1_tag_matches_the_golden_vectors` below already covers) so
 /// this is not a byte-for-byte duplicate of that test. A `#[cfg(test)]`
-/// key accessor on `Mac1Key` would let a future version of this test
-/// isolate stage one as the plan intends.
+/// key accessor on `Mac1Key` would let this test isolate stage one.
 #[test]
 fn mac1_key_matches_the_golden_vector() {
     let key = Mac1Key::derive(&golden_vectors::canonical_static::BYTES);
@@ -449,7 +424,7 @@ fn mac1_key_matches_the_golden_vector() {
     ));
 }
 
-/// Vector group 9, both preimage shapes.
+/// The mac1 tag vectors, both preimage shapes.
 #[test]
 fn mac1_tag_matches_the_golden_vectors() {
     let key = Mac1Key::derive(&golden_vectors::canonical_static::BYTES);
@@ -502,22 +477,19 @@ fn mac1_rejects_every_single_bit_flip() {
     }
 }
 
-/// Ruling 4.4: mac1 is fixed keyed-BLAKE2b for **every** suite — it must
-/// not follow `Channel::Hash`.
+/// mac1 is fixed keyed-BLAKE2b for **every** suite — it must not follow
+/// `Channel::Hash`.
 ///
-/// `Mac1Key::derive`/`tag` (§5.3) take no suite type parameter at all —
-/// there is no `C: Channel` for a "wrong" suite's hash to leak through —
-/// so the strongest guard available through the declared API is
-/// structural: this test declares a second, genuinely different suite
-/// (`Hash = Sha256` rather than the reference suite's `Blake2b`) via
-/// `channel!`, in its own module (PLAN.md §3.5b: one `channel!` per
-/// module), and shows mac1 over the same bytes is computed by exactly one
-/// code path regardless of which suite is in scope — because nothing in
-/// `Mac1Key`'s signature can name a `Channel` to begin with. If a future
-/// "improvement" made `Mac1Key` generic over `C::Hash` (ruling 4.4 calls
-/// this out by name as the change a reviewer would praise), this suite
-/// declaration is exactly what such a change would need to thread
-/// through.
+/// `Mac1Key::derive`/`tag` take no suite type parameter at all — there is no
+/// `C: Channel` for a "wrong" suite's hash to leak through — so the strongest
+/// guard available through the declared API is structural: this test declares a
+/// second, genuinely different suite (`Hash = Sha256` rather than the reference
+/// suite's `Blake2b`) via `channel!`, in its own module (one `channel!` per
+/// module), and shows mac1 over the same bytes is computed by exactly one code
+/// path regardless of which suite is in scope — because nothing in `Mac1Key`'s
+/// signature can name a `Channel` to begin with. If a future "improvement" made
+/// `Mac1Key` generic over `C::Hash`, this suite declaration is exactly what
+/// such a change would need to thread through.
 #[test]
 fn mac1_does_not_follow_the_suite_hash() {
     mod second_hash_suite {
@@ -532,7 +504,7 @@ fn mac1_does_not_follow_the_suite_hash() {
         <ReferenceSuite as Channel>::PROTOCOL_NAME,
         "varying only the Hash must still produce a different protocol name"
     );
-    // Hash does not enter §2.3's size arithmetic (PK and TAG do): every
+    // Hash does not enter the size arithmetic (public key and tag do): every
     // derived size must still match the reference suite's.
     assert_eq!(
         <SecondHash as Channel>::MSG1_LEN,
@@ -559,9 +531,8 @@ fn mac1_does_not_follow_the_suite_hash() {
     );
 }
 
-/// §4.4: P-256 mac1 keying moved from the pre-release drafts' 33-byte
-/// compressed form to the 65-byte uncompressed canonical form.
-/// `Mac1Key::derive` takes a plain `&[u8]` (§5.3), so nothing in its
+/// P-256 mac1 keying uses the 65-byte uncompressed canonical form, not a
+/// 33-byte compressed one. `Mac1Key::derive` takes a plain `&[u8]`, so nothing in its
 /// signature enforces the length structurally; this instead demonstrates
 /// sensitivity to the full 65-byte input by comparing against an
 /// (arbitrary — not a real SEC1 compressed point) 33-byte prefix of the
@@ -583,14 +554,12 @@ fn mac1_keys_on_the_canonical_static() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The msg1 payload (§5.2)
+// The msg1 payload
 // ═══════════════════════════════════════════════════════════════════════
 //
-// `Msg1Payload` is constructible via `Msg1Payload::new(secs, nanos)` (per
-// the coordinator's amendment to PLAN.md §7's declared API, circulated
-// during this task rather than discovered by reading `src/packet/`).
+// `Msg1Payload` is constructible via `Msg1Payload::new(secs, nanos)`.
 
-/// Vector group 11.
+/// The message 1 payload golden vector.
 #[test]
 fn msg1_payload_matches_the_golden_vector() {
     let payload = Msg1Payload::new(
@@ -604,14 +573,13 @@ fn msg1_payload_matches_the_golden_vector() {
     );
 }
 
-/// §5.2 / §3.1's ruling-64 exception: the msg1 timestamp is big-endian,
-/// deliberately, unlike the little-endian header fields. Encodes a chosen
-/// `(secs, nanos)` and asserts the result is **not** the little-endian
-/// encoding of the same two fields, computed independently inside this
-/// test — pinning byte order without naming a byte, so it works alongside
-/// the independent golden vectors rather than duplicating them. Values are
-/// non-palindromic and above 256 in every byte pair, per the brief, so LE
-/// and BE genuinely disagree.
+/// The msg1 timestamp is big-endian, deliberately, unlike the little-endian
+/// header fields. Encodes a chosen `(secs, nanos)` and asserts the result is
+/// **not** the little-endian encoding of the same two fields, computed
+/// independently inside this test — pinning byte order without naming a byte,
+/// so it works alongside the independent golden vectors rather than duplicating
+/// them. Values are non-palindromic and above 256 in every byte pair, so LE and
+/// BE genuinely disagree.
 #[test]
 fn msg1_payload_is_big_endian_not_little() {
     const SECS: u64 = 0x0102_0304_0506_0708;
@@ -634,8 +602,8 @@ fn msg1_payload_is_big_endian_not_little() {
 }
 
 /// `decode ∘ encode == id`, and the derived `Ord` agrees with `(secs,
-/// nanos)` chronological order — slice 2's strictly-greater guard (§5.3)
-/// and the timestamp-guard orphan cap (§17.1) both depend on this.
+/// nanos)` chronological order — the responder's strictly-greater
+/// timestamp guard depends on this.
 #[test]
 fn msg1_payload_round_trips_and_orders_chronologically() {
     let payload = Msg1Payload::new(
@@ -653,7 +621,7 @@ fn msg1_payload_round_trips_and_orders_chronologically() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The golden harness (§8)
+// The golden harness
 // ═══════════════════════════════════════════════════════════════════════
 
 #[test]
@@ -779,9 +747,9 @@ fn golden_canonical_static() {
     );
 }
 
-/// Vector group 12 against both `constants::*` and `<ReferenceSuite as
+/// The size vectors against both `constants::*` and `<ReferenceSuite as
 /// Channel>::*` — the bridge between the independently-derived vectors and
-/// slice 0's already-committed literals.
+/// the committed constants.
 #[test]
 fn sizes_match_the_golden_vectors() {
     use golden_vectors::sizes as g;
@@ -812,17 +780,15 @@ fn sizes_match_the_golden_vectors() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The ruling-64 fence
+// Byte-order fence
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Ruling 64's third argument was that big-endian "forced every header
-/// field to `[u8; N]` with `to_be_bytes`/`from_be_bytes` at each site …
-/// adding a place to be wrong per field". This makes that argument
-/// permanent: `to_le_bytes`/`from_le_bytes` must not appear anywhere in
-/// `src/packet/` (packtool's derive is the only little-endian encoder —
-/// PLAN.md §4.2 point 1), and `to_be_bytes`/`from_be_bytes` may appear
-/// only in `payload.rs` (§7 — the one place a big-endian integer sits next
-/// to a little-endian one). Scoped to the implementation files only
+/// Hand-written byte-order conversion at each header field is a place to
+/// be wrong per field. `to_le_bytes`/`from_le_bytes` must not appear
+/// anywhere in `src/packet/` (packtool's derive is the only little-endian
+/// encoder), and `to_be_bytes`/`from_be_bytes` may appear only in
+/// `payload.rs` (the one place a big-endian integer sits next to a
+/// little-endian one). Scoped to the implementation files only
 /// (`mod.rs`, `suite.rs`, `header.rs`, `mac.rs`, `payload.rs`) — this
 /// file's own tests legitimately compute both byte orders inline for
 /// comparison, which would otherwise be a false positive.
@@ -840,7 +806,7 @@ fn no_hand_rolled_byte_order_outside_the_payload_codec() {
         assert!(
             !src.contains("to_le_bytes") && !src.contains("from_le_bytes"),
             "{name} contains a hand-rolled little-endian conversion; \
-             packtool's derive is the only permitted LE encoder (ruling 64)"
+             packtool's derive is the only permitted LE encoder"
         );
 
         if *name != "payload.rs" {

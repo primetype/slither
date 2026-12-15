@@ -1,9 +1,8 @@
-//! The heap held per parked KEM mid-state (ruling 296: *"each handshake
-//! receives a shared, reference-counted handle to the one ML-KEM static
-//! private key instead of its own copy"*), measured from public items
-//! through a counting global allocator.
+//! The heap held per parked KEM mid-state, measured from public items through a
+//! counting global allocator. Each handshake holds a shared, reference-counted
+//! handle to the one ML-KEM static private key instead of its own copy.
 //!
-//! A responder is parked where ruling 296 says the static is held: between
+//! A responder is parked where the static is held: between
 //! the read of message 1 and the writing of message 2, here the
 //! `Msg1Intro` state `HandshakeSteps::read_msg1_intro` returns (the state
 //! the staged ladder parks behind `Claimed`). Each mid-state is built the
@@ -18,9 +17,7 @@
 //! static allocates none. The positive control parks N mid-states over a
 //! `duplicate` of a key per state, which is what a copying identity does,
 //! and allocates exactly N: the instrument sees a copy when there is one.
-//! The live heap per parked state is measured for both and printed, for
-//! SPEC §17.5's staged mid-state row (ruling 296: *"the per-state heap for
-//! ML-KEM-768 is not measured"*).
+//! The live heap per parked state is measured for both and printed.
 //!
 //! Its own test binary, with a single `#[test]`, so that nothing else
 //! allocates on the measured thread while a window is open.

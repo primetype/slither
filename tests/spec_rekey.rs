@@ -1,27 +1,26 @@
-//! **The epoch ratchet — §7.7, Appendix B (ruling 251).**
+//! **The epoch ratchet (SE-1).**
 //!
-//! > Transport keys ratchet forward on a counter-derived schedule. A
-//! > message sealed at `counter` belongs to epoch
-//! > `counter / REKEY_EPOCH_MSGS`; each direction ratchets independently;
-//! > the counter is **never reset** by the ratchet. […] The receiver
-//! > retains the current and immediately preceding epoch keys (straggler
-//! > tolerance: one epoch back); anything older is refused, its key
-//! > ratcheted away.
+//! Transport keys ratchet forward on a counter-derived schedule. A
+//! message sealed at `counter` belongs to epoch
+//! `counter / REKEY_EPOCH_MSGS`; each direction ratchets independently;
+//! the counter is **never reset** by the ratchet. The receiver
+//! retains the current and immediately preceding epoch keys (straggler
+//! tolerance: one epoch back); anything older is refused, its key
+//! ratcheted away.
 //!
-//! # Why this file exists (ruling 251)
+//! # Why this file exists
 //!
-//! The ratchet worked and **nothing observed it**: hard-wiring the epoch
-//! schedule to never-rekey left all 1 041 tests green. `with_epoch_size`
-//! (ruling 82's knob, `config.rs:183`) was exercised by one setter unit
-//! test, and no test configured a small epoch and crossed a boundary
-//! *through an endpoint*. This file is the config-knob half of ruling 82's
-//! *"a configurable epoch pins the boundary behaviour and a separate
-//! constant test pins the value — independently"*; `story_rekey.rs` is the
-//! same behaviour at the production constant, and the value is pinned
+//! A ratchet that never rekeys is a failure no other test observes:
+//! `with_epoch_size` is exercised by one setter unit test, and nothing else
+//! configures a small epoch and crosses a boundary *through an endpoint*.
+//! This file is the config-knob half: a configurable epoch pins the
+//! boundary behaviour and a separate constant test pins the value,
+//! independently. `story_rekey.rs` is the same behaviour at the production
+//! constant, and the value is pinned
 //! [here](rk1_the_rekey_of_zeros_vector) by computation rather than by
 //! round trip.
 //!
-//! # Working rule 9 — which build each test separates
+//! # Which build each test separates
 //!
 //! Every test below carries a `BROKEN BUILD:` block. Two mutations matter
 //! and they are **not** separated by the same assertions:
@@ -30,9 +29,9 @@
 //!   (`epoch_size` forced to `u64::MAX`, or the config knob ignored).
 //!   Only [`rk4`](rk4_a_packet_two_epochs_back_does_not_open) fails it:
 //!   *the boundary crossing being invisible is satisfied for free by the
-//!   build in which nothing ever happens*, so [`rk2`](rk2_crossing_several_epoch_boundaries_is_invisible)
-//!   is a conformance statement and says so rather than pretending to be a
-//!   pin.
+//!   build in which nothing ever happens*, so
+//!   [`rk2`](rk2_crossing_several_epoch_boundaries_is_invisible) is a
+//!   conformance statement and says so rather than pretending to be a pin.
 //! * **current-epoch-only** — a receiver that keeps one key instead of
 //!   two. [`rk5`](rk5_a_packet_one_epoch_back_still_opens) fails it, and
 //!   [`rk4`](rk4_a_packet_two_epochs_back_does_not_open) passes it, which
@@ -40,12 +39,12 @@
 //!
 //! # The instrument: hold a packet, then post it late
 //!
-//! §7.7's refusal is *"a generic decryption failure at the hiss surface"* —
-//! silent, with no event and no error. An integration test therefore cannot
-//! observe the refusal directly; it can only observe **what a packet
+//! The refusal of an old epoch is a generic decryption failure at the hiss
+//! surface — silent, with no event and no error. An integration test
+//! therefore cannot observe the refusal directly; it can only observe **what a packet
 //! carried, or failed to carry, to the application**. The carrier is an
-//! unreliable datagram (§11.1: *"no delivery promise … no
-//! retransmission"*), because it is the one payload the stack will not
+//! unreliable datagram (which carries no delivery promise and is never
+//! retransmitted), because it is the one payload the stack will not
 //! re-send behind the test's back — a stream frame held back and injected
 //! late would have been retransmitted at its own counter long before, and
 //! "the application never saw it" would be true of a conforming build and a
@@ -60,10 +59,10 @@
 //!
 //! **The held packet has never been delivered**, which is the whole reason
 //! the hold exists: replaying a packet the peer already opened would be
-//! refused by §7.2's replay window in *every* build, and the assertion
-//! would separate nothing (working rule 9). `REPLAY_WINDOW` is 2 048 bits
-//! and every counter distance used here is under 60, so the window admits
-//! all of them and the epoch is the only thing that can refuse.
+//! refused by the replay window in *every* build, and the assertion would
+//! separate nothing. `REPLAY_WINDOW` is 2 048 bits and every counter
+//! distance used here is under 60, so the window admits all of them and the
+//! epoch is the only thing that can refuse.
 //!
 //! # Paused clock, and one thing deliberately avoided
 //!
@@ -95,25 +94,25 @@ use slither::testutil::{FlakyPolicy, Pair, Tap, TestConnection, TestRecvStream, 
 // FIXTURE
 // ══════════════════════════════════════════════════════════════════════
 
-/// The epoch size these tests configure (ruling 82's knob).
+/// The epoch size these tests configure.
 ///
-/// Not 1, and not 2. §7.2's ACK machinery and §14's congestion control both
+/// Not 1, and not 2. The ACK machinery and congestion control both
 /// react to packet counts, and an epoch of 1 or 2 makes every packet a
-/// boundary — ruling 251 measured 14 unrelated tests breaking under
-/// `epoch_size = 1`. 16 is large enough that a settle-step's two or three
-/// packets cannot skip an epoch (which is what makes
-/// [`pump_until_epoch`]'s exactness assertions sound) and small enough that
-/// crossing two boundaries costs about forty small datagrams.
+/// boundary: 14 unrelated tests broke under `epoch_size = 1`. 16 is large
+/// enough that a settle-step's two or three packets cannot skip an epoch
+/// (which is what makes [`pump_until_epoch`]'s exactness assertions sound)
+/// and small enough that crossing two boundaries costs about forty small
+/// datagrams.
 const EPOCH: u64 = 16;
 
-/// The config both endpoints share. §7.7: *"both ends must pass the
-/// identical epoch size"* (Appendix B) — `Pair::seeded_with` hands one
-/// `Config` to both, which is the only arrangement that satisfies it.
+/// The config both endpoints share. Both ends must pass the identical epoch
+/// size; `Pair::seeded_with` hands one `Config` to both, which is the only
+/// arrangement that satisfies it.
 fn small_epoch_config() -> Config {
     Config::new().with_epoch_size(NonZeroU64::new(EPOCH).expect("EPOCH is nonzero"))
 }
 
-/// A packet as the tap saw it: its §3.4 counter, and its sealed length.
+/// A packet as the tap saw it: its counter, and its sealed length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Sealed {
     counter: u64,
@@ -121,8 +120,8 @@ struct Sealed {
 }
 
 impl Sealed {
-    /// §7.7: *"a message sealed at `counter` belongs to epoch
-    /// `counter / epoch_size`"*.
+    /// A message sealed at `counter` belongs to epoch
+    /// `counter / epoch_size`.
     fn epoch(self) -> u64 {
         self.counter / EPOCH
     }
@@ -130,8 +129,8 @@ impl Sealed {
 
 /// Every Data packet `who` has handed to the fabric, in send order.
 ///
-/// The counter is read out of the header rather than out of a core: §3.4
-/// fixes the Data header as
+/// The counter is read out of the header rather than out of a core. The
+/// Data header is
 /// `type(1) ‖ version(1) ‖ receiver_index(4) ‖ counter(8)`, little-endian,
 /// in clear (`DATA_HEADER_LEN` = 14) — the header is the AEAD's associated
 /// data, so these eight bytes are exactly the counter the packet was sealed
@@ -226,7 +225,7 @@ async fn claim_ready(c: &TestConnection, what: &str) -> Vec<u16> {
 
 /// Send one small datagram and give both drivers their turns.
 ///
-/// Small on purpose. §14.5's admission gate holds the sender to
+/// Small on purpose. The congestion window holds the sender to
 /// `INITIAL_WINDOW` (12 000 bytes) of un-acknowledged data, and these tests
 /// deliberately never advance the clock, so no ACK is ever delayed into
 /// existence and nothing in flight is ever released. Forty 30-byte packets
@@ -265,7 +264,7 @@ async fn pump_until_epoch(
         < target
     {
         nudge(ca, tag).await;
-        // Drain B so nothing is lost to §11.3's bounded receive side; the
+        // Drain B so nothing is lost to the bounded receive side; the
         // tags are not the subject here, only the counters are.
         let _ = claim_ready(cb, "pump drain").await;
         tag += 1;
@@ -297,7 +296,7 @@ async fn pump_until_epoch(
 ///
 /// The returned packet is one **the peer has never seen**, which is what
 /// makes a later [`Network::inject`] of it a test of the epoch and not of
-/// §7.2's replay window.
+/// the replay window.
 ///
 /// [`Network::inject`]: slither::testutil::Network::inject
 async fn hold_one(pair: &Pair, ca: &TestConnection, tap: &Tap, tag: u16) -> (Vec<u8>, Sealed) {
@@ -384,17 +383,16 @@ async fn read_exactly(r: &mut TestRecvStream, n: usize, what: &str) -> Vec<u8> {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// 1. The `Rekey()` vector — §7.7's constant, pinned by computation
+// 1. The `Rekey()` vector, pinned by computation
 // ══════════════════════════════════════════════════════════════════════
 
-/// §7.7: *"Epoch `e`'s key is Noise §11.3 `Rekey()` applied `e` times:
-/// `Rekey(k) = ENCRYPT(k, 2⁶⁴ − 1, empty, zeros[32])[0..32]`. The
-/// ChaCha20-Poly1305 vector […]:
-/// `REKEY(0³²) = 25ce…4c58`"*.
+/// Epoch `e`'s key is Noise's `Rekey()` (Noise spec section 11.3) applied
+/// `e` times: `Rekey(k) = ENCRYPT(k, 2⁶⁴ − 1, empty, zeros[32])[0..32]`.
+/// For ChaCha20-Poly1305, `REKEY(0³²) = 25ce…4c58`.
 ///
-/// **Ruling 251 decided this file is that vector's home**, and why it
-/// cannot be a round trip: *"a both-sides-hiss boundary test cannot pin it,
-/// because a wrong `Rekey()` agrees with itself"*. Every other test here
+/// This file is that vector's home, and it cannot be a round trip: a
+/// both-sides-hiss boundary test cannot pin it, because a wrong `Rekey()`
+/// agrees with itself. Every other test here
 /// drives both ends of one implementation; if hiss ratcheted with, say, the
 /// nonce `0` instead of `2⁶⁴ − 1`, or kept the tag instead of the
 /// ciphertext, both ends would do it identically and every behavioural test
@@ -404,10 +402,10 @@ async fn read_exactly(r: &mut TestRecvStream, n: usize, what: &str) -> Vec<u8> {
 /// The construction is spelled out from the Noise spec rather than borrowed
 /// from hiss, which is the point — an independent computation:
 ///
-/// * the AEAD is ChaCha20-Poly1305 — §2.2's reference suite is
+/// * the AEAD is ChaCha20-Poly1305 — the reference suite is
 ///   `P256 / ChaChaPoly / Blake2b`;
-/// * §3.4: *"Noise builds the ChaChaPoly nonce as
-///   `32 zero bits ‖ LE64(counter)`"*, so `n = 2⁶⁴ − 1` is four zero bytes
+/// * Noise builds the ChaChaPoly nonce as
+///   `32 zero bits ‖ LE64(counter)`, so `n = 2⁶⁴ − 1` is four zero bytes
 ///   then eight `0xFF`;
 /// * the associated data is empty and the plaintext is `zeros[32]`;
 /// * `Rekey` keeps `[0..32]` — the ciphertext, **not** the 16-byte tag.
@@ -417,12 +415,12 @@ async fn read_exactly(r: &mut TestRecvStream, n: usize, what: &str) -> Vec<u8> {
 /// them is visible to a test that opens what it sealed.
 ///
 /// The `cryptoxide` call is a **test-only** computation over fixed
-/// constants — the golden-wire philosophy, not session cryptography
-/// (ruling 251). Nothing in `src/` gains a primitive: every session
-/// Noise/curve/AEAD operation still flows through hiss.
+/// constants — the golden-wire philosophy, not session cryptography.
+/// Nothing in `src/` gains a primitive: every session Noise/curve/AEAD
+/// operation still flows through hiss.
 #[test]
 fn rk1_the_rekey_of_zeros_vector() {
-    /// `Rekey(k)` — Noise §11.3, as §7.7 writes it.
+    /// `Rekey(k)` — Noise spec section 11.3, as the epoch rule uses it.
     fn rekey(key: &[u8; 32]) -> [u8; 32] {
         let mut nonce = [0u8; 12];
         nonce[4..].copy_from_slice(&u64::MAX.to_le_bytes());
@@ -443,9 +441,9 @@ fn rk1_the_rekey_of_zeros_vector() {
     assert_eq!(
         hex(&once),
         REKEY_OF_ZEROS,
-        "§7.7's `REKEY(0³²)` vector. If this is the only red in the file, the \
-         spec's constant and this construction disagree — that is a ruling, not \
-         an expectation to update (CLAUDE.md's wire-pin rule)."
+        "the `REKEY(0³²)` vector. If this is the only red in the file, the \
+         specified constant and this construction disagree — that needs a \
+         decision, not an expectation update."
     );
 
     // The transform is not the identity and not a fixed point: epoch 2's
@@ -458,7 +456,7 @@ fn rk1_the_rekey_of_zeros_vector() {
     assert_ne!(
         hex(&twice),
         hex(&once),
-        "§7.7: epoch `e`'s key is `Rekey()` applied `e` times, so applying it \
+        "epoch `e`'s key is `Rekey()` applied `e` times, so applying it \
          again must move"
     );
     assert_ne!(
@@ -469,31 +467,31 @@ fn rk1_the_rekey_of_zeros_vector() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// 2. Crossing boundaries is invisible (ruling 82's knob)
+// 2. Crossing boundaries is invisible
 // ══════════════════════════════════════════════════════════════════════
 
-/// **S23 at the configurable epoch.** §7.7 / Appendix B: *"seals cross the
-/// epoch boundary invisibly — a stream is byte-exact across it, with no
+/// **The ratchet at the configurable epoch.** Seals cross the
+/// epoch boundary invisibly: a stream is byte-exact across it, with no
 /// handshake, no round trip and no application-visible event; each
-/// direction ratchets independently; the counter is never reset."*
+/// direction ratchets independently; the counter is never reset.
 ///
 /// A 96 KiB stream over an epoch of [`EPOCH`] messages crosses several
-/// boundaries — five on the base commit, and *at least three* is asserted
-/// from the wire rather than assumed — and the bytes come out identical.
+/// boundaries — about five, and *at least three* is asserted from the wire
+/// rather than assumed — and the bytes come out identical.
 ///
 /// **This test separates nothing, and says so.** A never-rekey build passes
 /// it in full: *boundary-invisibility alone is satisfied for free by the
-/// build in which nothing ever happens* (ruling 251). It is here because
-/// S23's acceptance is a **negative** obligation — the ratchet must produce
-/// no handshake, no extra round trip, no event, no lost byte — and a
-/// negative obligation is still worth executing even when its degenerate
-/// build satisfies it. [`rk4`](rk4_a_packet_two_epochs_back_does_not_open)
-/// is the test that fails the degenerate build.
+/// build in which nothing ever happens*. It is here because the obligation
+/// is **negative** — the ratchet must produce no handshake, no extra round
+/// trip, no event, no lost byte — and a negative obligation is still worth
+/// executing even when its degenerate build satisfies it.
+/// [`rk4`](rk4_a_packet_two_epochs_back_does_not_open) is the test that
+/// fails the degenerate build.
 ///
 /// BROKEN BUILD (what it *does* catch): one that re-handshakes at the
 /// boundary (`handshakes` grows, or a DH is charged), one that resets the
 /// counter with the epoch (the counters stop being strictly increasing —
-/// and §7.2's replay window would then eat the whole second epoch), and one
+/// and the replay window would then eat the whole second epoch), and one
 /// that drops or reorders the bytes sealed either side of a boundary.
 #[tokio::test(start_paused = true)]
 async fn rk2_crossing_several_epoch_boundaries_is_invisible() {
@@ -525,7 +523,7 @@ async fn rk2_crossing_several_epoch_boundaries_is_invisible() {
 
         assert!(
             got == want,
-            "§7.7: the stream is byte-exact across every epoch boundary it \
+            "the stream is byte-exact across every epoch boundary it \
              crossed"
         );
 
@@ -535,7 +533,7 @@ async fn rk2_crossing_several_epoch_boundaries_is_invisible() {
         let last = sealed.last().expect("A sealed Data packets").counter;
         assert!(
             sealed.windows(2).all(|w| w[1].counter > w[0].counter),
-            "§7.7: *the counter is never reset by the ratchet* — A's counters \
+            "the counter is never reset by the ratchet — A's counters \
              must be strictly increasing across every boundary, got {:?}",
             sealed.iter().map(|s| s.counter).collect::<Vec<_>>()
         );
@@ -552,13 +550,13 @@ async fn rk2_crossing_several_epoch_boundaries_is_invisible() {
         assert_eq!(
             handshakes(&tap),
             handshakes_after_establish,
-            "S23: *there is no DH re-handshake* — not one handshake packet may \
+            "*there is no DH re-handshake* — not one handshake packet may \
              appear after establishment"
         );
         assert_eq!(
             (pair.a.dhs.get(), pair.b.dhs.get()),
             (dhs_a, dhs_b),
-            "S23: the ratchet is symmetric-key only; a single charged DH means a \
+            "the ratchet is symmetric-key only; a single charged DH means a \
              handshake happened"
         );
         assert!(
@@ -589,7 +587,7 @@ async fn rk2_crossing_several_epoch_boundaries_is_invisible() {
 // 3. Each direction ratchets independently
 // ══════════════════════════════════════════════════════════════════════
 
-/// §7.7: *"each direction ratchets independently"*.
+/// Each direction ratchets independently.
 ///
 /// A sends far enough to leave two epochs behind while B, sending nothing
 /// but ACKs, stays in its own epoch 0 — proved from the wire on both sides.
@@ -636,7 +634,7 @@ async fn rk3_the_two_directions_ratchet_independently() {
         assert_eq!(
             claim_ready(&ca, "B's reply from its own epoch").await,
             vec![500],
-            "§7.7: each direction ratchets independently — B seals in epoch \
+            "each direction ratchets independently — B seals in epoch \
              {b_epoch} while A is in epoch {a_epoch}, and A must open it"
         );
 
@@ -645,7 +643,7 @@ async fn rk3_the_two_directions_ratchet_independently() {
         assert_eq!(
             claim_ready(&cb, "A's reply from its own epoch").await,
             vec![501],
-            "§7.7: and the higher-epoch direction is unaffected by the lower one"
+            "and the higher-epoch direction is unaffected by the lower one"
         );
     })
     .await;
@@ -655,11 +653,11 @@ async fn rk3_the_two_directions_ratchet_independently() {
 // 4. THE SEPARATOR — two epochs back does not open
 // ══════════════════════════════════════════════════════════════════════
 
-/// **§7.7's refusal, and the one assertion in this file a never-rekey build
-/// fails.**
+/// **The refusal of an old epoch, and the one assertion in this file a
+/// never-rekey build fails.**
 ///
-/// > The receiver retains the current and immediately preceding epoch keys
-/// > […]; anything older is refused, its key ratcheted away.
+/// The receiver retains the current and immediately preceding epoch keys;
+/// anything older is refused, its key ratcheted away.
 ///
 /// A datagram is sealed in epoch *e*, held off the wire, and posted only
 /// after B has committed to epoch *e + 2* — a distance proved from the tap,
@@ -671,19 +669,18 @@ async fn rk3_the_two_directions_ratchet_independently() {
 /// current epoch and injected the same way immediately afterwards, and it
 /// must arrive. The order is deliberate — the refusal is asserted first, by
 /// absence, and the arrival that follows proves the instrument was working
-/// when that absence was measured (working rule 12: a true lemma about the
-/// wrong state proves nothing).
+/// when that absence was measured.
 ///
 /// BROKEN BUILD: **the never-rekey build** — `epoch_size` hard-wired to
 /// `u64::MAX`, or `Config::with_epoch_size` ignored, or any schedule under
 /// which no epoch is ever left. Every key stays epoch 0's, the held packet
 /// opens on arrival, tag 1 reaches the application and this test is red.
 /// Also red on a receiver that keeps *three* epochs instead of two, or that
-/// re-derives an old key on demand — §7.7 forbids both: *"anything older is
-/// refused, its key ratcheted away […] Implementations must not chase
-/// epochs."*
+/// re-derives an old key on demand — the rule forbids both: anything older is
+/// refused, its key ratcheted away, and implementations must not chase
+/// epochs.
 ///
-/// NOT SEPARATED, deliberately: §7.2's replay window cannot produce this
+/// NOT SEPARATED, deliberately: the replay window cannot produce this
 /// silence. The held packet was destroyed by the fabric before delivery, so
 /// B has never seen its counter, and the distance from B's highest opened
 /// counter is under 60 — far inside `REPLAY_WINDOW`'s 2 048.
@@ -728,8 +725,8 @@ async fn rk4_a_packet_two_epochs_back_does_not_open() {
         assert!(
             landed.epoch() >= stale_epoch + MAX_EPOCH_JUMP,
             "B committed only to epoch {} while the held packet is in epoch \
-             {stale_epoch}: that is one epoch back, which §7.7 says must open, \
-             and this test would then be asserting the opposite of the spec",
+             {stale_epoch}: that is one epoch back, which must open, \
+             and this test would then be asserting the opposite of the rule",
             landed.epoch()
         );
 
@@ -739,7 +736,7 @@ async fn rk4_a_packet_two_epochs_back_does_not_open() {
         let arrived = claim_ready(&cb, "after the stale packet was posted").await;
         assert!(
             arrived.is_empty(),
-            "§7.7: a packet from epoch {stale_epoch}, {} epochs behind B's \
+            "a packet from epoch {stale_epoch}, {} epochs behind B's \
              commit at epoch {}, must be refused *without key derivation* — it \
              reached the application instead, as {arrived:?}. This is the \
              never-rekey build's signature.",
@@ -753,8 +750,8 @@ async fn rk4_a_packet_two_epochs_back_does_not_open() {
         assert_eq!(
             claim_ready(&cb, "after the refusal").await,
             vec![900],
-            "§7.7: the refusal is *a generic decryption failure at the hiss \
-             surface* — it may not kill or disturb the connection"
+            "the refusal is a generic decryption failure at the hiss \
+             surface — it may not kill or disturb the connection"
         );
 
         // THE ORACLE. A packet held the same way in the current epoch, and
@@ -783,8 +780,8 @@ async fn rk4_a_packet_two_epochs_back_does_not_open() {
 // 5. Straggler tolerance — one epoch back still opens
 // ══════════════════════════════════════════════════════════════════════
 
-/// §7.7: *"The receiver retains the current and immediately preceding epoch
-/// keys (straggler tolerance: one epoch back)"*.
+/// The receiver retains the current and immediately preceding epoch
+/// keys (straggler tolerance: one epoch back).
 ///
 /// The mirror of [`rk4`](rk4_a_packet_two_epochs_back_does_not_open), and
 /// the reason that test cannot stand alone. A datagram sealed in epoch *e*
@@ -800,7 +797,7 @@ async fn rk4_a_packet_two_epochs_back_does_not_open() {
 ///
 /// # Why this lives at the knob and cannot be repeated at 65 536
 ///
-/// §7.2's replay window binds first. Measured on this fixture at the
+/// The replay window binds first. Measured on this fixture at the
 /// production epoch, with the held packet and the receiver's commit inside
 /// **one** epoch throughout — so the epoch cannot be what refuses:
 ///
@@ -811,7 +808,7 @@ async fn rk4_a_packet_two_epochs_back_does_not_open() {
 /// | 5 000 | yes | **no** |
 ///
 /// `REPLAY_WINDOW` is 2 048 and one production epoch is 65 536, so *"one
-/// epoch back"* is never reachable at the ratified constant: the retained
+/// epoch back"* is never reachable at the production constant: the retained
 /// previous-epoch key is used only for packets within `REPLAY_WINDOW`
 /// counters of a boundary. That is exactly what it is for, and exactly what
 /// this test constructs — at an epoch of [`EPOCH`], where the two limits do
@@ -853,7 +850,7 @@ async fn rk5_a_packet_one_epoch_back_still_opens() {
             landed.epoch(),
             straggler_epoch + 1,
             "B must be **exactly** one epoch ahead of the straggler: at two it \
-             would be §7.7's refusal case and this test would assert the \
+             would be the refusal case and this test would assert the \
              opposite of the spec"
         );
 
@@ -862,7 +859,7 @@ async fn rk5_a_packet_one_epoch_back_still_opens() {
         assert_eq!(
             claim_ready(&cb, "the straggler from the previous epoch").await,
             vec![1],
-            "§7.7: the receiver retains the immediately preceding epoch's key — \
+            "the receiver retains the immediately preceding epoch's key — \
              a packet sealed in epoch {straggler_epoch} must still open after \
              the commit to epoch {}",
             landed.epoch()

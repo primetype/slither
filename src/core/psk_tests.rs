@@ -1,4 +1,4 @@
-//! §6.1's ladder over the **`IKpsk1`** pattern — ruling 280's pin.
+//! The admission ladder (1 DH, 2 DH, 4 DH; AD-1) over the **`IKpsk1`** pattern.
 //!
 //! The property, in one sentence: *a dial without the PSK yields no
 //! session and costs the responder at most the one `es` DH.*
@@ -12,14 +12,14 @@
 //!
 //! # What separates these tests from the `IK` ones they mirror
 //!
-//! Rule 9: a bound is only a test if the degenerate case violates it. An
+//! A bound is only a test if the degenerate case violates it. An
 //! implementation that ignored the PSK entirely would pass
 //! "`read_identity` costs 1 DH" and "a matching PSK establishes" — both
 //! are true of plain `IK`. [`wrong_psk_fails_at_authenticate`] is the
 //! assertion that separates them, and
 //! [`the_psk_is_mixed_at_complete_not_at_intro`] is the one that pins
 //! *where*: the same wrong key must be free at stage 1 and fatal at
-//! stage 2, which is the entire ordering claim §2.2 makes for the pattern.
+//! stage 2, which is the entire ordering claim of the pattern.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -102,8 +102,8 @@ impl Drained {
         ids[0]
     }
 
-    /// Sessions handed to a `connect()`-created connection (§16.4's
-    /// `ToConnection`). A responder-side `accept()` emits none — it
+    /// Sessions handed to a `connect()`-created connection (the
+    /// `ToConnection` output). A responder-side `accept()` emits none — it
     /// returns the established connection directly — so on these tests
     /// this counts only the **initiator** side completing.
     fn installs(&self) -> usize {
@@ -138,7 +138,7 @@ impl Ep {
         self.public_static.as_ref()
     }
 
-    /// §16.4's contract: drain to the terminal `Timeout`.
+    /// Every mutating call is followed by draining to the terminal `Timeout`.
     fn drain(&mut self) -> Drained {
         let mut d = Drained::default();
         for _ in 0..100_000 {
@@ -147,7 +147,7 @@ impl Ep {
                 other => d.outs.push(other),
             }
         }
-        panic!("poll_output() did not terminate (§16.4)");
+        panic!("poll_output() did not terminate");
     }
 
     fn feed(&mut self, now: Instant, src: SocketAddr, dgram: &[u8]) -> Drained {
@@ -155,7 +155,7 @@ impl Ep {
         self.drain()
     }
 
-    /// Ruling 90's split dial, carrying the pre-shared key.
+    /// The split dial, carrying the pre-shared key.
     fn connect(&mut self, now: Instant, remote: SocketAddr, peer: &Pk, psk: Psk) -> Drained {
         let (conn, _core) = self
             .ep
@@ -191,17 +191,17 @@ fn msg1_under(a: &mut Ep, now: Instant, b: &Ep, psk: Psk) -> Vec<u8> {
     assert_eq!(
         data.len(),
         INIT_PACKET_LEN,
-        "§2.3: the `psk` token puts no bytes on the wire, so an IKpsk1 \
+        "the `psk` token puts no bytes on the wire, so an IKpsk1 \
          init packet is the same length as an IK one"
     );
     data
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §6.1's ladder, over IKpsk1
+// The admission ladder, over IKpsk1
 // ═══════════════════════════════════════════════════════════════════════
 
-/// §6.1 row 2 over `IKpsk1`: the intro read is **1 DH** and reveals the
+/// Ladder row 2 over `IKpsk1`: the intro read is **1 DH** and reveals the
 /// claimed static — *and it does so for a dialler whose PSK we do not
 /// hold*.
 ///
@@ -235,7 +235,7 @@ fn intro_reveals_the_claimed_static_at_one_dh_even_under_an_unknown_psk() {
 /// finds no enrolled key for it, and never calls `authenticate_with`. The
 /// proving `ss` is never paid, nothing is transmitted, and nothing is
 /// installed — which is what makes an unauthenticated flood against a
-/// pairing window cost what §6.9 already prices, and no more.
+/// pairing window cost what an open pairing window already costs, and no more.
 #[test]
 fn a_dial_without_the_psk_yields_no_session_and_costs_one_dh() {
     let t = t0();
@@ -271,7 +271,7 @@ fn a_dial_without_the_psk_yields_no_session_and_costs_one_dh() {
 }
 
 /// A **wrong** PSK is not a cheaper failure than a wrong identity, and not
-/// a distinguishable one: it fails msg1's tail tag at stage 2, at §6.1's
+/// a distinguishable one: it fails msg1's tail tag at stage 2, at the
 /// ordinary 2 DH, as [`AuthError::HandshakeFailed`].
 ///
 /// Rule 9 — this is the assertion that separates the implementation from
@@ -297,7 +297,7 @@ fn wrong_psk_fails_at_authenticate() {
     assert_eq!(
         b.dhs.get(),
         2,
-        "the failure costs §6.1's ordinary 2 DH — no more, and no less"
+        "the failure costs the ordinary 2 DH — no more, and no less"
     );
     assert!(d.transmits().is_empty(), "a failed pairing sent msg2");
     assert_eq!(d.installs(), 0);
@@ -306,7 +306,7 @@ fn wrong_psk_fails_at_authenticate() {
 /// **Where** the key is mixed, pinned rather than assumed: the *same*
 /// wrong PSK is free at stage 1 and fatal at stage 2.
 ///
-/// This is §2.2's ordering claim as an executable assertion. An
+/// This is the pattern's ordering claim as an executable assertion. An
 /// implementation that mixed the PSK at the intro read — a psk0-shaped
 /// pattern, or a `read_message_1_with` lookup closure — would fail stage 1
 /// here, and the claimed static would never be observable at all. That the
@@ -338,11 +338,11 @@ fn the_psk_is_mixed_at_complete_not_at_intro() {
     assert_eq!(b.dhs.get(), 2);
 }
 
-/// The happy path: both ends hold the same key, and the ladder is §6.1's
+/// The happy path: both ends hold the same key, and the ladder is the
 /// unchanged **1 / 2 / 4**.
 ///
 /// The pattern buys admission, not a different cost model — a PSK mixes a
-/// key and performs no DH, so every row of §6.1's table is the `IK` row.
+/// key and performs no DH, so every row of the ladder is the `IK` row.
 #[test]
 fn a_matching_psk_establishes_at_the_ordinary_four_dh() {
     let t = t0();
@@ -352,25 +352,25 @@ fn a_matching_psk_establishes_at_the_ordinary_four_dh() {
 
     b.ep.read_identity(t, id).expect("readable");
     let _ = b.drain();
-    assert_eq!(b.dhs.get(), 1, "§6.1 row 2");
+    assert_eq!(b.dhs.get(), 1, "ladder row 2");
 
     let (peer, _ts) =
         b.ep.authenticate(t, id, shared_psk())
             .expect("a matching PSK proves possession");
     let _ = b.drain();
-    assert_eq!(b.dhs.get(), 2, "§6.1 row 3");
+    assert_eq!(b.dhs.get(), 2, "ladder row 3");
     assert_eq!(peer.as_ref(), a.canonical());
 
     let (_conn, _core) = b.ep.accept(t, id).expect("a fresh static accepts");
     let d = b.drain();
-    assert_eq!(b.dhs.get(), 4, "§6.1 row 4 — the accept fast path");
+    assert_eq!(b.dhs.get(), 4, "ladder row 4 — the accept fast path");
 
     let (to, data) = d.one_transmit();
-    assert_eq!(to, a.addr, "§5.6 anchors at the msg1 source");
+    assert_eq!(to, a.addr, "the reply anchors at the msg1 source");
     assert_eq!(
         data.len(),
         RESP_PACKET_LEN,
-        "§2.3: IKpsk1's msg2 is the same length as IK's"
+        "IKpsk1's msg2 is the same length as IK's"
     );
 }
 
@@ -379,11 +379,10 @@ fn a_matching_psk_establishes_at_the_ordinary_four_dh() {
 ///
 /// Both halves matter. The **name differs**, so the two suites derive
 /// different initial handshake hashes and cannot complete against each
-/// other. The **sizes do not**, so §2.3's derivation — which has no `psk`
+/// other. The **sizes do not**, so the size derivation — which has no `psk`
 /// term in it — is correct for this pattern as written, and a packet that
-/// crosses between the two suites gets as far as msg1's first AEAD open
-/// (§2.2, ruling 279's same-curve sibling case) rather than dying at the
-/// length gate.
+/// crosses between the two suites (same curve, different pattern) gets as
+/// far as msg1's first AEAD open rather than dying at the length gate.
 #[test]
 fn the_psk_suite_renames_the_protocol_and_moves_no_wire_byte() {
     use crate::packet::{Channel, ReferenceSuite};

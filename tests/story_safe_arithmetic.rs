@@ -1,6 +1,6 @@
 //! Public acceptance tests for checked monotonic-deadline arithmetic.
 //!
-//! This is the one ruling-284 path exposed directly by `test-util`: a
+//! This is the one overflow path exposed directly by `test-util`: a
 //! datagram whose injected delay lies beyond Tokio's monotonic-clock horizon
 //! remains unreachable, while a later ordinary datagram to the same inbox
 //! still arrives.  The test distinguishes that behavior from clamping the

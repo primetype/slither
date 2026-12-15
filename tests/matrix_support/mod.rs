@@ -10,9 +10,10 @@
 //! # Where the expectations come from
 //!
 //! **Nothing here reads an expected value back from the code under test.**
-//! Every expectation is either a literal in the table below or one of
-//! SPEC.md §2.3's formulas evaluated in this file over the table's literal
-//! `PK` and the literal `TAG` = 16:
+//! Every expectation is either a literal in the table below or one of the
+//! specification's size formulas (PKT-7 in docs/spec/01-packets.md)
+//! evaluated in this file over the table's literal `PK` and the literal
+//! `TAG` = 16:
 //!
 //! ```text
 //! MSG1_LEN        = PK + (PK + TAG) + (MSG1_PAYLOAD_LEN + TAG)
@@ -86,11 +87,11 @@ pub use slither::testutil::{CountingIdentity, DhCounter, Network, Spied, Tap, lo
 // The table — the one place every literal of the matrix lives
 // ══════════════════════════════════════════════════════════════════════
 
-/// One curve row: module ident, hiss type, Noise DH name, `PK` (§2.3/§2.4,
-/// the canonical public-key length), whether the encoding is SEC1
-/// uncompressed (`0x04 ‖ X ‖ Y`, §2.4), and the **next** curve — the
-/// curve-flip sibling the shell tier dials each combination from (a cycle,
-/// so every curve is somebody's next).
+/// One curve row: module ident, hiss type, Noise DH name, `PK` (the
+/// canonical public-key length), whether the encoding is SEC1 uncompressed
+/// (`0x04 ‖ X ‖ Y`), and the **next** curve — the curve-flip sibling the
+/// shell tier dials each combination from (a cycle, so every curve is
+/// somebody's next).
 ///
 /// `PK` values are the curves' public-key sizes (hiss `PUBLIC_KEY_SIZE`,
 /// already pinned as literals by `spec_curves.rs`): P-256 65, P-384 97,
@@ -308,7 +309,7 @@ macro_rules! matrix_ciphers {
         patterns: $ps:tt $(,)?
     ) => {
         pub mod $cm {
-            /// This curve's literal row, as §2.3's inputs.
+            /// This curve's literal row, as the inputs to the size formulas.
             pub const SHAPE: $crate::matrix_support::Shape =
                 $crate::matrix_support::Shape { pk: $pk, sec1: $sec1 };
             $crate::matrix_curve_items!($mode; $cm);
@@ -415,16 +416,16 @@ macro_rules! matrix_case {
             $crate::matrix_stamp!($p, $C, $A, $H);
 
             /// The protocol name, from the table's literals by the Noise
-            /// naming rule, and §2.3's six sizes evaluated in the test over
+            /// naming rule, and the six sizes evaluated in the test over
             /// the literal `PK` and `TAG` = 16.
             ///
             /// Broken builds caught: a macro that stamps the wrong name
             /// string (a parameter dropped, reordered or misspelt in the
-            /// name); a size formula that is not §2.3's on this curve (a
+            /// name); a size formula that is wrong on this curve (a
             /// P-256 constant left in, a per-suite `TAG`, a header length
             /// that moved — the reference row is the wire pin, and a red
-            /// there needs a ruling); `Channel::{Curve, Cipher, Hash}`
-            /// reporting another type than the row stamped (mutant M5b).
+            /// there means the wire changed); `Channel::{Curve, Cipher, Hash}`
+            /// reporting another type than the row stamped.
             /// **Not** caught here: a machine seeded with a different name
             /// than this const — see the siblings.
             #[test]
@@ -437,7 +438,7 @@ macro_rules! matrix_case {
 
             /// The whole Noise exchange through slither's public
             /// `packet::Handshake` impl for this suite: msg1 and msg2 at
-            /// their literal §2.3 lengths, the staged ladder priced
+            /// their literal lengths, the staged ladder priced
             /// 1 → 2 → 4 DH on the responder and 2 → 4 on the initiator
             /// (equalities), the claimed static and msg1's payload
             /// recovered, then one sealed datagram each way with a 16-byte
@@ -445,7 +446,7 @@ macro_rules! matrix_case {
             /// `session_id` accessor on the same seal, and the row's literal
             /// `hashlen` bytes long; then a second session between the same
             /// statics, on fresh ephemerals, whose id differs from the first
-            /// (ruling 89's pair).
+            /// (a second session between the same statics).
             ///
             /// Broken builds caught: a combination whose generated impl
             /// does not interoperate with itself (wrong state threading, a
@@ -458,8 +459,8 @@ macro_rules! matrix_case {
             /// `session_id` that is a constant of the right length (measured
             /// when SHA-384 joined: agreement and length both pass it, the
             /// second session does not); a `session_id` that is fresh,
-            /// agreed and of the right length but not hiss's value (mutant
-            /// M9: hiss's id with one bit flipped — only the hiss-accessor
+            /// agreed and of the right length but not hiss's value (for
+            /// example hiss's id with one bit flipped — only the hiss-accessor
             /// equality catches it).
             #[test]
             fn noise_handshake_and_transport() {
@@ -487,7 +488,7 @@ macro_rules! matrix_case {
             /// msg1 from each **other cipher** over this curve, hash and
             /// pattern, aimed at this suite's static: rejected by
             /// `read_msg1_intro` at exactly 1 DH (the `es` paid before the
-            /// first AEAD open, §2.2), at the same literal msg1 length.
+            /// first AEAD open), at the same literal msg1 length.
             ///
             /// Broken build caught: a macro that ignores `$cipher` — the
             /// sibling is then this very suite and its msg1 opens.
@@ -558,9 +559,9 @@ macro_rules! matrix_case {
             $crate::matrix_stamp!($p, $C, $A, $H);
 
             /// Two endpoints of this suite over `FlakyWire` on the paused
-            /// clock: §6.1's ladder priced 0 → 1 → 2 → 4 on the responder
+            /// clock: the staged ladder priced 0 → 1 → 2 → 4 on the responder
             /// and 4 on the initiator (equalities), exactly one INIT and one
-            /// RESP measured on the tap at §2.3's literal lengths, SEC1
+            /// RESP measured on the tap at the literal lengths, SEC1
             /// ephemerals on the NIST curves, fresh ephemerals, both
             /// connections' `session_id()` equal and the row's literal
             /// `hashlen` bytes long, then 8 KiB each way on a bidirectional
@@ -655,7 +656,7 @@ macro_rules! matrix_case {
             /// pattern** over the same triple: an `IK` dialler against an
             /// `IKpsk1` responder and the reverse. Broken build caught: a
             /// macro that stamps the wrong pattern into hiss, so the two
-            /// endpoints — which §2.2 says must be separate — interoperate.
+            /// endpoints — which must be separate — interoperate.
             pub mod pattern_sibling_dies_at_probe {
                 $(
                     #[tokio::test(start_paused = true)]
@@ -673,10 +674,10 @@ macro_rules! matrix_case {
             /// pattern dials this suite's real address with a **decoy**
             /// static of its own curve, across the whole give-up window.
             /// Dropped before any DH "at the length gate or at mac1"
-            /// (§2.2) — and the decoy-keyed mac1 alone drops it, so this
+            /// — and the decoy-keyed mac1 alone drops it, so this
             /// test checks only that **at least one** of the two pre-DH
-            /// defences holds (measured: it survives either removed alone,
-            /// mutants M6b and M6d, and fails only with both gone, M6c).
+            /// defences holds (measured: it survives either removed alone
+            /// and fails only with both gone).
             /// The gate itself is `curve_sibling_dies_at_length_gate`. The
             /// dial ends `TimedOut` after 15–20 initiations at the
             /// sibling's literal length, each with a fresh ephemeral; the
@@ -702,8 +703,8 @@ macro_rules! matrix_case {
 
             /// The **next curve**'s genuine INIT (same cipher, hash and
             /// pattern), its mac1 re-keyed over **this responder's real
-            /// static** (§4.1, recomputed in the test) so mac1 passes, sent
-            /// from a raw socket: only §3.1's exact length gate is left to
+            /// static** (the mac1 construction, recomputed in the test) so mac1 passes,
+            /// sent from a raw socket: only the exact length gate is left to
             /// drop it. No Intro within the patience window, 0 DH, the
             /// responder silent; then the same header padded to **this**
             /// suite's literal INIT length, mac1-keyed the same way, **is**
@@ -713,7 +714,7 @@ macro_rules! matrix_case {
             /// fixture asserts.
             ///
             /// Broken builds caught: an INIT length gate that is not exact
-            /// (mutant M6b: only too-short packets dropped) or that checks
+            /// (only too-short packets dropped) or that checks
             /// another suite's length; the vacuous run (the control proves
             /// the raw path and this file's mac1 both reach the queue).
             pub mod curve_sibling_dies_at_length_gate {
@@ -736,10 +737,9 @@ macro_rules! matrix_case {
 ///
 /// **Build-time binding of file to curve.** `file!()` here names the file
 /// that invoked this macro (the outermost invocation), so
-/// `matrix_shell_p384.rs` invoking `matrix_shell_for!(p256)` — mutant M7c,
-/// which before this check kept 120 green tests (measured at 80
-/// combinations) while P-384's tier 2
-/// silently vanished — fails to compile. The other half (every curve has
+/// `matrix_shell_p384.rs` invoking `matrix_shell_for!(p256)` — which, before
+/// this check, kept 120 tests green (measured at 80 combinations) while
+/// P-384's tier 2 silently vanished — fails to compile. The other half (every curve has
 /// its file) is `shell_file_stamps_this_curve` in tier 1.
 #[macro_export]
 macro_rules! matrix_shell_for {
@@ -787,27 +787,27 @@ macro_rules! matrix_shell_with_next {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// §2.3, written out — never read from the code under test
+// The size formulas' inputs, written out — never read from the code under test
 // ══════════════════════════════════════════════════════════════════════
 
-/// §2.3: `TAG` = `AEAD_TAG_LEN` = 16, fixed for every suite (ruling 68).
+/// `TAG` = `AEAD_TAG_LEN` = 16, fixed for every suite.
 pub const TAG: usize = 16;
-/// §5.2: `MSG1_PAYLOAD_LEN` = 12.
+/// `MSG1_PAYLOAD_LEN` = 12.
 pub const MSG1_PAYLOAD: usize = 12;
-/// §3.2: the HandshakeInit header (type ‖ version ‖ sender index).
+/// The HandshakeInit header (type ‖ version ‖ sender index).
 pub const INIT_HEADER: usize = 6;
-/// §3.3: the HandshakeResp header (type ‖ version ‖ two indices).
+/// The HandshakeResp header (type ‖ version ‖ two indices).
 pub const RESP_HEADER: usize = 10;
-/// §4.4: mac1 is 16 bytes.
+/// mac1 is 16 bytes.
 pub const MAC1: usize = 16;
-/// §3.1: packet type byte of a HandshakeInit.
+/// Packet type byte of a HandshakeInit.
 pub const PKT_INIT: u8 = 0x01;
-/// §3.1: packet type byte of a HandshakeResp.
+/// Packet type byte of a HandshakeResp.
 pub const PKT_RESP: u8 = 0x02;
 
-/// §5.5 step 6: `HANDSHAKE_GIVEUP` = 90 s.
+/// `HANDSHAKE_GIVEUP` = 90 s.
 pub const GIVEUP: Duration = Duration::from_secs(90);
-/// §16.5: `SHELL_LATENESS_BOUND` = 250 ms.
+/// `SHELL_LATENESS_BOUND` = 250 ms.
 pub const SHELL_LATENESS_BOUND: Duration = Duration::from_millis(250);
 /// How long a step that should be prompt may take, in virtual time.
 pub const PATIENCE: Duration = Duration::from_secs(5);
@@ -836,7 +836,7 @@ impl Shape {
     }
 }
 
-// The reference row is the wire pin (CLAUDE.md: `IK_MSG1_LEN` 174,
+// The reference row is the wire pin (`IK_MSG1_LEN` 174,
 // `IK_MSG2_LEN` 81, `INIT_PACKET_LEN` 196, `RESP_PACKET_LEN` 107). The
 // formulas above must reproduce it from `PK` = 65 alone, or this file's
 // arithmetic — not the code — is wrong.
@@ -887,13 +887,13 @@ pub trait Keyed:
 // Tier 1 — Noise level, through the public `packet::Handshake` trait
 // ══════════════════════════════════════════════════════════════════════
 
-/// Name, §2.3 sizes and the suite's associated types, every expectation a
+/// Name, sizes and the suite's associated types, every expectation a
 /// literal or a formula above, or the table's own type for this row.
 ///
 /// `C`, `A`, `H` are the table's curve, cipher and hash types. The type
 /// check pins what `Channel` *reports* (`S::Curve`, `S::Cipher`,
 /// `S::Hash`) against what the row stamped: without it a `__channel_impl`
-/// whose associated types lie (mutant M5b: `type Hash = Blake2b; type
+/// whose associated types lie (`type Hash = Blake2b; type
 /// Cipher = ChaChaPoly;` with machine, name and sizes untouched) kept every
 /// matrix test green, because nothing in `src/` reads them today.
 pub fn pins<S, C, A, H>(name: &str, w: Shape)
@@ -926,12 +926,16 @@ where
         type_name::<H>()
     );
     assert_eq!(S::PROTOCOL_NAME, name, "the Noise protocol name");
-    assert_eq!(S::STATIC_PUBLIC_LEN, w.pk, "§2.3/§2.4 PK");
-    assert_eq!(S::AEAD_TAG_LEN, TAG, "§2.3 TAG is 16 for every suite");
-    assert_eq!(S::MSG1_LEN, w.msg1(), "§2.3 MSG1_LEN");
-    assert_eq!(S::MSG2_LEN, w.msg2(), "§2.3 MSG2_LEN");
-    assert_eq!(S::INIT_PACKET_LEN, w.init(), "§2.3 INIT_PACKET_LEN");
-    assert_eq!(S::RESP_PACKET_LEN, w.resp(), "§2.3 RESP_PACKET_LEN");
+    assert_eq!(
+        S::STATIC_PUBLIC_LEN,
+        w.pk,
+        "PK, the canonical public-key length"
+    );
+    assert_eq!(S::AEAD_TAG_LEN, TAG, "TAG is 16 for every suite");
+    assert_eq!(S::MSG1_LEN, w.msg1(), "MSG1_LEN");
+    assert_eq!(S::MSG2_LEN, w.msg2(), "MSG2_LEN");
+    assert_eq!(S::INIT_PACKET_LEN, w.init(), "INIT_PACKET_LEN");
+    assert_eq!(S::RESP_PACKET_LEN, w.resp(), "RESP_PACKET_LEN");
 }
 
 /// The responder's static and the initiator's, and their DH counters.
@@ -956,9 +960,9 @@ pub fn noise_positive<S: Keyed>(
         r.public_static().as_ref(),
         "fixture: two seeds, two statics"
     );
-    assert_eq!(i.public_static().as_ref().len(), w.pk, "§2.4 PK");
+    assert_eq!(i.public_static().as_ref().len(), w.pk, "PK");
     if w.sec1 {
-        assert_eq!(i.public_static().as_ref()[0], 0x04, "§2.4 SEC1");
+        assert_eq!(i.public_static().as_ref()[0], 0x04, "SEC1");
     }
     let prologue: &[u8] = slither::constants::PROLOGUE;
     let psk = S::psk();
@@ -967,7 +971,7 @@ pub fn noise_positive<S: Keyed>(
     let (pr, kr) = r.open().expect("open responder");
     let st = S::initiator(pi, prologue, r.public_static().clone());
     let (m1, sent) = S::write_msg1(st, ki, &psk, &[7u8; MSG1_PAYLOAD]).expect("write_msg1");
-    assert_eq!(m1.len(), w.msg1(), "§2.3 MSG1_LEN measured");
+    assert_eq!(m1.len(), w.msg1(), "MSG1_LEN measured");
     assert_eq!(idh.get(), 2, "msg1 costs the initiator es + ss");
     assert_ne!(
         &m1[..w.pk],
@@ -977,18 +981,18 @@ pub fn noise_positive<S: Keyed>(
 
     let rs = S::responder(pr, prologue, kr).expect("responder");
     let (claimed, mid) = S::read_msg1_intro(rs, &m1).expect("read_msg1_intro");
-    assert_eq!(rdh.get(), 1, "§6.1 stage 1 is one `es`");
+    assert_eq!(rdh.get(), 1, "stage 1 is one `es`");
     assert_eq!(
         claimed.as_ref(),
         i.public_static().as_ref(),
         "the claimed static is the initiator's"
     );
     let (payload, rr) = S::complete(mid, &psk).expect("complete");
-    assert_eq!(rdh.get(), 2, "§6.1 stage 2 adds `ss`");
+    assert_eq!(rdh.get(), 2, "stage 2 adds `ss`");
     assert_eq!(payload, [7u8; MSG1_PAYLOAD], "msg1's payload");
     let (m2, tr) = S::write_msg2(rr).expect("write_msg2");
-    assert_eq!(rdh.get(), 4, "§6.1 stage 3 adds `ee` + `se`");
-    assert_eq!(m2.len(), w.msg2(), "§2.3 MSG2_LEN measured");
+    assert_eq!(rdh.get(), 4, "stage 3 adds `ee` + `se`");
+    assert_eq!(m2.len(), w.msg2(), "MSG2_LEN measured");
     assert_ne!(&m2[..w.pk], &m1[..w.pk], "the two ephemerals differ");
     let ti = S::read_msg2(sent, &m2).expect("read_msg2");
     assert_eq!(idh.get(), 4, "the initiator pays es, ss, ee, se");
@@ -998,7 +1002,7 @@ pub fn noise_positive<S: Keyed>(
     let (mut sr, mut or) = S::into_datagram(tr, epoch);
     // slither's `Handshake::session_id` must return hiss's own accessor's
     // value — which hiss documents as the final handshake hash `h` — not
-    // merely a fresh, agreed value of the right length (mutant M9: hiss's
+    // merely a fresh, agreed value of the right length (hiss's
     // id with one bit flipped passed agreement, length and the second
     // session below). Its length is HASHLEN of the hash the machine really
     // runs, whatever the name.
@@ -1007,7 +1011,7 @@ pub fn noise_positive<S: Keyed>(
     assert_eq!(
         id_i,
         hiss_id(&si),
-        "slither's session id is hiss's `session_id` on the same seal (mutant M9)"
+        "slither's session id is hiss's `session_id` on the same seal"
     );
     assert_eq!(
         id_i.as_ref().len(),
@@ -1028,17 +1032,17 @@ pub fn noise_positive<S: Keyed>(
     // the right length passes both (measured when SHA-384 joined the
     // matrix: a `session_id` returning 48 zero bytes on every SHA-384 suite
     // passed the whole test suite). The hiss-accessor equality above
-    // already separates that constant; this second half is ruling 89's
-    // (`spec_shell.rs`, reference suite only until now), kept as its own
+    // already separates that constant; this second half is the shell's
+    // check (`spec_shell.rs`), kept as its own
     // pin: a second session between the same two statics, on fresh
     // ephemerals, agrees with itself and **differs** from the first. Its
     // pair alone does not pin the *value* — a fresh, agreed id that is not
-    // hiss's passes it (mutant M9); the equality above is what does.
+    // hiss's passes it; the equality above is what does.
     let (id2_i, id2_r) = noise_second_session_ids::<S>(&i, &r, &psk, &m1[..w.pk]);
     assert_eq!(id2_i, id2_r, "the second session's halves agree too");
     assert_ne!(
         id_i, id2_i,
-        "ruling 89: a different session must give a different session id — a constant \
+        "a different session must give a different session id — a constant \
          (or default) id of the right length passes agreement and length, and fails here"
     );
 }
@@ -1115,15 +1119,15 @@ where
     assert_eq!(
         m1.len(),
         w.msg1(),
-        "§2.3: a same-curve sibling's msg1 has this suite's literal length"
+        "a same-curve sibling's msg1 has this suite's literal length"
     );
     let rs = S::responder(pr, prologue, kr).expect("responder");
     assert_eq!(rdh.get(), 0, "fixture: nothing spent before the read");
     assert!(
         S::read_msg1_intro(rs, &m1).is_err(),
-        "§2.2: a same-curve sibling's msg1 must die at the first AEAD open; it was read"
+        "a same-curve sibling's msg1 must die at the first AEAD open; it was read"
     );
-    assert_eq!(rdh.get(), 1, "§2.2/§6.9: the probe costs exactly its `es`");
+    assert_eq!(rdh.get(), 1, "the probe costs exactly its `es`");
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -1136,7 +1140,7 @@ pub fn addr(host: u8, port: u16) -> SocketAddr {
         .expect("literal addr")
 }
 
-/// Every datagram of packet type `ty` the fabric carried (§3.1: byte 0).
+/// Every datagram of packet type `ty` the fabric carried (byte 0 is the type).
 pub fn packets_of(tap: &Tap, ty: u8) -> Vec<Spied> {
     tap.snapshot()
         .into_iter()
@@ -1220,9 +1224,9 @@ pub async fn establish_and_carry<S: Keyed>(
     hashlen: usize,
     label: &str,
 ) {
-    assert_eq!(a.pk.as_ref().len(), w.pk, "{label}: §2.4 canonical length");
+    assert_eq!(a.pk.as_ref().len(), w.pk, "{label}: canonical length");
     if w.sec1 {
-        assert_eq!(a.pk.as_ref()[0], 0x04, "{label}: §2.4 SEC1 uncompressed");
+        assert_eq!(a.pk.as_ref()[0], 0x04, "{label}: SEC1 uncompressed");
     }
     assert_ne!(
         a.pk.as_ref(),
@@ -1233,8 +1237,8 @@ pub async fn establish_and_carry<S: Keyed>(
     // Every step that can wait on a packet (or on the driver) is bounded in
     // virtual time and names itself. Unbounded, a responder that never sees
     // the INIT leaves the paused clock with no timer once the dial gives
-    // up, and the test hangs instead of failing (mutants M4b and M6a: an
-    // INIT length off by one on one curve; the reference length for every
+    // up, and the test hangs instead of failing (for example an
+    // INIT length off by one on one curve, or the reference length for every
     // suite).
     let dial =
         a.ep.connect_with(b.addr, b.pk.clone(), S::psk())
@@ -1257,12 +1261,12 @@ pub async fn establish_and_carry<S: Keyed>(
             })
             .expect("accept() yields an Intro");
         assert_eq!(intro.source(), a.addr, "{label}: not this dial's Intro");
-        assert_eq!(b.dhs.get(), 0, "{label}: §6.1 stage 0 is 0 DH");
+        assert_eq!(b.dhs.get(), 0, "{label}: stage 0 is 0 DH");
         let claimed = tokio::time::timeout(PATIENCE, intro.read_identity())
             .await
             .unwrap_or_else(|_| panic!("{label}: read_identity() pending after {PATIENCE:?}"))
-            .expect("§6.1: a genuine msg1 is readable");
-        assert_eq!(b.dhs.get(), 1, "{label}: §6.1 read_identity() is one `es`");
+            .expect("a genuine msg1 is readable");
+        assert_eq!(b.dhs.get(), 1, "{label}: read_identity() is one `es`");
         assert!(
             claimed.claimed_static().as_ref() == a.pk.as_ref(),
             "{label}: the claimed static is the dialler's"
@@ -1270,13 +1274,13 @@ pub async fn establish_and_carry<S: Keyed>(
         let proven = tokio::time::timeout(PATIENCE, claimed.authenticate_with(S::psk()))
             .await
             .unwrap_or_else(|_| panic!("{label}: authenticate_with() pending after {PATIENCE:?}"))
-            .expect("§6.1: authenticate on a genuine msg1");
-        assert_eq!(b.dhs.get(), 2, "{label}: §6.1 authenticate adds `ss`");
+            .expect("authenticate on a genuine msg1");
+        assert_eq!(b.dhs.get(), 2, "{label}: authenticate adds `ss`");
         let conn = tokio::time::timeout(PATIENCE, proven.accept())
             .await
             .unwrap_or_else(|_| panic!("{label}: proven.accept() pending after {PATIENCE:?}"))
-            .expect("§6.2: accept()");
-        assert_eq!(b.dhs.get(), 4, "{label}: §6.1 accept adds `ee` + `se`");
+            .expect("accept()");
+        assert_eq!(b.dhs.get(), 4, "{label}: accept adds `ee` + `se`");
         conn
     };
     let (dialled, cb): (_, Connection<S>) = tokio::join!(dial, ladder);
@@ -1294,8 +1298,8 @@ pub async fn establish_and_carry<S: Keyed>(
     // agreed id of the right length that is not hiss's. The "equals hiss's
     // accessor" and "a second session differs" halves are pinned per row in
     // tier 1 (`noise_positive`), where the suite's `Handshake::session_id`
-    // is called directly; the shell's generic accessor over it is ruling
-    // 89's test in `spec_shell.rs`.
+    // is called directly; the shell's generic accessor over it is tested
+    // in `spec_shell.rs`.
     let (sid_a, sid_b) = (ca.session_id(), cb.session_id());
     assert_eq!(sid_a, sid_b, "{label}: both ends derive one session id");
     assert_eq!(
@@ -1308,16 +1312,8 @@ pub async fn establish_and_carry<S: Keyed>(
     let resps = packets_of(tap, PKT_RESP);
     assert_eq!(inits.len(), 1, "{label}: one initiation on a clean fabric");
     assert_eq!(resps.len(), 1, "{label}: one HandshakeResp");
-    assert_eq!(
-        inits[0].bytes.len(),
-        w.init(),
-        "{label}: §2.3 INIT on the wire"
-    );
-    assert_eq!(
-        resps[0].bytes.len(),
-        w.resp(),
-        "{label}: §2.3 RESP on the wire"
-    );
+    assert_eq!(inits[0].bytes.len(), w.init(), "{label}: INIT on the wire");
+    assert_eq!(resps[0].bytes.len(), w.resp(), "{label}: RESP on the wire");
     if w.sec1 {
         assert_eq!(inits[0].bytes[INIT_HEADER], 0x04, "{label}: msg1 e is SEC1");
         assert_eq!(resps[0].bytes[RESP_HEADER], 0x04, "{label}: msg2 e is SEC1");
@@ -1430,7 +1426,7 @@ where
             .await
             .unwrap_or_else(|_| {
                 panic!(
-                    "{label}: §2.2: a same-curve sibling's initiation passes the length \
+                    "{label}: a same-curve sibling's initiation passes the length \
                      gate and mac1 and must reach the staged queue"
                 )
             })
@@ -1442,13 +1438,9 @@ where
             "{label}: fixture: no initiation on the fabric"
         );
         for init in &inits {
-            assert_eq!(
-                init.bytes.len(),
-                w.init(),
-                "{label}: §2.3 the same literal INIT"
-            );
+            assert_eq!(init.bytes.len(), w.init(), "{label}: the same literal INIT");
         }
-        assert_eq!(s.dhs.get(), 0, "{label}: §6.9 an unprobed Intro is 0 DH");
+        assert_eq!(s.dhs.get(), 0, "{label}: an unprobed Intro is 0 DH");
 
         let verdict = tokio::time::timeout(PATIENCE, intro.read_identity())
             .await
@@ -1456,22 +1448,18 @@ where
             .map_err(|e| e.into_error());
         assert!(
             matches!(verdict, Err(IntroError::Malformed)),
-            "{label}: §2.2: a same-curve sibling's msg1 dies at the first AEAD open, \
+            "{label}: a same-curve sibling's msg1 dies at the first AEAD open, \
              reported Malformed; got {:?}",
             verdict.as_ref().map(|_| "Ok(claimed)")
         );
-        assert_eq!(
-            s.dhs.get(),
-            1,
-            "{label}: §6.9 the probe costs exactly its `es`"
-        );
+        assert_eq!(s.dhs.get(), 1, "{label}: the probe costs exactly its `es`");
 
         let outcome = tokio::time::timeout(GIVEUP + SHELL_LATENESS_BOUND, dialling)
             .await
             .unwrap_or_else(|_| panic!("{label}: the dial outlived HANDSHAKE_GIVEUP"));
         assert!(
             matches!(outcome, Err(ConnectError::TimedOut)),
-            "{label}: §5.5 step 6: a mismatched-suite dial gives up TimedOut; got {outcome:?}"
+            "{label}: a mismatched-suite dial gives up TimedOut; got {outcome:?}"
         );
         let ladder = packets_of(&tap, PKT_INIT).len();
         assert!(
@@ -1480,19 +1468,15 @@ where
         );
         assert!(
             sent_by(&tap, s.addr).is_empty(),
-            "{label}: §2.2 a mismatched-suite packet dies silently"
+            "{label}: a mismatched-suite packet dies silently"
         );
         assert_eq!(
             s.dhs.get(),
             1,
-            "{label}: §6.9 one probe, one `es` — {ladder} arrivals"
+            "{label}: one probe, one `es` — {ladder} arrivals"
         );
         let back = s.ep.connect_with(o.addr, o.pk.clone(), S::psk());
-        assert!(
-            back.is_ok(),
-            "{label}: §2.2 nothing installs — {:?}",
-            back.err()
-        );
+        assert!(back.is_ok(), "{label}: nothing installs — {:?}", back.err());
     })
     .await;
 }
@@ -1524,7 +1508,7 @@ where
         let outcome = tokio::select! {
             biased;
             intro = s.ep.accept() => panic!(
-                "{label}: §2.2: the responder queued a cross-curve initiation (from {:?})",
+                "{label}: the responder queued a cross-curve initiation (from {:?})",
                 intro.map(|i| i.source())
             ),
             r = tokio::time::timeout(GIVEUP + SHELL_LATENESS_BOUND, dialling) => r
@@ -1532,7 +1516,7 @@ where
         };
         assert!(
             matches!(outcome, Err(ConnectError::TimedOut)),
-            "{label}: §5.5 step 6: a cross-curve dial gives up TimedOut; got {outcome:?}"
+            "{label}: a cross-curve dial gives up TimedOut; got {outcome:?}"
         );
         let inits: Vec<Spied> = packets_of(&tap, PKT_INIT)
             .into_iter()
@@ -1549,22 +1533,18 @@ where
             assert_eq!(
                 init.bytes.len(),
                 o_shape.init(),
-                "{label}: initiation {n}: §2.3 the sibling curve's literal INIT"
+                "{label}: initiation {n}: the sibling curve's literal INIT"
             );
             assert!(
                 ephemerals.insert(init.bytes[INIT_HEADER..INIT_HEADER + o_shape.pk].to_vec()),
-                "{label}: initiation {n} reused an ephemeral (§5.5)"
+                "{label}: initiation {n} reused an ephemeral"
             );
         }
         assert!(
             sent_by(&tap, s.addr).is_empty(),
-            "{label}: §2.2 a cross-curve packet dies silently"
+            "{label}: a cross-curve packet dies silently"
         );
-        assert_eq!(
-            s.dhs.get(),
-            0,
-            "{label}: §2.2 a cross-curve initiation is 0 DH"
-        );
+        assert_eq!(s.dhs.get(), 0, "{label}: a cross-curve initiation is 0 DH");
 
         // Positive control: the responder was listening, its counter is live.
         let _control = control
@@ -1589,8 +1569,8 @@ where
     .await;
 }
 
-/// §4.1, computed here from the spec text rather than imported (the
-/// technique of `spec_curves.rs`' `cross_curve_length_gate!`):
+/// The mac1 construction (MAC-1), computed here from the spec text rather
+/// than imported (the technique of `spec_curves.rs`' `cross_curve_length_gate!`):
 /// `key = BLAKE2b-256(b"slither mac1" ‖ recipient_static_canonical)`,
 /// `mac1 = keyed-BLAKE2b-128(key, all packet bytes preceding the tag)`.
 pub fn mac1(recipient_static: &[u8], preimage: &[u8]) -> [u8; MAC1] {
@@ -1615,7 +1595,7 @@ pub fn remac(mut packet: Vec<u8>, recipient_static: &[u8]) -> Vec<u8> {
 }
 
 /// Different curve, **mac1-valid for the responder**: only the exact INIT
-/// length gate (§3.1) is left to drop it, at 0 DH, silently, with nothing
+/// length gate is left to drop it, at 0 DH, silently, with nothing
 /// queued; then a positive control of the responder's own length, keyed
 /// the same way and sent the same way, is queued at 0 DH.
 ///
@@ -1627,7 +1607,7 @@ pub fn remac(mut packet: Vec<u8>, recipient_static: &[u8]) -> Vec<u8> {
 /// 2. Those bytes, mac1 re-keyed over `S`'s **real** static, are sent from
 ///    a raw socket. `S` must queue nothing within [`PATIENCE`], spend 0 DH
 ///    and transmit nothing.
-/// 3. Positive control (working rule 9): the same 6-byte header padded to
+/// 3. Positive control: the same 6-byte header padded to
 ///    `S`'s literal INIT length and mac1-keyed the same way, from a second
 ///    raw socket, **is** queued at 0 DH — and is the only Intro queued.
 ///    Without it, step 2 passes for free on a raw path that never reaches
@@ -1671,7 +1651,7 @@ where
         assert_eq!(
             inits[0].bytes.len(),
             o_shape.init(),
-            "{label}: §2.3 the sibling curve's literal INIT"
+            "{label}: the sibling curve's literal INIT"
         );
         let sibling_init = inits[0].bytes.clone();
         drop(dial);
@@ -1687,21 +1667,17 @@ where
         let queued = tokio::time::timeout(PATIENCE, s.ep.accept()).await;
         assert!(
             queued.is_err(),
-            "{label}: §2.2/§3.1: a {}-byte initiation, mac1-valid for this responder, \
+            "{label}: a {}-byte initiation, mac1-valid for this responder, \
              reached a responder whose INIT_PACKET_LEN is {} — the length gate is exact \
              for handshakes and must drop it before the queue (from {:?})",
             o_shape.init(),
             s_shape.init(),
             queued.ok().map(|r| r.map(|i| i.source()))
         );
-        assert_eq!(
-            s.dhs.get(),
-            0,
-            "{label}: §2.2/§6.1 a cross-curve initiation is 0 DH"
-        );
+        assert_eq!(s.dhs.get(), 0, "{label}: a cross-curve initiation is 0 DH");
         assert!(
             sent_by(&tap, s.addr).is_empty(),
-            "{label}: §2.2 a mismatched-suite packet dies silently — the responder transmitted"
+            "{label}: a mismatched-suite packet dies silently — the responder transmitted"
         );
 
         // ── 3. positive control: S's own length, same key, same path ───
@@ -1726,7 +1702,7 @@ where
             control_addr,
             "{label}: the first Intro queued must be the control's, not the forged sibling's"
         );
-        assert_eq!(s.dhs.get(), 0, "{label}: §6.1 an Intro is 0 DH");
+        assert_eq!(s.dhs.get(), 0, "{label}: an Intro is 0 DH");
         let more = tokio::time::timeout(PATIENCE, s.ep.accept()).await;
         assert!(
             more.is_err(),

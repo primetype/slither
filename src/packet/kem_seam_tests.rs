@@ -1,9 +1,8 @@
 //! Acceptance tests for the KEM handshake seam: the crate-private
 //! `KemHandshake` stamp over hiss's pqIK and pqIKpsk1 state machines, the
-//! software KEM identity, and the counting KEM test provider (rulings 288,
-//! 291, 292, 293, 296, 298 and 303).
+//! software KEM identity, and the counting KEM test provider.
 //!
-//! The doc comments quote the rulings each test pins. Every expected
+//! The doc comment of each test states the rule it pins. Every expected
 //! count is a literal; nothing is asserted against a formula the
 //! implementation uses.
 //!
@@ -296,8 +295,8 @@ fn join_resp<S: KemHandshake>(
 
 // ═══════════════════════════════════════════════════════════════════════
 // A full handshake completes through the seam, the fragment codec and
-// the gate (ruling 291: the responder splits the `into_unverified`
-// transport into the datagram halves)
+// the gate (the responder splits the `into_unverified` transport into the
+// datagram halves)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// One full handshake on suite `S` with both ends on `CountingKemIdentity`
@@ -373,7 +372,7 @@ fn drive<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk, frags: (usize, usize))
 }
 
 /// ML-KEM-1024, pqIK, both pairs: 5 `INIT_FRAG`s and 3 `RESP_FRAG`s
-/// (ruling 289's counts).
+/// (the fragment counts of the parameter set).
 #[test]
 fn kem_handshake_completes_through_the_seam_1024_ik() {
     drive::<Ik1024Aes>(&(), (5, 3));
@@ -402,7 +401,7 @@ fn kem_handshake_completes_through_the_seam_768_ikpsk1() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Each verb's provider calls (ruling 292)
+// Each verb's provider calls
 // ═══════════════════════════════════════════════════════════════════════
 
 /// Every step's cumulative `(calls, encaps, decaps)` on both roles.
@@ -442,16 +441,15 @@ fn costs<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
     assert_eq!(tri(&rc), (4, 2, 1), "R after the first record");
 }
 
-/// Ruling 292 (L718): "the message-1 read costs one decapsulation (the
-/// enclave operation), `complete` costs no provider call, the final verb
-/// costs two software encapsulations" and "These counts are the same on
-/// ML-KEM-768 and ML-KEM-1024", under "To be fixed by measurement".
+/// The message-1 read costs one decapsulation (the enclave operation),
+/// `complete` costs no provider call, and the final verb costs two software
+/// encapsulations. The counts are the same on ML-KEM-768 and ML-KEM-1024.
 ///
 /// Measured here through the seam, counting every provider method. The
 /// `complete` line is a pin of hiss 0.5.4: the seam holds no provider, so
 /// a hiss upgrade that adds a call there is what turns it red. The
-/// responder constructor's one `public_key` call is not in the ruling's
-/// list; it is asserted because it is what hiss does.
+/// responder constructor's one `public_key` call is not among those counts;
+/// it is asserted because it is what hiss does.
 #[test]
 fn intro_costs_one_decapsulation_and_complete_none() {
     costs::<Ik1024Aes>(&());
@@ -465,7 +463,7 @@ fn intro_costs_one_decapsulation_and_complete_none() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// A pattern mismatch dies after one decapsulation (ruling 288 open point 3)
+// A pattern mismatch dies after one decapsulation
 // ═══════════════════════════════════════════════════════════════════════
 
 /// A message 1 of pattern `A` at a responder of pattern `B`, same
@@ -515,16 +513,14 @@ where
     assert_eq!(after.0 - before.0, 1, "mismatch: exactly one provider call");
 }
 
-/// Ruling 288 (L130): "Both patterns' first message begins with the `skem`
-/// token and then the encrypted `s` ... so by the documented token order
-/// such a packet dies at the first AEAD open, after one decapsulation",
-/// and (L187) "This is a fact to confirm by a test".
+/// Both patterns' first message begins with the `skem` token and then the
+/// encrypted `s`, so by the documented token order such a packet dies at the
+/// first AEAD open, after one decapsulation. The test confirms it.
 ///
-/// Each case first runs a control (L145: a cipher or hash mismatch gives
-/// "the same error a responder gives a message 1 addressed to a different
-/// static key", so a death without a control could be the test's own
-/// mistake). The variant is printed, not pinned; only a provider fault
-/// (`Crypto`, ruling 293) is excluded.
+/// Each case first runs a control: a cipher or hash mismatch gives the same
+/// error a responder gives a message 1 addressed to a different static key,
+/// so a death without a control could be the test's own mistake. The variant
+/// is printed, not pinned; only a provider fault (`Crypto`) is excluded.
 #[test]
 fn pattern_mismatch_dies_after_exactly_one_decapsulation() {
     mismatch::<Ik1024Aes, Psk1024Aes>(&());
@@ -538,8 +534,7 @@ fn pattern_mismatch_dies_after_exactly_one_decapsulation() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Forged records never open and leave the receive half usable (ruling
-// 291's spike, re-tested)
+// Forged records never open and leave the receive half usable
 // ═══════════════════════════════════════════════════════════════════════
 
 /// How the two ends split their transports.
@@ -632,10 +627,8 @@ where
     assert_eq!(opened, b"the genuine record");
 }
 
-/// Ruling 291 (L627): the spike's "1000 forged records (none opened, every
-/// one `DecryptionFailed`) and the reflected record, in both datagram
-/// modes", "The spike covers ML-KEM-1024 only ... The implementing
-/// slice's blind test author re-tests it."
+/// 1000 forged records (none opened, every one `DecryptionFailed`) and the
+/// reflected record, in both datagram modes, on both parameter sets.
 ///
 /// Ratchet mode: the split slither installs. The forged counters include
 /// epochs 1 and 2, so the ratchet's future-epoch branch is driven, and a
@@ -648,22 +641,21 @@ fn forged_records_never_open_and_leave_recv_usable_1024_ratchet() {
     forged::<Psk1024Aes, psk1024_aes::PqIKpsk1>(&shared_psk(), Split::Ratchet);
 }
 
-/// Ruling 291 (L627), plain datagram mode, ML-KEM-1024.
+/// Plain datagram mode, ML-KEM-1024.
 #[test]
 fn forged_records_never_open_and_leave_recv_usable_1024_plain() {
     forged::<Ik1024Aes, ik1024_aes::PqIK>(&(), Split::Plain);
     forged::<Psk1024Aes, psk1024_aes::PqIKpsk1>(&shared_psk(), Split::Plain);
 }
 
-/// Ruling 291 (L627), ratchet mode, ML-KEM-768 (which the spike did not
-/// run).
+/// Ratchet mode, ML-KEM-768.
 #[test]
 fn forged_records_never_open_and_leave_recv_usable_768_ratchet() {
     forged::<Ik768Chacha, ik768_chacha::PqIK>(&(), Split::Ratchet);
     forged::<Psk768Chacha, psk768_chacha::PqIKpsk1>(&shared_psk(), Split::Ratchet);
 }
 
-/// Ruling 291 (L627), plain datagram mode, ML-KEM-768.
+/// Plain datagram mode, ML-KEM-768.
 #[test]
 fn forged_records_never_open_and_leave_recv_usable_768_plain() {
     forged::<Ik768Chacha, ik768_chacha::PqIK>(&(), Split::Plain);
@@ -745,16 +737,15 @@ fn join_doc<'a>(lines: impl Iterator<Item = &'a str>, marker_len: usize) -> Stri
 
 // ═══════════════════════════════════════════════════════════════════════
 // The claim is read, never released, and hiss's confirmation path is
-// not used (ruling 291)
+// not used
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Ruling 291 (L591): the responder "calls
-/// `PendingTransport::into_unverified()`" and "hiss's `confirm` is not
-/// used"; (L613) "Slither never reads it: it converts to the datagram
-/// halves at once"; (L599) "Taking a claim **as the peer's**, that is,
+/// The responder calls `PendingTransport::into_unverified()` and hiss's
+/// `confirm` is not used. Slither never reads the claim: it converts to the
+/// datagram halves at once. Taking a claim **as the peer's**, that is,
 /// releasing it with `Claimed::into_unverified` into any state, accessor or
 /// handle that treats it as proven, requires the confirmation value and
-/// happens nowhere else." (L612) `vouch` refuses every claim on this path.
+/// happens nowhere else. `vouch` refuses every claim on this path.
 ///
 /// Over the seam's three source files: no call of `confirm`, `vouch` or
 /// `remote_static`, and exactly one whole-word `into_unverified` (the
@@ -783,7 +774,6 @@ fn responder_never_calls_confirm_vouch_or_remote_static() {
 
 // ═══════════════════════════════════════════════════════════════════════
 // A replayed message 1's answer does not open the original session
-// (ruling 303)
 // ═══════════════════════════════════════════════════════════════════════
 
 fn replay<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
@@ -830,9 +820,9 @@ fn replay<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
         .expect("the original session's record opens at the initiator");
 }
 
-/// Ruling 303 (L2039): "a replayed message 1 gets a new message 2, and the
-/// original initiator's records open only under the original session ...
-/// That is evidence, not a proof; the implementation slice re-tests it."
+/// A replayed message 1 gets a new message 2, and the original initiator's
+/// records open only under the original session. This is evidence, not a
+/// proof.
 ///
 /// One message 1 answered by two fresh responders of one identity; the
 /// initiator completes on the first answer.
@@ -850,7 +840,7 @@ fn replayed_msg1_answer_is_unopenable_by_the_original_initiator() {
 
 // ═══════════════════════════════════════════════════════════════════════
 // A decapsulation fault surfaces as `Crypto` and ends that read, in
-// either role (ruling 293)
+// either role
 // ═══════════════════════════════════════════════════════════════════════
 
 fn is_injected(e: &HandshakeError) -> bool {
@@ -892,9 +882,9 @@ fn responder_fault<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
     let (_payload, _read) = S::complete(mid, psk).expect("complete after the retry");
 }
 
-/// Ruling 293 (L786): "hiss reports such a fault from
-/// `read_message_1_intro` as `HandshakeError::Crypto`: a provider error from
-/// `decapsulate` is mapped through `provider_failed`".
+/// hiss reports such a fault from `read_message_1_intro` as
+/// `HandshakeError::Crypto`: a provider error from `decapsulate` is mapped
+/// through `provider_failed`.
 ///
 /// The error's source is the injected fault; the state is consumed by
 /// value, and a fresh responder from the same identity reads the same
@@ -949,9 +939,8 @@ fn initiator_fault<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
     );
 }
 
-/// Ruling 293 (L807): "The initiator's decapsulation of message 2's
-/// `skem`: hiss ends that handshake on a fault, and the next attempt
-/// starts from a fresh message 1".
+/// On the initiator's decapsulation of message 2's `skem`, hiss ends that
+/// handshake on a fault, and the next attempt starts from a fresh message 1.
 ///
 /// A pin of hiss's behaviour (the read state is consumed by value). It
 /// also kills a fixture whose fault fires but still returns the inner
@@ -965,7 +954,7 @@ fn initiator_msg2_decap_fault_ends_that_read() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The static is shared by handle, never copied per handshake (ruling 296)
+// The static is shared by handle, never copied per handshake
 // ═══════════════════════════════════════════════════════════════════════
 
 fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
@@ -996,9 +985,8 @@ fn parked_many<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
     }
 }
 
-/// Ruling 296 (L1273): "each handshake receives a shared,
-/// reference-counted handle to the one ML-KEM static private key instead of
-/// its own copy".
+/// Each handshake receives a shared, reference-counted handle to the one
+/// ML-KEM static private key instead of its own copy.
 ///
 /// (a) The key an open hands out is hiss's `SharedKemKey` handle, on both
 /// parameter sets. (b) The identity's code neither duplicates the key nor
@@ -1044,13 +1032,12 @@ fn shared_static_is_not_copied_per_mid_state() {
 
 // ═══════════════════════════════════════════════════════════════════════
 // A provider that is neither `Send` nor `Sync` drives a handshake
-// (ruling 291)
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Ruling 291 (L632): "a consumer must therefore be able to implement
-/// slither's identity trait over hiss-apple's provider from outside the
-/// crate", and that provider is `Send` and `Sync`, "which the identity
-/// seam's rule of no `Send` bound neither requires nor forbids".
+/// A consumer must be able to implement slither's identity trait over
+/// hiss-apple's provider from outside the crate, and that provider is `Send`
+/// and `Sync`, which the identity seam's rule of no `Send` bound neither
+/// requires nor forbids.
 ///
 /// The in-crate half: the counting provider is neither `Send` nor `Sync`
 /// (each line below compiles only if the impl is ambiguous, that is, only
@@ -1105,19 +1092,18 @@ fn not_send_provider_drives_a_handshake() {
 
 // ═══════════════════════════════════════════════════════════════════════
 // The software KEM identity documents what a predictable generator costs
-// and how it must be seeded (rulings 298, 303)
+// and how it must be seeded
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Ruling 298 (L1514): "the identity generator is seeded from the operating
-/// system at every start, and a stored seed is never its only input."
-/// Ruling 303 (L2033): a KEM identity "must document that a predictable
-/// generator costs initiator authentication, not only confidentiality, and
-/// must not copy `SoftwareIdentity`'s `ss` sentence"; (L2035) "an initiator
-/// whose coins can be predicted can be made to accept an impersonated
-/// responder, and its message 1 can be read", so the documentation states
-/// "the cost for both roles". (L2013) hiss's wording for the responder:
-/// "a responder whose coins can be predicted can be made to accept an
-/// impersonated initiator".
+/// The identity generator is seeded from the operating system at every
+/// start, and a stored seed is never its only input. A KEM identity must
+/// document that a predictable generator costs initiator authentication, not
+/// only confidentiality, and must not copy `SoftwareIdentity`'s `ss`
+/// sentence: an initiator whose coins can be predicted can be made to accept
+/// an impersonated responder, and its message 1 can be read, so the
+/// documentation states the cost for both roles. hiss's wording for the
+/// responder: a responder whose coins can be predicted can be made to accept
+/// an impersonated initiator.
 ///
 /// The doc block directly above `pub struct SoftwareKemIdentity`
 /// carries the eight phrases; the classical sentence appears nowhere in
@@ -1233,10 +1219,10 @@ fn keyed_on_recipient<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
     }
 }
 
-/// Fragments carry mac1 under the recipient's static (ruling 289). A
-/// self-check of this file's own driver and the codec: the key choice is
-/// made here, by the test, so no build of the seam can fail it; the pin at
-/// a production call site belongs to the slice that adds one.
+/// Fragments carry mac1 under the recipient's static. This is a self-check
+/// of this file's own driver and the codec: the key choice is made here, by
+/// the test, so no build of the seam can fail it; the pin at a production
+/// call site belongs with that call site.
 #[test]
 fn fragments_are_keyed_on_the_recipient() {
     keyed_on_recipient::<Ik1024Aes>(&());
@@ -1309,8 +1295,8 @@ fn wrong_lengths<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
 
 /// A message of the wrong length is refused as `MessageTooShort` before
 /// hiss is called, so before any provider call: the decapsulation it would
-/// cost (ruling 292, L718: "the message-1 read costs one decapsulation") is
-/// never spent on a datagram that cannot be a message.
+/// cost (the message-1 read costs one decapsulation) is never spent on a
+/// datagram that cannot be a message.
 #[test]
 fn seam_rejects_wrong_lengths_without_a_provider_call() {
     wrong_lengths::<Ik1024Aes>(&());
@@ -1324,7 +1310,7 @@ fn seam_rejects_wrong_lengths_without_a_provider_call() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The seam's split honours its epoch (ruling 291)
+// The seam's split honours its epoch
 // ═══════════════════════════════════════════════════════════════════════
 
 fn epoch_split<S, M>()
@@ -1373,9 +1359,9 @@ where
     }
 }
 
-/// Ruling 291 (L591): the responder "splits the result into the datagram
-/// halves with `into_datagram_with_epoch`, exactly as the classical path
-/// splits its transport today".
+/// The responder splits the result into the datagram halves with
+/// `into_datagram_with_epoch`, exactly as the classical path splits its
+/// transport.
 ///
 /// With an epoch of 1, the seam's initiator split ratchets at counter 1, so
 /// a plain receiver opens counter 0 only; with both ends split by the seam,
@@ -1391,10 +1377,10 @@ fn seam_split_ratchets_on_the_epoch_it_is_given() {
 // generator construction site
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Ruling 291 (L632): the identity seam's "rule of no `Send` bound". Neither
-/// trait of the seam names `Send` or `Sync` in its code: a bound on an
-/// associated type no test instantiates with a `!Send` type would compile,
-/// so this fence is what catches it.
+/// The identity seam's rule of no `Send` bound. Neither trait of the seam
+/// names `Send` or `Sync` in its code: a bound on an associated type no test
+/// instantiates with a `!Send` type would compile, so this fence is what
+/// catches it.
 #[test]
 fn no_send_or_sync_bound_on_the_kem_seam() {
     const HANDSHAKE_SRC: &str = include_str!("handshake.rs");
@@ -1513,7 +1499,7 @@ fn one_identity_serves_concurrent_handshakes_in_both_roles() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Unequal PSKs fail at `complete` (ruling 303)
+// Unequal PSKs fail at `complete`
 // ═══════════════════════════════════════════════════════════════════════
 
 fn psk_runs<S: KemHandshake<Kem: SoftwareKem, Psk = Psk>>() {
@@ -1548,8 +1534,7 @@ fn psk_runs<S: KemHandshake<Kem: SoftwareKem, Psk = Psk>>() {
     open_rec::<S>(&mut r_open, counter, &record).expect("record with equal PSKs");
 }
 
-/// Ruling 303 (L2037): "A party without the PSK cannot write a message 1
-/// whose payload opens".
+/// A party without the PSK cannot write a message 1 whose payload opens.
 ///
 /// On pqIKpsk1 the staged read succeeds without the PSK and `complete`,
 /// which takes it, refuses a message 1 written under a different one; with
@@ -1564,10 +1549,10 @@ fn ikpsk1_unequal_psks_fail_at_complete() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// The prologue is bound into the handshake (SPEC §5.1)
+// The prologue is bound into the handshake (NZ-5)
 // ═══════════════════════════════════════════════════════════════════════
 
-/// A prologue one byte from the ratified one.
+/// A prologue one byte from `constants::PROLOGUE`.
 const OTHER_PROLOGUE: &[u8] = b"slither\x02";
 
 /// How a handshake under one pair of prologues ended.
@@ -1648,7 +1633,7 @@ fn completed(run: PrologueRun, what: &str) -> hiss::noise::SessionId {
 fn prologue_cases<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
     let name = S::PROTOCOL_NAME;
 
-    // Controls: equal prologues complete, the ratified one and another.
+    // Controls: equal prologues complete, on `constants::PROLOGUE` and on another.
     let ratified = completed(
         prologue_run::<S>(psk, constants::PROLOGUE, constants::PROLOGUE),
         "both ends on constants::PROLOGUE",
@@ -1671,7 +1656,7 @@ fn prologue_cases<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
          the prologue is in the handshake hash"
     );
 
-    // The initiator on the ratified prologue, the responder on another.
+    // The initiator on `constants::PROLOGUE`, the responder on another.
     match prologue_run::<S>(psk, constants::PROLOGUE, OTHER_PROLOGUE) {
         PrologueRun::Completed(id) => {
             panic!("{name}: a handshake across unequal prologues completed: {id:?}")
@@ -1698,15 +1683,15 @@ fn prologue_cases<S: KemHandshake<Kem: SoftwareKem>>(psk: &S::Psk) {
     }
 }
 
-/// SPEC §5.1: the prologue binds the wire version into the transcript, so
-/// a peer on another prologue fails the handshake cryptographically.
+/// NZ-5: the prologue binds the wire version into the transcript, so a peer
+/// on another prologue fails the handshake cryptographically.
 ///
 /// Measured on hiss 0.5.4, on all eight suites: an initiator on
 /// `constants::PROLOGUE` toward a responder on another prologue is refused
 /// at the message-1 read, after the responder's one decapsulation, with
 /// `DecryptionFailed` (printed, not pinned; the sealed `s` is message 1's
 /// first AEAD open). The verb and the decapsulation count are pinned.
-/// Equal prologues complete, on the ratified value and on another, and
+/// Equal prologues complete, on `constants::PROLOGUE` and on another, and
 /// the same coins under the two give two sessions.
 #[test]
 fn unequal_prologues_fail_at_the_message_1_read() {

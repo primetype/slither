@@ -1,16 +1,12 @@
 //! Acceptance tests for the application-configurable connection timing profile.
 //!
-//! These tests exercise the public timing-profile API ratified by ruling 282
-//! and its validation strengthened by ruling 283.
+//! These tests exercise the public timing-profile API and its validation:
+//! the dead timeout must exceed two passive keepalive intervals plus an
+//! initial round trip plus two shell-lateness bounds.
 //!
-//! **Provenance (corrected by ruling 286):** this file first claimed it was
-//! "authored independently from the implementation". It was not — tests and
-//! implementation arrived together, one external author, one commit (PR #1,
-//! `fcc182a`), so `required_dead_margin` below re-derives ruling 283's
-//! relation with the same checked chain as `src/config.rs` and is **not** an
-//! outside check on it (working rule 6's mutually-consistent shape). The
-//! independent re-derivation of the boundary values, done from the ruling
-//! text alone, is recorded in ruling 286.
+//! `required_dead_margin` below re-derives that relation with the same
+//! checked chain as `src/config.rs`, so it is **not** an independent check
+//! on it.
 
 use std::fmt::Debug;
 use std::time::Duration;
@@ -33,7 +29,7 @@ fn required_dead_margin(passive: Duration) -> Duration {
         .expect("the test's small passive interval cannot overflow")
 }
 
-/// Ruling 282 keeps v1 as the value-object default. This assertion is against
+/// The default profile is the version 1 timing. This assertion is against
 /// the public constants, rather than duplicate literals, so a value drift is
 /// still caught by the existing constant pins.
 #[test]
@@ -52,7 +48,7 @@ fn the_default_profile_is_exactly_v1_and_has_value_semantics() {
     );
 }
 
-/// Ruling 283 keeps the profile valid by construction. Every side of both
+/// A profile is valid by construction. Every side of both
 /// inequalities is pinned, including the strict instant at which the dead
 /// timer would race an answer to the second passive keepalive after both
 /// shells have consumed their permitted delivery lateness.
@@ -96,18 +92,16 @@ fn construction_enforces_the_flood_floor_and_strict_liveness_margin() {
     assert_eq!(profile.dead_timeout(), exact_margin + NS);
 }
 
-/// **[ruling 286]** Ruling 283 names two short application profiles as
-/// remaining valid beside the default, and until this pin only 2 s / 5 s
-/// was asserted anywhere. Both clear the strengthened margin by exactly
-/// 167 ms — less than one `SHELL_LATENESS_BOUND` — so they are the named
-/// values most sensitive to any future strengthening of the relation, and
-/// the independent re-derivation flagged them for precisely that reason.
+/// Two short application profiles remain valid beside the default. Both
+/// clear the strengthened margin by exactly 167 ms — less than one
+/// `SHELL_LATENESS_BOUND` — so they are the values most sensitive to any
+/// strengthening of the relation.
 #[test]
 fn the_named_short_application_profiles_are_admitted() {
     for (keepalive, dead) in [(1, 3), (2, 5)] {
         let profile =
             TimingProfile::try_new(Duration::from_secs(keepalive), Duration::from_secs(dead))
-                .expect("ruling 283 names this profile as remaining valid");
+                .expect("this short profile is valid");
         assert_eq!(profile.passive_keepalive(), Duration::from_secs(keepalive));
         assert_eq!(profile.dead_timeout(), Duration::from_secs(dead));
     }
@@ -166,7 +160,7 @@ fn config_owns_one_endpoint_wide_profile() {
     assert_eq!(Config::new().timing_profile(), default);
 
     let custom = TimingProfile::try_new(Duration::from_secs(2), Duration::from_secs(5))
-        .expect("5 s satisfies ruling 283's strengthened two-shell margin");
+        .expect("5 s satisfies the two-shell margin");
     let config = Config::new().with_timing_profile(custom);
 
     assert_eq!(config.timing_profile(), custom);
@@ -341,7 +335,7 @@ mod flow {
             Duration::from_secs(passive_secs),
             Duration::from_secs(dead_secs),
         )
-        .expect("the fixture profile satisfies ruling 283's strict margin")
+        .expect("the fixture profile satisfies the strict margin")
     }
 
     /// Different local profiles still establish one v1 connection. The
@@ -547,7 +541,7 @@ mod flow {
             .await;
     }
 
-    /// Ruling 282 changes established-session liveness only. An unanswered
+    /// A timing profile changes established-session liveness only. An unanswered
     /// handshake therefore outlives a deliberately short profile and still
     /// gives up at the fixed 90-second protocol deadline.
     #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -742,7 +736,7 @@ mod flow {
             .await;
     }
 
-    /// The public-shell transpose of ruling 265's starved-budget fixture.
+    /// The starved-budget case, driven through the public shell.
     /// The peer fragments the replay window, fills the sender's flight, then
     /// roams onto an address that never answers. The resulting pure ACK
     /// spends the amplification room, so the passive keepalive is owed but
@@ -905,7 +899,7 @@ mod flow {
                 assert_eq!(dialled.closed().await, ConnectionLost::LocallyClosed);
 
                 // `Closed` is latched at the start of close, while the core
-                // remains through §15.2's linger. Crossing this deadline is
+                // remains through the close linger. Crossing this deadline is
                 // what makes the regression meaningful: `release_dead`
                 // removes the core, but the public handle remains callable.
                 advance_to(close_at + CLOSE_LINGER - Duration::from_millis(1)).await;

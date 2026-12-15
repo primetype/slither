@@ -1,54 +1,44 @@
-//! Independent acceptance tests for slice 2a — the sans-io endpoint core.
+//! Acceptance tests for the sans-io endpoint core.
 //!
-//! **Authorship (CLAUDE.md working rule 6, `.slices/02-handshake/PLAN.md`
-//! §9.1).** Written by an author who has not read `src/core/`'s
-//! implementation, nor `.slices/02-handshake/IMPLEMENTATION.md`, nor git
-//! history — from `SPEC.md` §§5.3–5.7, §6.1–6.3, §16.4–16.6, §17.1–17.5,
-//! rulings 69/70/71, and `PLAN.md`'s declared API surface alone. Slice 1's
-//! lesson is written into every boundary here: its one real gap was a cap
-//! tested on **one** side (`LEN-1` and `LEN` pinned, `LEN+1` not), so a
-//! mutation relaxing an exact check to a minimum survived 187 green tests.
-//! Every cap, TTL and count below is asserted **at, below and above**.
+//! Written against the specified behaviour alone, not the implementation.
+//! One lesson is written into every boundary here: a cap tested on **one**
+//! side (`LEN-1` and `LEN` pinned, `LEN+1` not) lets a mutation relaxing an
+//! exact check to a minimum survive. Every cap, TTL and count below is
+//! asserted **at, below and above**.
 //!
-//! **Every test is a plain `#[test]`.** §16.4 makes `now: Instant` an
-//! argument and the cores never read a clock, so time is arithmetic on a
-//! base `Instant`: no `#[tokio::test]`, no `tokio::time::pause()`, no
-//! `LocalSet`, no `FlakyWire`, no sleeps.
+//! **Every test is a plain `#[test]`.** `now: Instant` is an argument and
+//! the cores never read a clock, so time is arithmetic on a base `Instant`:
+//! no `#[tokio::test]`, no `tokio::time::pause()`, no `LocalSet`, no
+//! `FlakyWire`, no sleeps.
 //!
 //! # Groups
 //!
-//! 1. `poll_contract` — §16.4's drain-to-`Timeout`, and §16.5's
-//!    min-deadline over the three endpoint timer families.
-//! 2. `dh_ladder` — §6.1's cumulative 1 / 2 / 4, exact counts.
-//! 3. `intro_queue` — §6.3 entire, including **ruling 69** (evict-oldest
-//!    orders by last refresh) and **ruling 71** (`intro_source` /
-//!    `intro_sender_index` read through to the newest bytes).
-//! 4. `guard` — §17.1, including the provisional write and its revert, and
-//!    **ruling 70**'s `TS_GUARD_ORPHAN_TTL`.
-//! 5. `restart` — §5.4's three-valued responder rule, at slice 2a's bound.
-//! 6. `initiator` — §5.5/§5.7's driving; §17.3's minting.
-//! 7. `tables` — §17.4's replacement basis and hint set: the state this
-//!    slice writes and nothing in it reads.
+//! 1. `poll_contract` — the drain-to-`Timeout` rule, and the min-deadline
+//!    over the three endpoint timer families.
+//! 2. `dh_ladder` — the cumulative 1 / 2 / 4 DH cost, exact counts.
+//! 3. `intro_queue` — the whole stage-0 queue, including evict-oldest
+//!    ordering by last refresh and the `intro_source` / `intro_sender_index`
+//!    accessors reading through to the newest bytes.
+//! 4. `guard` — the timestamp guard, including the provisional write and its
+//!    revert, and `TS_GUARD_ORPHAN_TTL`.
+//! 5. `restart` — the three-valued responder rule.
+//! 6. `initiator` — the initiator's driving, and index minting.
+//! 7. `tables` — the replacement basis and hint set: state that is written
+//!    here and read by nothing in this file.
 //!
-//! # Assumptions this file makes about names the plan did not declare
+//! # Names this file assumes
 //!
-//! `PLAN.md` §9.3 lists what the test author needs declared. Five items on
-//! that list are **named but not given a signature** anywhere in the plan,
-//! so the shapes below are this author's guess and a compile error on one
-//! is the reconciliation surfacing, not a bug in the reasoning. Each is
-//! used in exactly one place — [`Ep`] and its free helpers — so the fix is
-//! local:
+//! Each of these is used in exactly one place — [`Ep`] and its free helpers
+//! — so a change in its shape is a local fix:
 //!
-//! - `testutil::CountingIdentity::new(seed: [u8; 32])` and
-//!   `fn counter(&self) -> DhCounter` (plan §9.3 item 2 asks for "its
-//!   constructor, its `DhCounter` accessor"; neither is written down).
+//! - `testutil::CountingIdentity::new(seed: [u8; 32])` and `fn
+//!   counter(&self) -> DhCounter`: the constructor and the `DhCounter`
+//!   accessor.
 //! - `Config::default()` plus `with_intro_queue_cap` /
-//!   `with_intro_max_per_source` / `with_clock` (plan §2.2 declares
-//!   `Config`'s three **private** fields and no constructor).
-//! - `Timestamp::new(secs: u64, nanos: u32)` (plan §2.3 declares the
-//!   struct with private fields and no constructor).
-//! - The msg1/msg2 framing helper of plan §9.3 item 3 is written here
-//!   ([`forged_init`]) rather than assumed, out of slice-1 pieces only.
+//!   `with_intro_max_per_source` / `with_clock`.
+//! - `Timestamp::new(secs: u64, nanos: u32)`.
+//! - The msg1/msg2 framing helper is written here ([`forged_init`]) rather
+//!   than assumed, out of packet-layer pieces only.
 //! - Item paths: everything the core owns is reached through `use super::*`
 //!   so that `core/mod.rs`'s re-export decisions, not this file's guesses,
 //!   decide where a name lives.
@@ -75,23 +65,20 @@ use crate::testutil::{CountingIdentity, DhCounter};
 
 /// The identity every endpoint in this file runs on: `!Send` by
 /// construction, because [`crate::testutil::CountingProvider`] holds an
-/// `Rc<Cell<u32>>`. Plan §3.2 mechanism (2) — every DH-ladder test below is
-/// therefore also a compile-time proof that no `Send` bound sits on the
-/// core's path.
-// Integration adaptation (orchestrator, not the test author): the plan did
-// not declare that `CountingIdentity` is generic over the suite, nor that
-// `EndpointOutput` carries the suite parameter (§16.4's Rust block is
-// schematic — the seal/open halves are `DatagramSend<IK>`/`DatagramRecv<IK>`,
-// so the output enum must be generic too). Both aliases below are type
-// adaptation only; no assertion, name or expected value was changed.
+/// `Rc<Cell<u32>>`. Every DH-ladder test below is therefore also a
+/// compile-time proof that no `Send` bound sits on the core's path.
+// `CountingIdentity` is generic over the suite, and `EndpointOutput`
+// carries the suite parameter (the seal and open halves are
+// `DatagramSend<IK>` and `DatagramRecv<IK>`, so the output enum is generic
+// too). Both aliases below fix the suite for this file.
 type Suite = crate::packet::ReferenceSuite;
 type Id = CountingIdentity<Suite>;
 type Pk = PublicKeyOf<Id>;
 
 // ═══════════════════════════════════════════════════════════════════════
-// Plan §3.2 mechanism (3) — the negative assertion, so mechanism (2)
-// cannot go vacuous. Compiles ONLY while the type is not `Send`: two
-// applicable impls otherwise, and inference fails. S21.
+// The negative assertion, so the `!Send` identity above cannot go vacuous.
+// Compiles ONLY while the type is not `Send`: two applicable impls
+// otherwise, and inference fails.
 // ═══════════════════════════════════════════════════════════════════════
 
 trait AmbiguousIfSend<A> {
@@ -111,9 +98,9 @@ const _: fn() = || {
 /// Everything drained out of one `poll_output()` loop, plus the terminal
 /// deadline the loop ended on.
 ///
-/// Collected into a `Vec` rather than matched one at a time because §16.4
-/// (4508–4510) makes **generation order** normative: `outs[0]` before
-/// `outs[1]` is testing a rule, not an implementation detail.
+/// Collected into a `Vec` rather than matched one at a time because
+/// **generation order** is normative: `outs[0]` before `outs[1]` is testing
+/// a rule, not an implementation detail.
 #[derive(Debug, Default)]
 struct Drained {
     outs: Vec<EndpointOutput<Suite>>,
@@ -161,7 +148,7 @@ impl Drained {
             .collect()
     }
 
-    /// §6.4's LIVE branch: the connections this drain replaced (§5.4).
+    /// The LIVE branch: the connections this drain replaced.
     fn replaced(&self) -> Vec<ConnectionId> {
         self.outs
             .iter()
@@ -174,7 +161,7 @@ impl Drained {
 
     /// The single intro this drain surfaced. Panics on zero or two — a
     /// count assertion phrased as an extractor, because "surfaced exactly
-    /// once" is the property most of §6.3 turns on.
+    /// once" is the property most of the stage-0 queue turns on.
     fn one_intro(&self) -> (IntroId, SocketAddr) {
         let v = self.intros();
         assert_eq!(v.len(), 1, "expected exactly one IntroReady, got {v:?}");
@@ -197,11 +184,11 @@ impl Drained {
 /// One endpoint core plus the bookkeeping a test needs about it.
 struct Ep {
     ep: Endpoint<Id>,
-    /// Endpoint-wide and cumulative across handshakes — exactly what
-    /// §6.1's table prices.
+    /// Endpoint-wide and cumulative across handshakes — exactly what the DH
+    /// cost ladder (section 2 below) prices.
     dhs: DhCounter,
     /// This endpoint's own static, kept out of the core so a test can mint
-    /// mac1 for it (§4.3: mac1's key is public data).
+    /// mac1 for it (mac1's key is public data).
     public_static: Pk,
     addr: SocketAddr,
 }
@@ -220,7 +207,7 @@ impl Ep {
         }
     }
 
-    /// §2.4's canonical static encoding: the `as_ref()` octets of the
+    /// The canonical static encoding: the `as_ref()` octets of the
     /// `Curve::PublicKey` (`suite.rs` pins `PublicKey: AsRef<[u8]>` for
     /// exactly this).
     fn canonical(&self) -> &[u8] {
@@ -231,10 +218,10 @@ impl Ep {
         Mac1Key::derive(self.canonical())
     }
 
-    /// §16.4's contract, mechanised: drain to the terminal
+    /// The poll contract, mechanised: drain to the terminal
     /// `Timeout(Option<Instant>)`. The bound is not decoration — a core
-    /// that re-emits forever fails here as a named panic instead of as a
-    /// CI hang minutes later.
+    /// that re-emits forever fails here as a named panic instead of as a CI
+    /// hang minutes later.
     fn drain(&mut self) -> Drained {
         let mut d = Drained::default();
         for _ in 0..100_000 {
@@ -246,7 +233,7 @@ impl Ep {
                 other => d.outs.push(other),
             }
         }
-        panic!("poll_output() did not reach the terminal Timeout in 100_000 outputs (§16.4)");
+        panic!("poll_output() did not reach the terminal Timeout in 100_000 outputs");
     }
 
     fn datagram(&mut self, now: Instant, src: SocketAddr, dgram: &[u8]) -> (Disposition, Drained) {
@@ -266,9 +253,9 @@ impl Ep {
     }
 
     fn connect(&mut self, now: Instant, remote: SocketAddr, peer: &Pk) -> (ConnectionId, Drained) {
-        // Ruling 90 split §16.4's `connect` in two: `mint_pending` (0 DH)
-        // and `start_attempt` (§6.1's `es` + `ss`). The shell calls them from
-        // two tasks; a dial is still the two of them, in this order.
+        // `connect` is split in two: `mint_pending` (0 DH) and
+        // `start_attempt`. The shell calls them from two tasks; a dial is
+        // still the two of them, in this order.
         let (id, _conn) = self
             .ep
             .mint_pending(now, remote, *peer, ())
@@ -279,10 +266,9 @@ impl Ep {
 
     /// Is a stage-0 entry (or consumed chain) still held under this id?
     ///
-    /// `intro_source` is ruling 71's accessor and §6.3 requires it to read
-    /// through to live state, which makes it the honest presence oracle:
-    /// an implementation that answered from a cache would fail the ruling
-    /// 71 tests below before it could flatter these.
+    /// `intro_source` must read through to live state, which makes it the
+    /// honest presence oracle: an implementation that answered from a cache
+    /// would fail the accessor tests below before it could flatter these.
     fn present(&self, id: IntroId) -> bool {
         self.ep.intro_source(id).is_some()
     }
@@ -303,8 +289,7 @@ fn v4(a: u8, port: u16) -> SocketAddr {
 }
 
 /// A distinct IPv4 **source IP** per `n` — 256 of them, which is exactly
-/// what §6.3's honesty clause says filling the queue takes
-/// (1024 / `INTRO_MAX_PER_SOURCE`).
+/// what filling the queue takes (1024 / `INTRO_MAX_PER_SOURCE`).
 fn v4_nth(n: usize, port: u16) -> SocketAddr {
     let n = u32::try_from(n).expect("test index fits");
     let ip = Ipv4Addr::from(0x0a01_0000u32 + n);
@@ -312,7 +297,7 @@ fn v4_nth(n: usize, port: u16) -> SocketAddr {
 }
 
 /// An IPv6 address inside the /64 selected by `prefix`, distinguished only
-/// in the **host** half. §6.3 keys the per-source cap on the /64.
+/// in the **host** half. The per-source cap is keyed on the /64.
 fn v6_in_64(prefix: u8, host: u16, port: u16) -> SocketAddr {
     let mut o = [0u8; 16];
     o[0] = 0x20;
@@ -323,14 +308,14 @@ fn v6_in_64(prefix: u8, host: u16, port: u16) -> SocketAddr {
 }
 
 /// A syntactically valid, **mac1-valid**, cryptographically meaningless
-/// HandshakeInit addressed to `responder` (plan §9.3 item 3).
+/// HandshakeInit addressed to `responder`.
 ///
-/// Composed only of slice-1 pieces — the §3.2 header layout and
+/// Composed only of packet-layer pieces — the init header layout and
 /// `Mac1Key::derive(recipient_static).tag(preimage)` — so it introduces no
-/// crypto. It is enough to reach the queue, because §6.1 prices parking at
-/// "1 keyed hash, 0 DH": nothing between the length gate and the queue
-/// reads a byte of msg1. `read_identity()` on one of these is expected to
-/// fail `Malformed`, which is why every test that needs a *consumed* chain
+/// crypto. It is enough to reach the queue, because parking costs "1 keyed
+/// hash, 0 DH": nothing between the length gate and the queue reads a byte
+/// of msg1. `read_identity()` on one of these is expected to fail
+/// `Malformed`, which is why every test that needs a *consumed* chain
 /// replays a real msg1 instead.
 fn forged_init(responder: &Ep, sender_index: u32, filler: u8) -> Vec<u8> {
     let mut d = vec![filler; INIT_PACKET_LEN];
@@ -343,8 +328,7 @@ fn forged_init(responder: &Ep, sender_index: u32, filler: u8) -> Vec<u8> {
     d
 }
 
-/// The `sender_index` a HandshakeInit carries — §3.2, little-endian at
-/// offset 2 (ruling 64).
+/// The `sender_index` a HandshakeInit carries — little-endian at offset 2.
 fn init_sender_index(dgram: &[u8]) -> u32 {
     u32::from_le_bytes(dgram[2..6].try_into().expect("init header"))
 }
@@ -361,15 +345,15 @@ fn init_sender_index(dgram: &[u8]) -> u32 {
 /// cannot drift without the build going red first.
 ///
 /// Isolating the region matters: comparing **whole packets** across two
-/// attempts proves nothing about the ephemeral, because §5.5 also mints a
-/// fresh `sender_index` and a fresh timestamp for every attempt — three
-/// reasons for the bytes to differ, and a test that names one of them
-/// while observing all three cannot fail for the reason it claims.
+/// attempts proves nothing about the ephemeral, because every attempt also
+/// mints a fresh `sender_index` and a fresh timestamp — three reasons for
+/// the bytes to differ, and a test that names one of them while observing
+/// all three cannot fail for the reason it claims.
 fn msg1_ephemeral(dgram: &[u8]) -> &[u8] {
     &dgram[INIT_HEADER_LEN..INIT_HEADER_LEN + STATIC_PUBLIC_LEN]
 }
 
-/// §3.3's `sender_index` (offset 2) and `receiver_index` (offset 6), both
+/// The `sender_index` (offset 2) and `receiver_index` (offset 6), both
 /// little-endian. Note the order: **theirs, then ours**.
 fn resp_indices(dgram: &[u8]) -> (u32, u32) {
     (
@@ -379,8 +363,7 @@ fn resp_indices(dgram: &[u8]) -> (u32, u32) {
 }
 
 /// A well-formed Data packet for `receiver_index`, with a garbage
-/// ciphertext. §17.3's corollary is that such a datagram "touches
-/// nothing"; it must still *route*.
+/// ciphertext. Such a datagram touches nothing; it must still *route*.
 fn data_packet(receiver_index: u32, counter: u64, body: usize) -> Vec<u8> {
     let mut d = vec![0x5Au8; crate::constants::DATA_HEADER_LEN + body];
     d[0] = PKT_DATA;
@@ -390,7 +373,7 @@ fn data_packet(receiver_index: u32, counter: u64, body: usize) -> Vec<u8> {
     d
 }
 
-/// A wall clock frozen at one reading — the only way to observe §5.3's
+/// A wall clock frozen at one reading — the only way to observe the timestamp
 /// **forcing**, since a real clock advances between two calls and would
 /// make a monotone result prove nothing.
 struct FrozenClock(Timestamp);
@@ -425,9 +408,13 @@ fn real_msg1(initiator: &mut Ep, now: Instant, responder: &Ep) -> Vec<u8> {
     let (to, data) = drained.one_transmit();
     assert_eq!(
         to, responder.addr,
-        "§5.5 step 1 sends to the dialled address"
+        "the first initiation goes to the dialled address"
     );
-    assert_eq!(data.len(), INIT_PACKET_LEN, "§3.2, exact (ruling 65)");
+    assert_eq!(
+        data.len(),
+        INIT_PACKET_LEN,
+        "the init packet length is exact"
+    );
     data
 }
 
@@ -439,18 +426,17 @@ fn pair(now: Instant) -> (Ep, Ep) {
     (a, b)
 }
 
-/// [`pair`] with `b` on `config`. Added by slice S3 (ruling 302), for the
-/// tests that park more initiations than the message-1 bucket's default
-/// admits; `pair`'s keys, seeds and addresses are unchanged.
+/// [`pair`] with `b` on `config`. For the tests that park more initiations
+/// than the message-1 bucket's default admits. It uses the same keys, seeds
+/// and addresses as [`pair`].
 fn pair_with_b_config(now: Instant, config: Config) -> (Ep, Ep) {
     let a = Ep::new(now, 7, 0x11, v4(1, 1), default_config());
     let b = Ep::new(now, 9, 0x22, v4(2, 2), config);
     (a, b)
 }
 
-/// Ruling 302's message-1 bucket set to admit every message 1 in practice.
-/// Added by slice S3 for tests about §6.3's queue, not about the bucket:
-/// each use is an explicit larger bucket, and no assertion changed.
+/// The message-1 bucket set to admit every message 1 in practice, for tests
+/// about the stage-0 queue, not about the bucket.
 fn unlimited_bucket_config() -> Config {
     default_config()
         .with_intro_rate(u32::MAX)
@@ -458,11 +444,11 @@ fn unlimited_bucket_config() -> Config {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 1. The poll contract — §16.4, §16.5
+// 1. The poll contract
 // ═══════════════════════════════════════════════════════════════════════
 
-/// §16.4: "every mutating call … is followed by draining `poll_output()`
-/// to the terminal `Timeout(Option<Instant>)`".
+/// Every mutating call is followed by draining `poll_output()` to the
+/// terminal `Timeout(Option<Instant>)`.
 ///
 /// Scripted over **every** mutating verb the endpoint core has, because
 /// the contract is universal and a core that terminates for five of six is
@@ -525,9 +511,9 @@ fn a_second_drain_with_no_mutating_call_yields_only_timeout() {
     );
 }
 
-/// §16.5 (4535–4537): "The endpoint core's deadline is the min over its
-/// pendings' retransmit/give-up deadlines, the parked intros' expiries,
-/// and the timestamp-guard orphan aging."
+/// "The endpoint core's deadline is the min over its pendings'
+/// retransmit/give-up deadlines, the parked intros' expiries, and the
+/// timestamp-guard orphan aging."
 ///
 /// Tested as a **minimum**, from both sides: within one family the earlier
 /// expiry wins and the later must not displace it, and across families a
@@ -571,11 +557,11 @@ fn the_announced_deadline_is_the_minimum_of_the_live_timers() {
     let retransmit = d.deadline.expect("a pending arms a deadline");
     assert!(
         retransmit >= t + RETRANSMIT_BASE,
-        "§5.5 step 2: never earlier than RETRANSMIT_BASE"
+        "never earlier than RETRANSMIT_BASE"
     );
     assert!(
         retransmit <= t + RETRANSMIT_BASE + RETRANSMIT_JITTER_MAX,
-        "§5.5 step 2: never later than RETRANSMIT_BASE + RETRANSMIT_JITTER_MAX"
+        "never later than RETRANSMIT_BASE + RETRANSMIT_JITTER_MAX"
     );
     assert!(
         retransmit < t + INTRO_TTL,
@@ -583,12 +569,12 @@ fn the_announced_deadline_is_the_minimum_of_the_live_timers() {
     );
 }
 
-/// §16.5 (4538–4540): "`handle_timeout` is idempotent: each due timer is
-/// stopped before its logic runs, so spurious or repeated calls no-op."
+/// "`handle_timeout` is idempotent: each due timer is stopped before its
+/// logic runs, so spurious or repeated calls no-op."
 ///
-/// Asserted on the one due timer this slice can fire twice — a retransmit
-/// — because an implementation that re-fires produces a second msg1 in one
-/// interval, which is §5.5 step 2's whole point.
+/// Asserted on the one due timer that can fire twice — a retransmit —
+/// because an implementation that re-fires produces a second msg1 in one
+/// interval, which is the whole point of the jittered interval.
 #[test]
 fn handle_timeout_twice_at_the_same_instant_is_a_no_op() {
     let t = t0();
@@ -627,8 +613,8 @@ fn handle_timeout_before_any_deadline_is_a_no_op() {
 }
 
 /// An endpoint with no pending, no parked intro and no guard orphan has no
-/// deadline at all. `Timeout(None)` is §16.4's "drained and no deadline
-/// armed", and a core that always returns `Some` spins a driver forever.
+/// deadline at all. `Timeout(None)` is "drained and no deadline armed", and
+/// a core that always returns `Some` spins a driver forever.
 #[test]
 fn an_idle_endpoint_announces_no_deadline() {
     let t = t0();
@@ -638,15 +624,15 @@ fn an_idle_endpoint_announces_no_deadline() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 2. The DH cost ladder — §6.1. Cumulative, never per-call (§6.1's dagger
-//    note: a pre-read or frozen entry returns cached results at 0
-//    incremental DH while "the cumulative table is unchanged").
+// 2. The DH cost ladder. Cumulative, never per-call (a pre-read or frozen
+//    entry returns cached results at 0 incremental DH while the cumulative
+//    table is unchanged).
 // ═══════════════════════════════════════════════════════════════════════
 
-/// §6.1 row 1: `Intro` costs "1 keyed hash, **0 DH**". S6.
+/// `Intro` costs "1 keyed hash, **0 DH**".
 ///
-/// At the ratified cap, so the assertion is also that a full-queue flood
-/// buys the attacker no curve work at all.
+/// At the full cap, so the assertion is also that a full-queue flood buys
+/// the attacker no curve work at all.
 #[test]
 fn park_costs_no_dh() {
     let t = t0();
@@ -667,8 +653,8 @@ fn park_costs_no_dh() {
     );
 }
 
-/// §6.1: "Dropping the object at any stage is a silent reject: no msg2,
-/// nothing transmitted, the slot freed." At `Intro` that is 0 DH. S6.
+/// "Dropping the object at any stage is a silent reject: no msg2, nothing
+/// transmitted, the slot freed." At `Intro` that is 0 DH.
 #[test]
 fn reject_at_intro_costs_no_dh() {
     let t = t0();
@@ -687,8 +673,8 @@ fn reject_at_intro_costs_no_dh() {
     assert!(!b.present(id), "the slot was not freed");
 }
 
-/// §6.1 row 2: `read_identity()` → `Claimed` is **1 DH** (`es`) and
-/// reveals the *claimed* static. S7.
+/// `read_identity()` → `Claimed` is **1 DH** (`es`) and reveals the
+/// *claimed* static.
 #[test]
 fn read_identity_costs_one_dh() {
     let t = t0();
@@ -707,8 +693,7 @@ fn read_identity_costs_one_dh() {
     );
 }
 
-/// §6.1's reject table, row 2: rejecting at `Claimed` costs **1 DH** — the
-/// `ss` never runs. S7.
+/// Rejecting at `Claimed` costs **1 DH** — the `ss` never runs.
 #[test]
 fn reject_at_claimed_costs_one_dh() {
     let t = t0();
@@ -725,8 +710,8 @@ fn reject_at_claimed_costs_one_dh() {
     assert!(!b.present(id));
 }
 
-/// §6.1 row 3: `authenticate()` → `Proven` is **2 DH cumulative** (+`ss`),
-/// and yields possession plus the initiation timestamp. S9.
+/// `authenticate()` → `Proven` is **2 DH cumulative** (+`ss`), and yields
+/// possession plus the initiation timestamp.
 #[test]
 fn authenticate_costs_two_dh_cumulative() {
     let t = t0();
@@ -744,9 +729,8 @@ fn authenticate_costs_two_dh_cumulative() {
     assert_eq!(peer.as_ref(), a.canonical(), "the proven static");
 }
 
-/// §6.1's reject table, row 3: rejecting at `Proven` costs **2 DH**,
-/// transmits nothing, and installs nothing. S9's "prove, then still
-/// decline".
+/// Rejecting at `Proven` costs **2 DH**, transmits nothing, and installs
+/// nothing: prove, then still decline.
 #[test]
 fn reject_at_proven_costs_two_dh_and_installs_nothing() {
     let t = t0();
@@ -769,14 +753,14 @@ fn reject_at_proven_costs_two_dh_and_installs_nothing() {
     assert!(!b.present(id));
 }
 
-/// §6.1 row 4: `accept()` → `Connection` is **4 DH cumulative** (+`ee`,
-/// `se`) and sends msg2.
+/// `accept()` → `Connection` is **4 DH cumulative** (+`ee`, `se`) and sends
+/// msg2.
 ///
-/// Named for the **fast path** deliberately: §6.1 (1054–1056) adds the
-/// admitted candidate's `es` + `ss` on top of the 4 for a re-homed
-/// `accept()` (§6.4's re-home walk). That cost is pinned by its own test,
-/// `rehome_tests::c_w1_one_newer_genuine_candidate_is_admitted` (re-home
-/// walk contract C-W1), rather than by editing this one.
+/// Named for the **fast path** deliberately: a re-homed `accept()` adds the
+/// admitted candidate's `es` + `ss` on top of the 4. That cost is pinned by
+/// its own test,
+/// `rehome_tests::c_w1_one_newer_genuine_candidate_is_admitted`, rather
+/// than by editing this one.
 #[test]
 fn accept_fast_path_costs_four_dh() {
     let t = t0();
@@ -793,22 +777,25 @@ fn accept_fast_path_costs_four_dh() {
     assert_eq!(b.dhs.get(), 4, "the accept fast path is exactly 4 DH");
 
     let (to, data) = d.one_transmit();
-    assert_eq!(to, a.addr, "§5.6 anchors at the msg1 source address");
-    assert_eq!(data.len(), RESP_PACKET_LEN, "§3.3, exact (ruling 65)");
+    assert_eq!(to, a.addr, "the reply anchors at the msg1 source address");
+    assert_eq!(
+        data.len(),
+        RESP_PACKET_LEN,
+        "the resp packet length is exact"
+    );
     assert_eq!(data[0], PKT_HANDSHAKE_RESP);
     assert_eq!(data[1], VERSION);
 
-    // §16.4 (4428–4431): "accept() returns a fully established connection
-    // — never followed by an Install."
+    // "accept() returns a fully established connection — never followed by
+    // an Install."
     assert!(
         d.installs().is_empty(),
         "accept() must not be followed by an Install (double-install)"
     );
 }
 
-/// §6.3's expiry is silent eviction, and it spends nothing: a queue that
-/// paid a DH to expire an entry would hand an attacker curve work for free.
-/// S6/S10.
+/// Expiry is silent eviction, and it spends nothing: a queue that paid a DH
+/// to expire an entry would hand an attacker curve work for free.
 #[test]
 fn expiry_costs_no_further_dh() {
     let t = t0();
@@ -821,11 +808,11 @@ fn expiry_costs_no_further_dh() {
     assert!(!b.present(id), "the entry outlived INTRO_TTL");
 }
 
-/// §5.2's initiator ladder: `write_message_1` pays `es` + `ss` = **2**.
+/// The initiator ladder: `write_message_1` pays `es` + `ss` = **2**.
 ///
 /// The counterpart to the responder table, and the half a DH-count test
-/// trips over: since §5.5 makes every retransmit a completely fresh
-/// initiation, **each retransmit costs 2 more**.
+/// trips over: since every retransmit is a completely fresh initiation,
+/// **each retransmit costs 2 more**.
 #[test]
 fn a_dial_costs_two_dh_and_each_retransmit_two_more() {
     let t = t0();
@@ -871,14 +858,14 @@ fn a_completed_dial_costs_four_dh_end_to_end() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 3. The stage-0 queue — §6.3, rulings 69 and 71
+// 3. The stage-0 queue
 // ═══════════════════════════════════════════════════════════════════════
 
 // ── the door: what never reaches the queue ─────────────────────────────
 
-/// §3.1 is **exact** for the two handshake types (ruling 65). Slice 1's
-/// one real gap was this boundary tested on one side only, so all three
-/// are here: `LEN-1`, `LEN`, `LEN+1`.
+/// The length is **exact** for the two handshake types. A boundary tested
+/// on one side only is a weak one, so all three are here: `LEN-1`, `LEN`,
+/// `LEN+1`.
 #[test]
 fn only_an_exactly_sized_init_reaches_the_queue() {
     let t = t0();
@@ -908,8 +895,8 @@ fn only_an_exactly_sized_init_reaches_the_queue() {
     assert_eq!(b.dhs.get(), 0, "none of the three cost a DH");
 }
 
-/// §3.1: "There is no negotiation, ever." A wrong version byte dies before
-/// the queue — one below and one above the ratified `0x01`.
+/// "There is no negotiation, ever." A wrong version byte dies before the
+/// queue — one below and one above the version byte `0x01`.
 #[test]
 fn a_wrong_version_never_reaches_the_queue() {
     let t = t0();
@@ -933,8 +920,8 @@ fn a_wrong_version_never_reaches_the_queue() {
     assert_eq!(b.dhs.get(), 0);
 }
 
-/// §6.1 row 1: a bad mac1 is an "automatic, silent" rejection **before the
-/// queue**. It must cost nothing and surface nothing.
+/// A bad mac1 is an "automatic, silent" rejection **before the queue**. It
+/// must cost nothing and surface nothing.
 #[test]
 fn a_mac1_invalid_init_never_reaches_the_queue() {
     let t = t0();
@@ -950,8 +937,8 @@ fn a_mac1_invalid_init_never_reaches_the_queue() {
     assert_eq!(b.dhs.get(), 0);
 }
 
-/// mac1 is keyed on the **recipient's** static (§4.1). An initiation
-/// mac1'd for a different endpoint dies here — the same fate as garbage.
+/// mac1 is keyed on the **recipient's** static. An initiation mac1'd for a
+/// different endpoint dies here — the same fate as garbage.
 #[test]
 fn an_init_mac1ed_for_another_static_never_reaches_the_queue() {
     let t = t0();
@@ -966,7 +953,7 @@ fn an_init_mac1ed_for_another_static_never_reaches_the_queue() {
 
 // ── dedup: the full SocketAddr, replace-with-newest ────────────────────
 
-/// §6.3: "same `IntroId`, newest bytes … **no second surfacing**".
+/// "same `IntroId`, newest bytes … **no second surfacing**".
 #[test]
 fn dedup_replaces_and_keeps_the_intro_id_without_a_second_surfacing() {
     let t = t0();
@@ -990,11 +977,11 @@ fn dedup_replaces_and_keeps_the_intro_id_without_a_second_surfacing() {
     assert_eq!(b.dhs.get(), 0);
 }
 
-/// **Ruling 71.** §6.3 requires that while an entry is unconsumed
-/// "accessors reflect the newest bytes **at call time**", and §5.5 mints a
-/// **new random index on every retransmit** — so a `sender_index` cached
-/// when the `Intro` surfaced reports a value that is no longer on the wire
-/// the moment a refresh lands.
+/// While an entry is unconsumed, the accessors must reflect the newest
+/// bytes **at call time**, and every initiator retransmit mints a **new
+/// random index** — so a `sender_index` cached when the `Intro` surfaced
+/// reports a value that is no longer on the wire the moment a refresh
+/// lands.
 ///
 /// A cached-at-surfacing implementation passes every other test in this
 /// file and fails this one. That is the whole reason it exists.
@@ -1028,8 +1015,8 @@ fn intro_sender_index_reflects_the_newest_bytes_after_a_refresh() {
     );
 }
 
-/// Both accessors are `Option`-returning (§16.4, ruling 71), and the empty
-/// answer is the one an unknown, a rejected and an expired id all give.
+/// Both accessors are `Option`-returning, and the empty answer is the one
+/// an unknown, a rejected and an expired id all give.
 #[test]
 fn the_intro_accessors_answer_none_for_an_absent_entry() {
     let t = t0();
@@ -1050,7 +1037,7 @@ fn the_intro_accessors_answer_none_for_an_absent_entry() {
     assert_eq!(b.ep.intro_sender_index(gone), None);
 }
 
-/// §6.3: "Distinct initiators behind one NAT present distinct ports, hence
+/// "Distinct initiators behind one NAT present distinct ports, hence
 /// distinct keys." The dedup key is the full `SocketAddr`, **not** the IP
 /// the per-source cap is keyed on — two keys, two scopes, different on
 /// purpose.
@@ -1083,19 +1070,16 @@ fn the_dedup_key_is_the_full_socket_addr_not_the_source_ip() {
 
 // ── what a slot costs ──────────────────────────────────────────────────
 
-/// **[RATIFIED 2026/08/19 — ruling 272]** §6.3/§17.5's stage-0 figure, as a
-/// measurement rather than an estimate.
+/// The stage-0 slot figure, as a measurement rather than an estimate.
 ///
-/// §6.3 read *"the raw 196-byte msg1 plus the source address (≈ 220 B per
-/// entry; worst case ≈ 225 KB at the default cap)"*, §17.5's honesty table
-/// read *"≈ 220 B raw bytes each, ≈ 225 KB"*, and §5's DH table priced a
-/// slot at *"≈ 220 B"*. Ruling 272 amends all three to **≈ 484 B** — 288 B
-/// of `IntroEntry` inline plus the 196 B `msg1` on the heap — because the
-/// old figure counted the message and the address and nothing else, while
-/// the entry has carried §6.1's ladder state, §17.1's guard undo, ruling
-/// 77's pin kind and ruling 69's age key since slice 2a. At
-/// `INTRO_QUEUE_CAP` that is ≈ 0.47 MiB, not ≈ 225 KB: the old number was
-/// 2.2× under, and it is the number §17.5's flood budget is stated in.
+/// An earlier estimate priced a slot at *"≈ 220 B"* (the raw 196-byte msg1
+/// plus the source address; worst case ≈ 225 KB at the default cap). The
+/// figure is **≈ 484 B** — 288 B of `IntroEntry` inline plus the 196 B
+/// `msg1` on the heap — because the old figure counted the message and the
+/// address and nothing else, while the entry also carries the ladder state,
+/// the guard undo, the pin kind and the age key. At `INTRO_QUEUE_CAP` that
+/// is ≈ 0.47 MiB, not ≈ 225 KB: the old number was 2.2× under, and it is
+/// the number the flood budget is stated in.
 ///
 /// # Why bounds and not equality
 ///
@@ -1103,91 +1087,90 @@ fn the_dedup_key_is_the_full_socket_addr_not_the_source_ip() {
 /// layout is the compiler's to choose: field order, niche packing and a
 /// platform's `Instant` (16 B here, 8 B where it is a bare counter) all
 /// move the number without moving the fact. Bounds keep the fact and drop
-/// the layout — but only if each side separates something (working rule 9),
-/// so each is chosen against a build it must fail on:
+/// the layout — but only if each side separates something, so each is
+/// chosen against a build it must fail on:
 ///
 /// * **Lower, 256 B.** The superseded *"≈ 220 B per entry"* was the whole
-///   entry, message included. 256 B of *inline* alone refutes it, with
-///   32 B of slack — four words, more than any padding decision can move —
-///   so a tree that quietly reverted to the old shape goes red here rather
-///   than in a spec review.
-/// * **Upper, 320 B.** Keeps the whole entry under 512 B, which is what
-///   ruling 272's ≈ 0.47 MiB at `INTRO_QUEUE_CAP` rests on. The regression
-///   it separates is the one §6.3 already names as its *"one bounded
-///   exception"* — an eager-demoted entry carrying its already-paid
-///   mid-state — measured in Appendix A at **784 B** for the reference
-///   suite. Storing that inline for every entry, rather than for the
-///   bounded exception, would take a slot past 1 KB and §17.5's budget past
-///   1 MiB, and it is the single most plausible way this figure moves.
+///   entry, message included. 256 B of *inline* alone refutes it, with 32 B
+///   of slack — four words, more than any padding decision can move — so a
+///   tree that quietly reverted to the old shape goes red here rather than
+///   in review.
+/// * **Upper, 320 B.** Keeps the whole entry under 512 B, which is what the
+///   ≈ 0.47 MiB at `INTRO_QUEUE_CAP` rests on. The regression it separates
+///   is the *one bounded exception*: an eager-demoted entry carrying its
+///   already-paid mid-state, measured at **784 B** for the reference suite.
+///   Storing that inline for every entry, rather than for the bounded
+///   exception, would take a slot past 1 KB and the flood budget past 1
+///   MiB, and it is the single most plausible way this figure moves.
 ///
 /// # The heap half is exact, and pinned elsewhere
 ///
-/// `msg1` holds *"the newest msg1, verbatim"*, and §3.1 is exact for the
-/// two handshake types (ruling 65): nothing but an `INIT_PACKET_LEN`
-/// datagram reaches the queue at all, which is
+/// `msg1` holds *"the newest msg1, verbatim"*, and the length is exact for
+/// the two handshake types: nothing but an `INIT_PACKET_LEN` datagram
+/// reaches the queue at all, which is
 /// [`only_an_exactly_sized_init_reaches_the_queue`]'s three-sided boundary.
 /// So the heap half needs no bound — it is 196 B or the entry does not
-/// exist — and it is written as a literal here so ruling 272's arithmetic
-/// can be read off this test without leaving it.
+/// exist — and it is written as a literal here so the arithmetic can be
+/// read off this test without leaving it.
 ///
-/// **Held, not corrected (ruling 305).** The heap half written here is
-/// not what the queue stores: an entry keeps the 174 B Noise message 1,
-/// as [`stage_zero_slot_stores_the_noise_msg1`] measures. Ruling 305
-/// decided that this pin's figures follow the code, and stated them
-/// over a 288 B struct; at this commit `IntroEntry` measures 264 B, so
-/// the entry is 264 + 174 = 438 B and the `> 2 × 220` bound below does
-/// not hold of it. The literal and the figures in this comment stay as
-/// ruling 272 wrote them until that is ruled.
+/// **The heap figure here is the 196-byte packet.** The queue stores the
+/// 174-byte Noise message 1, which [`stage_zero_slot_stores_the_noise_msg1`]
+/// measures next. The figures in this comment are stated over a 288 B
+/// struct and the 196-byte literal; `IntroEntry` itself measures 264 B at
+/// this commit. The literal and the figures are left as first written.
 #[test]
 fn a_stage_zero_slot_costs_ruling_272s_figure_not_the_superseded_220_bytes() {
     const MSG1_HEAP: usize = 196;
     assert_eq!(
         MSG1_HEAP, INIT_PACKET_LEN,
-        "§3.1's exact msg1 is the heap half of ruling 272's figure"
+        "the exact msg1 length is the heap half of the slot figure"
     );
 
     let inline = size_of::<endpoint::intro_queue::IntroEntry<Id>>();
     assert!(
         (256..=320).contains(&inline),
-        "ruling 272 measured `IntroEntry` at 288 B inline; this tree says \
-         {inline} B, which is outside the band the ruling's ≈ 484 B per \
+        "`IntroEntry` was measured at 288 B inline; this tree says \
+         {inline} B, which is outside the band the ≈ 484 B per \
          entry and ≈ 0.47 MiB at INTRO_QUEUE_CAP are stated over. Below \
          256 B the superseded ≈ 220 B whole-entry figure is back; above \
-         320 B a slot has passed 512 B and §17.5's flood budget needs \
-         re-ruling, not re-expecting (CLAUDE.md: a red here is \"this needs \
-         a ruling\")"
+         320 B a slot has passed 512 B and the flood budget needs \
+         a fresh decision, not a re-expected number"
     );
 
     let per_entry = inline + MSG1_HEAP;
     assert!(
         per_entry > 2 * 220,
-        "ruling 272's whole point is that ≈ 220 B was 2.2x under: {per_entry} B"
+        "the whole point is that ≈ 220 B was 2.2x under: {per_entry} B"
     );
     assert!(
         per_entry * INTRO_QUEUE_CAP < 1 << 20,
-        "§17.5's worst case must stay inside a MiB: {} B at the default cap",
+        "the worst case must stay inside a MiB: {} B at the default cap",
         per_entry * INTRO_QUEUE_CAP
     );
 }
 
-/// **[Ruling 305]** The heap half of a stage-0 slot, measured: an entry
-/// stores the 174 B Noise message 1 (`IK_MSG1_LEN`) — the datagram less
-/// its 6 B header and 16 B mac1 — not the 196 B `INIT_PACKET_LEN` packet.
+/// The heap half of a stage-0 slot, measured: an entry stores the 174 B
+/// Noise message 1 (`IK_MSG1_LEN`) — the datagram less its 6 B header and
+/// 16 B mac1 — not the 196 B `INIT_PACKET_LEN` packet.
 ///
 /// Both of the queue's writes are exercised, because each copies the bytes
 /// on its own: a **new park** (a real INIT, captured off the wire) and a
 /// **same-source refresh** (a mac1-valid INIT from the same `SocketAddr`,
 /// which replaces the bytes in place under the same `IntroId`). Each is
-/// checked for length and for content — the exact
-/// `[INIT_HEADER_LEN, INIT_PACKET_LEN - MAC1_LEN)` slice of the datagram
-/// that delivered it — so a build that stored the whole packet, or kept
-/// the header or the tag, goes red here (working rule 9).
+/// checked for length and for content — the exact `[INIT_HEADER_LEN,
+/// INIT_PACKET_LEN - MAC1_LEN)` slice of the datagram that delivered it —
+/// so a build that stored the whole packet, or kept the header or the tag,
+/// goes red here.
 #[test]
 fn stage_zero_slot_stores_the_noise_msg1() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     let noise = INIT_HEADER_LEN..INIT_PACKET_LEN - MAC1_LEN;
-    assert_eq!(noise.len(), IK_MSG1_LEN, "§3.2's INIT decomposition");
+    assert_eq!(
+        noise.len(),
+        IK_MSG1_LEN,
+        "the INIT packet decomposes as header, Noise msg1, mac1"
+    );
 
     // A new park.
     let first = real_msg1(&mut a, t, &b);
@@ -1199,7 +1182,7 @@ fn stage_zero_slot_stores_the_noise_msg1() {
         stored.len(),
         IK_MSG1_LEN,
         "a parked entry must hold the 174 B Noise message 1, not the {} B \
-         packet (ruling 305)",
+         packet",
         INIT_PACKET_LEN
     );
     assert_ne!(stored.len(), INIT_PACKET_LEN);
@@ -1222,7 +1205,7 @@ fn stage_zero_slot_stores_the_noise_msg1() {
         stored.len(),
         IK_MSG1_LEN,
         "a refreshed entry must hold the 174 B Noise message 1, not the {} B \
-         packet (ruling 305)",
+         packet",
         INIT_PACKET_LEN
     );
     assert_ne!(stored.len(), INIT_PACKET_LEN);
@@ -1235,10 +1218,10 @@ fn stage_zero_slot_stores_the_noise_msg1() {
 // ── the caps ───────────────────────────────────────────────────────────
 
 /// `INTRO_QUEUE_CAP` = **1024**, endpoint-wide, asserted at, below and
-/// above. §6.3, §17.5's "one budget of 1024 slots". S10.
+/// above. The queue is one budget of 1024 slots.
 ///
-/// Filling it takes ≥ 256 distinct source IPs, which is the honesty
-/// clause's own number (1024 / 4) restated as an executable fact.
+/// Filling it takes ≥ 256 distinct source IPs, which is the per-source cap
+/// arithmetic (1024 / 4) restated as an executable fact.
 #[test]
 fn the_queue_caps_at_1024_endpoint_wide() {
     let t = t0();
@@ -1279,7 +1262,7 @@ fn the_queue_caps_at_1024_endpoint_wide() {
     );
     assert!(
         b.present(extra),
-        "§6.3: a genuine initiation always obtains a slot"
+        "a genuine initiation always obtains a slot"
     );
     assert!(!b.present(ids[0]), "overflow did not evict the oldest");
     assert_eq!(b.dhs.get(), 0, "1025 arrivals cost DH");
@@ -1338,7 +1321,7 @@ fn the_per_source_cap_is_four_chains_per_ip() {
     );
 }
 
-/// §6.3 keys the per-source cap "per **/64** for IPv6" — so five addresses
+/// The per-source cap is keyed "per **/64** for IPv6" — so five addresses
 /// inside one /64 share one allowance, and an address one /64 away does
 /// not. Both sides of the prefix boundary.
 #[test]
@@ -1382,9 +1365,9 @@ fn ipv6_shares_one_cap_across_a_64() {
     );
 }
 
-/// §6.3: a same-`SocketAddr` arrival is a **replacement**, so it is
-/// net-zero for the cap and must never evict a stranger. This is why the
-/// arrival algorithm dedups *before* it checks the cap.
+/// A same-`SocketAddr` arrival is a **replacement**, so it is net-zero for
+/// the cap and must never evict a stranger. This is why the arrival
+/// algorithm dedups *before* it checks the cap.
 #[test]
 fn a_dedup_replacement_is_net_zero_for_the_per_source_count() {
     let t = t0();
@@ -1415,16 +1398,15 @@ fn a_dedup_replacement_is_net_zero_for_the_per_source_count() {
     );
 }
 
-// ── ruling 69: one age key, last refresh ───────────────────────────────
+// ── one age key: last refresh ───────────────────────────────
 
-/// **Ruling 69 — evict-oldest orders by last refresh, never by park time.**
+/// **Evict-oldest orders by last refresh, never by park time.**
 ///
 /// Park A, park B, refresh A with a same-source retransmit, then overflow.
-/// **B** must be the victim. Under §6.3's superseded "(by park time)"
-/// wording A dies instead — which is the precise inversion the ruling
-/// names: "a genuine peer retransmitting for 14 s holds the *oldest* park
-/// time in the queue and is evicted first, while every attacker's
-/// freshly-parked entry is younger".
+/// **B** must be the victim. If ordering were by park time, A would die
+/// instead — the precise inversion to avoid: a genuine peer retransmitting
+/// for 14 s holds the *oldest* park time in the queue and is evicted first,
+/// while every attacker's freshly-parked entry is younger.
 #[test]
 fn overflow_evicts_the_oldest_by_last_refresh_not_by_park_time() {
     let t = t0();
@@ -1469,7 +1451,7 @@ fn overflow_evicts_the_oldest_by_last_refresh_not_by_park_time() {
 
     assert!(
         b.present(id_a),
-        "the refreshed entry was evicted — eviction is still ordered by park time (ruling 69)"
+        "the refreshed entry was evicted — eviction is still ordered by park time"
     );
     assert!(
         !b.present(id_b),
@@ -1478,10 +1460,10 @@ fn overflow_evicts_the_oldest_by_last_refresh_not_by_park_time() {
     assert!(b.present(id_c) && b.present(id_d) && b.present(id_e));
 }
 
-/// The same ordering, on the **per-source** cap: §6.3 now reads "oldest
-/// **by last refresh**, as in evict-oldest below (ruling 69)". A separate
-/// test because it is a separate eviction site, and an implementation can
-/// easily fix one and not the other.
+/// The same ordering, on the **per-source** cap: the oldest is chosen **by
+/// last refresh**, as in evict-oldest below. A separate test because it is
+/// a separate eviction site, and an implementation can easily fix one and
+/// not the other.
 #[test]
 fn the_per_source_cap_evicts_the_oldest_by_last_refresh() {
     let t = t0();
@@ -1521,32 +1503,31 @@ fn the_per_source_cap_evicts_the_oldest_by_last_refresh() {
 
     assert!(
         b.present(ids[0]),
-        "the per-source cap evicted the refreshed entry (ruling 69)"
+        "the per-source cap evicted the refreshed entry"
     );
     assert!(!b.present(ids[1]), "the oldest by last refresh survived");
     assert!(b.present(fifth));
 }
 
-/// **[RATIFIED 2026/08/18 — ruling 261]** A staged verb on a **cap-evicted**
-/// id says `Evicted`; on a **TTL-reaped** one it still says `Expired`.
+/// A staged verb on a **cap-evicted** id says `Evicted`; on a
+/// **TTL-reaped** one it still says `Expired`.
 ///
 /// Both halves are load-bearing and they fail in opposite directions.
 ///
-/// * The first separates against the build this ruling replaced, where the
-///   table miss answered `Expired` for all three of its causes — a message
-///   naming a 15 s timeout for a chain that lost a microsecond-scale race
-///   for a slot. That build returns `Expired` here and this assertion is
-///   red on it.
+/// * The first separates against the earlier behaviour, where the table
+///   miss answered `Expired` for all three of its causes — a message naming
+///   a 15 s timeout for a chain that lost a microsecond-scale race for a
+///   slot. That build returns `Expired` here and this assertion is red on
+///   it.
 /// * The second separates against the obvious over-correction: recording
 ///   the eviction inside `IntroQueue::remove`, which `expire()` also goes
 ///   through, would answer `Evicted` for an expiry and be the same defect
 ///   pointed the other way. Only a build that notes the eviction at the two
 ///   **overflow** sites passes both.
 ///
-/// §6.3 states neither answer: it says only *"staged verbs on an expired
-/// attempt return `IntroError::Expired`"* and is silent on what a
-/// cap-evicted attempt returns — the unstated-scope shape of working rule
-/// 8, which is why it went unnoticed.
+/// The rule that staged verbs on an expired attempt return
+/// `IntroError::Expired` says nothing about what a cap-evicted attempt
+/// returns, so this test states it.
 #[test]
 fn a_cap_evicted_id_says_evicted_where_a_ttl_reaped_one_says_expired() {
     let t = t0();
@@ -1591,7 +1572,7 @@ fn a_cap_evicted_id_says_evicted_where_a_ttl_reaped_one_says_expired() {
     assert_eq!(
         d.ep.read_identity(after, id).err(),
         Some(IntroError::Expired),
-        "§6.3's expiry is still `Expired` — the eviction record must be \
+        "expiry is still `Expired` — the eviction record must be \
          written on the overflow path only, never inside `remove`"
     );
     let _ = d.drain();
@@ -1599,10 +1580,10 @@ fn a_cap_evicted_id_says_evicted_where_a_ttl_reaped_one_says_expired() {
 
 // ── consumption, freezing, and the tiers ───────────────────────────────
 
-/// §6.3: "The moment `read_identity()` runs, the chain owns its bytes and
-/// its `IntroId`: the source's stage-0 slot is freed, a subsequent
-/// initiation parks as a **new** entry, and a consumed chain can **never**
-/// be superseded by any later packet."
+/// "The moment `read_identity()` runs, the chain owns its bytes and its
+/// `IntroId`: the source's stage-0 slot is freed, a subsequent initiation
+/// parks as a **new** entry, and a consumed chain can **never** be
+/// superseded by any later packet."
 #[test]
 fn read_identity_frees_the_stage0_slot_and_the_chain_is_never_byte_replaced() {
     let t = t0();
@@ -1635,9 +1616,9 @@ fn read_identity_frees_the_stage0_slot_and_the_chain_is_never_byte_replaced() {
     assert_eq!(b.ep.intro_sender_index(fresh), Some(0x1234_5678));
 }
 
-/// §6.3: "`read_identity()` is **net-zero** for its source's count
-/// (−1 unconsumed, +1 consumed)", and the cap counts "the **sum** of
-/// unconsumed stage-0 entries and consumed chains".
+/// "`read_identity()` is **net-zero** for its source's count (−1
+/// unconsumed, +1 consumed)", and the cap counts "the **sum** of unconsumed
+/// stage-0 entries and consumed chains".
 ///
 /// So consuming does not buy a source a fifth slot: the arrival after four
 /// still has to evict from the unconsumed tier.
@@ -1655,9 +1636,9 @@ fn the_per_source_cap_counts_consumed_and_unconsumed_together() {
         ids.push(b.feed(now, v4(ip, 100 + n as u16), &msg1).one_intro().0);
     }
 
-    // Consume two of them — net zero for the count.
-    // Ruling 92 gave `read_identity` a `now`; the loop's `now` is out of
-    // scope here, so its last value is named rather than re-derived.
+    // Consume two of them — net zero for the count. `read_identity` takes a
+    // `now`; the loop's `now` is out of scope here, so its last value is
+    // named rather than re-derived.
     let consumed_at = t + Duration::from_secs((INTRO_MAX_PER_SOURCE - 1) as u64);
     b.ep.read_identity(consumed_at, ids[0]).expect("readable");
     let _ = b.drain();
@@ -1690,8 +1671,8 @@ fn the_per_source_cap_counts_consumed_and_unconsumed_together() {
     );
 }
 
-/// §6.3: "if the source's whole allowance is held by **consumed chains**,
-/// the arrival is dropped." Silently: no `IntroReady`, no eviction.
+/// "if the source's whole allowance is held by **consumed chains**, the
+/// arrival is dropped." Silently: no `IntroReady`, no eviction.
 #[test]
 fn an_all_consumed_source_drops_the_arrival() {
     let t = t0();
@@ -1736,8 +1717,8 @@ fn an_all_consumed_source_drops_the_arrival() {
     );
 }
 
-/// §6.3: "**Consumed chains are never evicted by overflow.**" The global
-/// cap must reach past a DH-paid chain to find an unconsumed victim.
+/// "**Consumed chains are never evicted by overflow.**" The global cap must
+/// reach past a DH-paid chain to find an unconsumed victim.
 #[test]
 fn overflow_never_evicts_a_consumed_chain() {
     let t = t0();
@@ -1778,14 +1759,14 @@ fn overflow_never_evicts_a_consumed_chain() {
     assert!(b.present(arrival));
 }
 
-/// **Not a ratified rule — `PLAN.md` §6.2 step 3's derivation.** §6.3
-/// states the *per-source* all-consumed drop and never states the global
-/// one; the plan derives "drop" as the only option that respects §17.5's
-/// ceiling of one budget of `INTRO_QUEUE_CAP` slots.
+/// **A derived behaviour, not a stated rule.** The *per-source* all-consumed
+/// drop is stated and the global one is not; "drop" is derived as the only
+/// option that respects the ceiling of one budget of `INTRO_QUEUE_CAP`
+/// slots.
 ///
 /// Pinned so the derivation is visible and testable rather than latent. If
-/// a ruling goes the other way this test changes with it — it is
-/// deliberately the only place the derived behaviour is asserted.
+/// the behaviour is ever decided the other way this test changes with it —
+/// it is deliberately the only place the derived behaviour is asserted.
 #[test]
 fn a_wholly_consumed_queue_drops_the_arrival() {
     let t = t0();
@@ -1828,9 +1809,9 @@ fn an_intro_lives_until_intro_ttl_and_not_past_it() {
     assert!(!b.present(id), "the entry outlived INTRO_TTL");
 }
 
-/// §16.5: "Every armed deadline `D` fires **no earlier than `D`**" — so at
-/// exactly `D` it fires. Separated from the test above because it is the
-/// half a `>` / `>=` slip lands on.
+/// "Every armed deadline `D` fires **no earlier than `D`**" — so at exactly
+/// `D` it fires. Separated from the test above because it is the half a `>`
+/// / `>=` slip lands on.
 #[test]
 fn an_intro_expires_at_exactly_intro_ttl() {
     let t = t0();
@@ -1843,9 +1824,9 @@ fn an_intro_expires_at_exactly_intro_ttl() {
     assert_eq!(d.deadline, None, "an emptied queue arms nothing");
 }
 
-/// §6.3: `INTRO_TTL` runs "15 s after the entry's **last refresh**", and
-/// replacement "refreshes its TTL". Both sides of the *refreshed*
-/// deadline, and the negative: the original deadline must no longer fire.
+/// `INTRO_TTL` runs "15 s after the entry's **last refresh**", and
+/// replacement "refreshes its TTL". Both sides of the *refreshed* deadline,
+/// and the negative: the original deadline must no longer fire.
 #[test]
 fn a_refresh_moves_the_expiry_to_fifteen_seconds_after_it() {
     let t = t0();
@@ -1871,8 +1852,8 @@ fn a_refresh_moves_the_expiry_to_fifteen_seconds_after_it() {
     assert!(!b.present(id), "the refreshed deadline did not fire");
 }
 
-/// §6.3: "A consumed chain's mid-state expires **15 s after the initiation
-/// that fed it**" — measured from the initiation, never from consumption.
+/// "A consumed chain's mid-state expires **15 s after the initiation that
+/// fed it**" — measured from the initiation, never from consumption.
 /// Consuming at 10 s must not buy the chain until 25 s.
 #[test]
 fn a_consumed_chain_expires_fifteen_seconds_after_its_initiation() {
@@ -1902,9 +1883,9 @@ fn a_consumed_chain_expires_fifteen_seconds_after_its_initiation() {
     ));
 }
 
-/// §6.3: "staged verbs on an expired attempt return `IntroError::Expired`
-/// (`AuthError::Expired` at that stage)", and §16.4 gives `reject` no
-/// `Result` at all — it is a no-op, infallible.
+/// "staged verbs on an expired attempt return `IntroError::Expired`
+/// (`AuthError::Expired` at that stage)", and `reject` has no `Result` at
+/// all — it is a no-op, infallible.
 #[test]
 fn the_staged_verbs_on_an_expired_id_report_expired() {
     let t = t0();
@@ -1923,8 +1904,8 @@ fn the_staged_verbs_on_an_expired_id_report_expired() {
         Err(AuthError::Expired)
     ));
     let _ = b.drain();
-    // §1.4 of the plan: `AcceptError` has no `Expired`, and `Stale` is the
-    // documented "no initiation is parked for this static".
+    // `AcceptError` has no `Expired`, and `Stale` is the documented "no
+    // initiation is parked for this static".
     assert!(matches!(b.ep.accept(after, id), Err(AcceptError::Stale)));
     let _ = b.drain();
     b.ep.reject(after, id); // infallible, no-op
@@ -1960,8 +1941,8 @@ fn per_source_counters_return_to_zero_when_the_queue_drains() {
             ids.push(d.one_intro().0);
         }
 
-        // §6.3 runs `INTRO_TTL` from **each entry's own** last refresh, so
-        // the sweep has to clear the *last* park, not the first: the four
+        // `INTRO_TTL` runs from **each entry's own** last refresh, so the
+        // sweep has to clear the *last* park, not the first: the four
         // arrivals are staggered by a millisecond each and their deadlines
         // are staggered with them. Deriving the instant from `last_park`
         // rather than writing the stagger out keeps this correct if
@@ -1975,9 +1956,9 @@ fn per_source_counters_return_to_zero_when_the_queue_drains() {
     }
 }
 
-/// S10's queue half: while the queue is saturated, an established
-/// connection's index still routes. §17.5 — "established connections
-/// themselves keep running regardless; they hold no queue slot."
+/// While the queue is saturated, an established connection's index still
+/// routes: established connections keep running regardless, and they hold
+/// no queue slot.
 #[test]
 fn an_established_index_still_routes_while_the_queue_is_saturated() {
     let t = t0();
@@ -2016,17 +1997,17 @@ fn an_established_index_still_routes_while_the_queue_is_saturated() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 4. The timestamp guard — §17.1, §17.2, ruling 70
+// 4. The timestamp guard
 // ═══════════════════════════════════════════════════════════════════════
 
 /// `n` genuine msg1s from one initiator to one responder, in strictly
 /// increasing timestamp order.
 ///
-/// Taken off the retransmit train, because §5.5 step 2 makes every
-/// retransmit "a completely fresh initiation — new ephemeral, new random
-/// index, **new strictly-greater timestamp**". That gives the guard tests
-/// an ordered supply of real, mac1-valid, authenticable bytes without
-/// needing to control a clock.
+/// Taken off the retransmit train, because every retransmit is "a
+/// completely fresh initiation — new ephemeral, new random index, **new
+/// strictly-greater timestamp**". That gives the guard tests an ordered
+/// supply of real, mac1-valid, authenticable bytes without needing to
+/// control a clock.
 fn msg1_train(a: &mut Ep, t: Instant, b: &Ep, n: usize) -> Vec<Vec<u8>> {
     let peer = b.public_static;
     let (_conn, d) = a.connect(t, b.addr, &peer);
@@ -2057,9 +2038,9 @@ fn ladder_to_proven(
     (id, r)
 }
 
-/// §17.1: the guard "rejects any candidate whose timestamp is **≤** the
-/// greatest this endpoint has admitted for that static", and §5.6 states
-/// it as "strictly greater, else drop".
+/// The guard "rejects any candidate whose timestamp is **≤** the greatest
+/// this endpoint has admitted for that static": the rule is "strictly
+/// greater, else drop".
 ///
 /// All three sides of the comparison: **older** rejects, **equal**
 /// rejects, **strictly newer** admits. Equal is the one an implementation
@@ -2091,8 +2072,8 @@ fn the_guard_admits_only_a_strictly_greater_timestamp() {
     assert!(ts_new > ts_mid, "the train is not monotone");
 }
 
-/// §17.1 mitigation **(i) no-orphan-on-reject**: "a static authenticated
-/// and then rejected without ever being accepted writes **no orphan**".
+/// The **no-orphan-on-reject** mitigation: "a static authenticated and then
+/// rejected without ever being accepted writes **no orphan**".
 ///
 /// The failure is silent and permanent — a stuck record blocks that peer's
 /// next genuine initiation forever — so it is asserted directly.
@@ -2154,8 +2135,7 @@ fn authenticate_then_reject_restores_a_prior_value() {
     );
 }
 
-/// **Appendix B's no-record-on-`Stale`, SECV5-6** (§6.4's ordering clause,
-/// `SPEC.md:7472`), on the arm the suite did not reach:
+/// **No record on `Stale`**, on the arm the other tests do not reach:
 ///
 /// > an `accept()` refused by the basis rule leaves the guard
 /// > byte-identical to its pre-call contents, so a later genuine initiation
@@ -2168,21 +2148,22 @@ fn authenticate_then_reject_restores_a_prior_value() {
 /// the basis-refused **`accept()`** path — but only its *empty* case, where
 /// the pre-call contents were `None` and "restored" and "deleted" give the
 /// same answer. The two refusals reach `discard_chain` by different arms
-/// (`reject()` through the staged teardown, the basis refusal through
-/// §6.4's `None` branch), so a core that reverted correctly on one and
-/// deleted on the other is separated by neither test. This is that case:
-/// a **pre-existing** record, and a refusal taken by the basis rule.
+/// (`reject()` through the staged teardown, the basis refusal through the
+/// `None` branch of the replacement rule), so a core that reverted
+/// correctly on one and deleted on the other is separated by neither test.
+/// This is that case: a **pre-existing** record, and a refusal taken by the
+/// basis rule.
 ///
 /// # How the shape is reached
 ///
-/// §6.4's `None` basis is *"we dialled this connection"*, and §16.1 forbids
-/// a dial while the static is LIVE — so the record has to be laid down by a
-/// chain whose connection is then **retired**, which frees the static
-/// without touching the guard (§17.1 pins entries against eviction, not
+/// A `None` basis means *"we dialled this connection"*, and a dial is
+/// forbidden while the static is LIVE — so the record has to be laid down
+/// by a chain whose connection is then **retired**, which frees the static
+/// without touching the guard (entries are pinned against eviction, not
 /// against outliving their connection). The dial is completed against a
 /// **second endpoint holding the same static**: `b` is left holding the
-/// pending its own `msg1_train` minted, and §6.4's PENDING branch would
-/// answer the dial with a tie-break instead of a msg2.
+/// pending its own `msg1_train` minted, and the PENDING branch would answer
+/// the dial with a tie-break instead of a msg2.
 ///
 /// # The broken implementation this catches
 ///
@@ -2199,7 +2180,7 @@ fn a_basis_refused_accept_restores_a_prior_value() {
     let t = t0();
     let (mut a, mut b) = pair(t);
     // `b`'s static on a second endpoint, so the dial below is answered by a
-    // clean responder rather than by §6.4's PENDING tie-break.
+    // clean responder rather than by the PENDING tie-break.
     let mut b2 = Ep::new(t, 9, 0x33, v4(3, 3), default_config());
     let train = msg1_train(&mut b, t, &a, 3);
 
@@ -2216,13 +2197,13 @@ fn a_basis_refused_accept_restores_a_prior_value() {
     assert_eq!(
         a.ep.greatest(b.canonical()),
         Some(ts0),
-        "§17.1: a retired connection releases its pin, not its record — \
+        "a retired connection releases its pin, not its record — \
          without this the test below would be about an empty guard again"
     );
 
-    // (2) The same static, now **dialled** and completed: §17.4 says a msg2
+    // (2) The same static, now **dialled** and completed: a msg2
     //     completion teaches us no timestamp of the peer's, so the basis is
-    //     `Some(None)` — the value §6.4 refuses every candidate against.
+    //     `Some(None)` — the value that refuses every candidate.
     let (conn1, d) = a.connect(t, b2.addr, &b2.public_static);
     let msg1 = d.one_transmit().1;
     let id = b2.feed(t, a.addr, &msg1).one_intro().0;
@@ -2236,12 +2217,12 @@ fn a_basis_refused_accept_restores_a_prior_value() {
         a.feed(t, b2.addr, &resp).installs(),
         vec![conn1],
         "the dial must complete, or the basis below is PENDING and the \
-         refusal is §6.4's tie-break rather than the basis rule"
+         refusal is the tie-break rather than the basis rule"
     );
     assert_eq!(
         a.ep.replacement_basis(b.canonical()),
         Some(None),
-        "§17.4: a completed dial writes a LIVE row with a `None` basis"
+        "a completed dial writes a LIVE row with a `None` basis"
     );
 
     // (3) A genuine, strictly newer initiation: the guard admits it and
@@ -2259,7 +2240,7 @@ fn a_basis_refused_accept_restores_a_prior_value() {
     //     `reject()` and not by the guard.
     assert!(
         matches!(a.ep.accept(t, id2), Err(AcceptError::Stale)),
-        "§6.4: a `None` basis refuses every candidate, however new"
+        "a `None` basis refuses every candidate, however new"
     );
     let _ = a.drain();
 
@@ -2268,7 +2249,7 @@ fn a_basis_refused_accept_restores_a_prior_value() {
     assert_eq!(
         a.ep.greatest(b.canonical()),
         Some(ts0),
-        "§17.1 mitigation (i) on the basis-refused accept arm: the \
+        "no-orphan-on-reject on the basis-refused accept arm: the \
          pre-existing entry REVERTS, it is not emptied"
     );
 
@@ -2291,16 +2272,16 @@ fn a_basis_refused_accept_restores_a_prior_value() {
 /// **Regression — the two-pin sibling of
 /// [`authenticate_then_reject_leaves_the_guard_empty`].**
 ///
-/// §17.1 mitigation (i) says the rejected chain's record "**drops with the
-/// chain**". That is a statement about the *record*, not about the entry,
-/// and the two come apart the moment anything else pins the entry: a
-/// second staged chain for the same static holds a pin, the entry
-/// therefore survives the drop, and a revert that only deletes *unpinned*
-/// entries lets the admitted value survive with it.
+/// The no-orphan-on-reject mitigation says the rejected chain's record
+/// "**drops with the chain**". That is a statement about the *record*, not
+/// about the entry, and the two come apart the moment anything else pins
+/// the entry: a second staged chain for the same static holds a pin, the
+/// entry therefore survives the drop, and a revert that only deletes
+/// *unpinned* entries lets the admitted value survive with it.
 ///
-/// The cost of getting it wrong is the exact flood mitigation (i) exists
+/// The cost of getting it wrong is the exact flood that mitigation exists
 /// to forbid — with a second pin held, authenticate-then-drop mints a
-/// durable orphan for a handful of DH, and §17.1's honesty clause prices
+/// durable orphan for a handful of DH, and the flood-cost estimate prices
 /// flushing the whole `TS_GUARD_ORPHAN_CAP` tier on the assumption that it
 /// cannot.
 ///
@@ -2325,7 +2306,7 @@ fn authenticate_then_reject_clears_the_record_even_when_another_chain_pins_the_e
     );
 
     // Chain B reaches Claimed and stops there: no guard check, no record,
-    // but a **second pin** on the entry a key-holder just wrote (§17.1's
+    // but a **second pin** on the entry a key-holder just wrote (the
     // bounded exception).
     let chain_b = b.feed(t, v4(31, 2), &train[0]).one_intro().0;
     b.ep.read_identity(t, chain_b)
@@ -2350,15 +2331,15 @@ fn authenticate_then_reject_clears_the_record_even_when_another_chain_pins_the_e
     );
 }
 
-/// §17.1: for a staged mid-state "the pin **never creates an entry** — a
-/// bounded exception to §6.1's nothing-durable rule, flipping a bit on an
-/// entry a key-holder already wrote".
+/// For a staged mid-state "the pin **never creates an entry** — a bounded
+/// exception to the nothing-durable rule, flipping a bit on an entry a
+/// key-holder already wrote".
 ///
-/// This is the rule every pin-accounting bug is measured against, and it
-/// is §6.1's "nothing durable may be keyed on the **claimed** static"
-/// applied to the guard: reaching `Claimed` costs 1 DH and proves
-/// nothing, so if it could mint a guard entry an attacker would write
-/// durable per-static state for any public key they care to name.
+/// This is the rule every pin-accounting bug is measured against, and it is
+/// the rule that "nothing durable may be keyed on the **claimed** static"
+/// applied to the guard: reaching `Claimed` costs 1 DH and proves nothing,
+/// so if it could mint a guard entry an attacker would write durable
+/// per-static state for any public key they care to name.
 #[test]
 fn a_claimed_chain_creates_no_guard_entry() {
     let t = t0();
@@ -2388,44 +2369,43 @@ fn a_claimed_chain_creates_no_guard_entry() {
 
 /// **Regression — a pin is never *released* that was never *taken*.**
 ///
-/// §17.1's write sites are all post-`ss` reads of an **inbound** msg1, so
-/// "for a static we only ever dialled we hold **no entry at all**"; and a
-/// pin never creates one. Dialling a static nobody has recorded therefore
+/// The guard's write sites are all post-`ss` reads of an **inbound** msg1,
+/// so "for a static we only ever dialled we hold **no entry at all**"; and
+/// a pin never creates one. Dialling a static nobody has recorded therefore
 /// takes **no** pin, and the release when that dial ends must be
 /// conditional on the take. An unconditional release decrements whatever
-/// pin exists by then — and on §5.4's **PENDING** row (simultaneous open)
-/// that is a **staged mid-state's**, so §17.1's "never evicted while a
-/// staged mid-state exists" fails silently.
+/// pin exists by then — and on the **PENDING** row (simultaneous open) that
+/// is a **staged mid-state's**, so "never evicted while a staged mid-state
+/// exists" fails silently.
 ///
 /// This test walks the defect's own path: the dial creates no entry, an
 /// inbound chain for that same static then creates one, and cancelling the
 /// dial must leave it and its record untouched.
 ///
 /// **Why the oracle is [`Endpoint::guard_pins`] and not behaviour.** The
-/// over-release leaves *no behavioural trace at all*, and ruling 70's
-/// alias is the reason. `TS_GUARD_ORPHAN_TTL == INTRO_TTL`; the only pin
-/// holder that can co-exist with a cancelled dial for the same static is a
-/// staged mid-state (§16.1 forbids LIVE and PENDING together, and slice 2a
-/// refuses `accept()` on both rows); and that mid-state's own expiry
-/// reverts its provisional record at exactly the instant the
+/// over-release leaves *no behavioural trace at all*, and the alias below
+/// is the reason. `TS_GUARD_ORPHAN_TTL == INTRO_TTL`; the only pin holder
+/// that can co-exist with a cancelled dial for the same static is a staged
+/// mid-state (LIVE and PENDING cannot coexist); and that mid-state's own
+/// expiry reverts its provisional record at exactly the instant the
 /// wrongly-unpinned entry would have aged out. The two clocks are one
 /// clock, so a fixed core and a broken core give the same answer to every
 /// question the protocol surface can ask. The count is the only place they
-/// differ, which is why it is asserted at all three steps below rather
-/// than once at the end.
+/// differ, which is why it is asserted at all three steps below rather than
+/// once at the end.
 #[test]
 fn cancelling_a_dial_does_not_release_a_pin_it_never_took() {
     let t = t0();
     let (mut a, mut b) = pair(t);
 
-    // (1) Dial a static we hold nothing for. §17.1: no entry to pin, so
+    // (1) Dial a static we hold nothing for. There is no entry to pin, so
     //     no pin is taken — the defect's precondition.
     let (conn, d) = a.connect(t, b.addr, &b.public_static);
     let index = init_sender_index(&d.one_transmit().1);
     assert_eq!(
         a.ep.greatest(b.canonical()),
         None,
-        "a dial created a guard entry — every §17.1 write site is inbound and post-ss"
+        "a dial created a guard entry — every guard write site is inbound and post-ss"
     );
     assert_eq!(
         a.ep.guard_pins(b.canonical()),
@@ -2438,16 +2418,15 @@ fn cancelling_a_dial_does_not_release_a_pin_it_never_took() {
     //     creates the entry, and it takes the mid-state's pin.
     let inbound = real_msg1(&mut b, t, &a);
     let at = t + Duration::from_secs(1);
-    // Two adjustments, both forced by §6.5/§6.6 and neither touching an
-    // assertion. (a) From an address A never dialled: a crossing msg1 that
-    // arrives at the **dialled** address goes to §6.6's internal tie-break,
-    // where no staged mid-state is ever created. (b) Reached through
-    // ruling 75's `authenticate()` rather than the full ladder: §6.5
-    // step 4 intercepts `read_identity()` when the claim is a pending
-    // outbound remote, and §18.1 gives `authenticate()` no way to report
-    // an interception, so that verb is the route to `Proven` that survives
-    // a live dial. Both leave this test's shape — a dial and a staged
-    // mid-state coexisting on one static — exactly as it was.
+    // Two adjustments. (a) From an address A never dialled: a crossing msg1
+    // that arrives at the **dialled** address goes to the internal
+    // tie-break, where no staged mid-state is ever created. (b) Reached
+    // through `authenticate()` rather than the full ladder: the core
+    // intercepts `read_identity()` when the claim is a pending outbound
+    // remote, and `authenticate()` has no way to report an interception, so
+    // that verb is the route to `Proven` that survives a live dial. Both
+    // leave this test's shape — a dial and a staged mid-state coexisting on
+    // one static — intact.
     let chain = a.feed(at, v4(2, 3), &inbound).one_intro().0;
     let admitted = a.ep.authenticate(at, chain, ()).map(|(_pk, ts)| ts);
     let _ = a.drain();
@@ -2467,7 +2446,7 @@ fn cancelling_a_dial_does_not_release_a_pin_it_never_took() {
     assert_eq!(
         a.ep.guard_pins(b.canonical()),
         1,
-        "cancelling the dial released a pin it never took — §17.1's \
+        "cancelling the dial released a pin it never took — \
          \"never evicted while a staged mid-state exists\" is now silently broken"
     );
     assert_eq!(
@@ -2484,14 +2463,14 @@ fn cancelling_a_dial_does_not_release_a_pin_it_never_took() {
     let (_id, replay) = ladder_to_proven(&mut a, alive, v4(33, 1), &inbound);
     assert!(
         matches!(replay, Err(AuthError::Replay)),
-        "the entry lost its record while a staged mid-state still pinned it (§17.1): {replay:?}"
+        "the entry lost its record while a staged mid-state still pinned it: {replay:?}"
     );
 }
 
-/// §17.1: "For a static we **only ever dialled** we hold **no entry at
-/// all** — every §17.1 write site is a post-`ss` read of an *inbound*
-/// msg1, and a `connect()` completed by msg2 writes nothing … every
-/// candidate passes it vacuously, **however old**."
+/// "For a static we **only ever dialled** we hold **no entry at all** —
+/// every guard write site is a post-`ss` read of an *inbound* msg1, and a
+/// `connect()` completed by msg2 writes nothing … every candidate passes it
+/// vacuously, **however old**."
 ///
 /// Made deterministic with two frozen clocks: the dialler's wall clock
 /// reads far *ahead* of the peer's, so an implementation that recorded its
@@ -2499,10 +2478,9 @@ fn cancelling_a_dial_does_not_release_a_pin_it_never_took() {
 /// peer's genuine, older initiation. A `connect()` that writes a guard
 /// entry is a defect.
 ///
-/// Appendix B's **dialled-only static** (SECV5-5, `SPEC.md:7477`): this is
-/// its *"the guard holds **no** entry"* half; the refusal half — the
-/// vacuous pass, the `Stale`, the revert and the repeatability — is
-/// `endpoint::routing`'s
+/// The **dialled-only static**: this is its *"the guard holds **no**
+/// entry"* half; the refusal half — the vacuous pass, the `Stale`, the
+/// revert and the repeatability — is `endpoint::routing`'s
 /// `a_dialled_live_rows_stale_reverts_its_record_and_marks_contested`.
 #[test]
 fn a_dialled_static_holds_no_guard_entry() {
@@ -2520,12 +2498,12 @@ fn a_dialled_static_holds_no_guard_entry() {
     let peer_b = b.public_static;
     let (_conn, _d) = a.connect(t, b.addr, &peer_b);
 
-    // B dials A with a far older timestamp; A receives it **from an
-    // address A never dialled**, so §6.5's hint check misses. It is then
-    // driven by ruling 75's `authenticate()` rather than the full ladder,
-    // because §6.5 step 4 intercepts `read_identity()` while the claim is
-    // a pending outbound remote. `authenticate()` is where §17.1's guard
-    // check — the whole subject of this test — runs either way.
+    // B dials A with a far older timestamp; A receives it **from an address
+    // A never dialled**, so the hint check misses. It is then driven by
+    // `authenticate()` rather than the full ladder, because the core
+    // intercepts `read_identity()` while the claim is a pending outbound
+    // remote. `authenticate()` is where the guard check — the whole subject
+    // of this test — runs either way.
     let msg1_from_b = real_msg1(&mut b, t, &a);
     let id = a.feed(t, v4(2, 3), &msg1_from_b).one_intro().0;
     let r = a.ep.authenticate(t, id, ()).map(|(_pk, ts)| ts);
@@ -2536,8 +2514,8 @@ fn a_dialled_static_holds_no_guard_entry() {
     );
 }
 
-/// §5.3 / §17.2: the outbound timestamp is "forced **strictly greater**
-/// than the previous timestamp this endpoint emitted".
+/// The outbound timestamp is "forced **strictly greater** than the previous
+/// timestamp this endpoint emitted".
 ///
 /// A frozen wall clock is the only way to observe the *forcing*: against a
 /// real clock a monotone result proves nothing but that time passed. The
@@ -2569,10 +2547,10 @@ fn two_initiations_under_a_frozen_clock_are_strictly_increasing() {
     );
 }
 
-/// §17.1: an entry is "**pinned** — never evicted — while a live
-/// `Connection` … exists for its static", and pinning is what "guarantees
-/// eviction never touches an established connection's replacement
-/// protection". Three orphan TTLs must not move it.
+/// An entry is "**pinned** — never evicted — while a live `Connection` …
+/// exists for its static", and pinning is what "guarantees eviction never
+/// touches an established connection's replacement protection". Three
+/// orphan TTLs must not move it.
 #[test]
 fn a_pinned_guard_entry_does_not_age_out() {
     let t = t0();
@@ -2594,17 +2572,17 @@ fn a_pinned_guard_entry_does_not_age_out() {
     );
 }
 
-/// **Ruling 70** — `TS_GUARD_ORPHAN_TTL`, an alias of `INTRO_TTL`. §17.1
-/// mitigation (ii): "orphans age out on a `TS_GUARD_ORPHAN_TTL` timer as
-/// well as the LRU cap", and evicting one "re-admits a replay of that
-/// static's last initiation".
+/// `TS_GUARD_ORPHAN_TTL`, an alias of `INTRO_TTL`. The aging mitigation:
+/// "orphans age out on a `TS_GUARD_ORPHAN_TTL` timer as well as the LRU
+/// cap", and evicting one "re-admits a replay of that static's last
+/// initiation".
 ///
 /// The admission and the un-pinning happen at the **same instant** on
-/// purpose: §17.1 defines LRU "use" as the successful record (mitigation
-/// (iii)) but never says whether the aging clock runs from that or from
-/// the moment the entry became an orphan. Collapsing the two instants
-/// makes the test pin the *duration* — 15 s, both sides — without picking
-/// a side of that unstated scope.
+/// purpose: LRU "use" is defined as the successful record, and the rules do
+/// not say whether the aging clock runs from that or from the moment the
+/// entry became an orphan. Collapsing the two instants makes the test pin
+/// the *duration* — 15 s, both sides — without picking a side of that open
+/// question.
 ///
 /// It also pins mitigation **(iii)** as a side effect, and deliberately:
 /// the below-TTL probe is a **failed** check, and "recency refreshes on a
@@ -2623,9 +2601,9 @@ fn an_orphaned_guard_entry_ages_out_at_ts_guard_orphan_ttl() {
     let msg2 = b.drain().one_transmit().1;
     let (ours, _theirs) = resp_indices(&msg2);
 
-    // Un-pin at the same instant: the entry is an orphan from `t`. §16.4
-    // (4499–4505) makes `Retired` the teardown event that releases "the
-    // index route and the guard-entry pin".
+    // Un-pin at the same instant: the entry is an orphan from `t`. `Retired` is
+    // the teardown event that releases "the index route and the guard-entry
+    // pin".
     b.ep.handle_connection_event(t, conn, ToEndpoint::Retired { our_index: ours });
     let _ = b.drain();
 
@@ -2648,14 +2626,14 @@ fn an_orphaned_guard_entry_ages_out_at_ts_guard_orphan_ttl() {
     );
 }
 
-/// §16.5 names "the timestamp-guard orphan aging (§17.1)" as one of the
-/// **three** families the endpoint's min-deadline is taken over. An
-/// implementation that ages orphans only opportunistically — on the next
-/// unrelated timeout — passes the test above and never arms this.
+/// "The timestamp-guard orphan aging" is one of the **three** families the
+/// endpoint's min-deadline is taken over. An implementation that ages
+/// orphans only opportunistically — on the next unrelated timeout — passes
+/// the test above and never arms this.
 ///
-/// Robust to ruling 70's alias: with the accepted chain consumed at `t`
-/// and the guard entry orphaned at `t`, both candidate deadlines are
-/// `t + INTRO_TTL = t + TS_GUARD_ORPHAN_TTL`.
+/// Robust to the alias: with the accepted chain consumed at `t` and the
+/// guard entry orphaned at `t`, both candidate deadlines are `t + INTRO_TTL
+/// = t + TS_GUARD_ORPHAN_TTL`.
 #[test]
 fn the_endpoint_deadline_covers_guard_orphan_aging() {
     let t = t0();
@@ -2673,32 +2651,26 @@ fn the_endpoint_deadline_covers_guard_orphan_aging() {
     assert_eq!(
         d.deadline,
         Some(t + TS_GUARD_ORPHAN_TTL),
-        "orphan aging is not in the endpoint's min-deadline (§16.5)"
+        "orphan aging is not in the endpoint's min-deadline"
     );
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 5. §5.4's responder rule, at slice 2a's declared boundary
+// 5. The responder rule for an existing session
 // ═══════════════════════════════════════════════════════════════════════
 
-/// §5.4's **LIVE** row: a replacement initiation "parks as an ordinary
-/// `Intro` … and surfaces through the staged accept. The live connection
-/// keeps running untouched."
+/// The **LIVE** row: a replacement initiation "parks as an ordinary `Intro`
+/// … and surfaces through the staged accept. The live connection keeps
+/// running untouched."
 ///
-/// Plan §1.4 bounded slice 2a to the **NONE** row, returning
-/// `AcceptError::Stale` for LIVE — knowingly incomplete, and pinned here
-/// so the gap was visible rather than latent, and so slice 7 had *"a test
-/// to change rather than a behaviour to discover"*.
+/// `b` **accepted** the first initiation, so its replacement basis is
+/// `Some(t)` and a strictly newer candidate is a replacement: `accept()`
+/// returns `Ok`, the old connection is torn down with
+/// `ConnectionLost::Replaced`, and the new one takes its place.
 ///
-/// **[amended by slice 7 — §5.4, §6.4]** It is changed, exactly as the
-/// author's note anticipated. `b` **accepted** the first initiation, so its
-/// replacement basis is `Some(t)` (§17.4) and a strictly newer candidate is
-/// a replacement: `accept()` returns `Ok`, the old connection is torn down
-/// with `ConnectionLost::Replaced`, and the new one takes its place.
-///
-/// What holds in both slices, and is still the point of the test, is
-/// §16.1's **one session per peer static**: exactly one connection carries
-/// this static at every instant, before and after.
+/// What holds throughout, and is the point of the test, is the **one
+/// session per peer static** rule: exactly one connection carries this
+/// static at every instant, before and after.
 #[test]
 fn accept_on_a_live_static_replaces_it_against_a_newer_basis() {
     let t = t0();
@@ -2721,7 +2693,7 @@ fn accept_on_a_live_static_replaces_it_against_a_newer_basis() {
     // … and, its timestamp being strictly newer than the basis, it replaces.
     let (replacement, _core) =
         b.ep.accept(t, second)
-            .expect("§6.4: a strictly newer candidate against a Some(t) basis replaces");
+            .expect("a strictly newer candidate against a Some(t) basis replaces");
     assert_ne!(
         replacement, live,
         "a **fresh** connection, never the old one"
@@ -2731,12 +2703,12 @@ fn accept_on_a_live_static_replaces_it_against_a_newer_basis() {
     assert_eq!(
         d.replaced(),
         vec![live],
-        "§5.4: the teardown fires at the act that installs the replacement"
+        "the teardown fires at the act that installs the replacement"
     );
     assert_eq!(d.transmits().len(), 1, "and msg2 goes out for the new one");
     assert!(
         d.installs().is_empty(),
-        "§16.4: `accept()` returns an established connection and is never followed by an `Install`"
+        "`accept()` returns an established connection and is never followed by an `Install`"
     );
     let replaced_at = d
         .outs
@@ -2750,13 +2722,13 @@ fn accept_on_a_live_static_replaces_it_against_a_newer_basis() {
         .expect("msg2");
     assert!(
         replaced_at < msg2_at,
-        "§16.4's generation order: the teardown, then the replacement's msg2"
+        "generation order: the teardown, then the replacement's msg2"
     );
 
-    // §16.1: the old connection's index still routes to **it** until its
-    // own `Retired` arrives — the endpoint core never learned the index,
-    // and dropping the route is that event's job (§16.4). What has already
-    // moved is the static: it names the replacement now.
+    // the old connection's index still routes to **it** until its own
+    // `Retired` arrives — the endpoint core never learned the index, and
+    // dropping the route is that event's job. What has already moved is the
+    // static: it names the replacement now.
     let (disp, _d) = b.datagram(t, a.addr, &data_packet(ours, 1, 64));
     assert_eq!(
         disp,
@@ -2765,8 +2737,8 @@ fn accept_on_a_live_static_replaces_it_against_a_newer_basis() {
     );
 
     // And once it does arrive, the old route is gone — while the static
-    // still names the replacement, which is what keeps §16.1's invariant
-    // true at every instant rather than only at the ends.
+    // still names the replacement, which is what keeps the one-session
+    // invariant true at every instant rather than only at the ends.
     b.ep.handle_connection_event(t, live, ToEndpoint::Retired { our_index: ours });
     let (disp, _d) = b.datagram(t, a.addr, &data_packet(ours, 2, 64));
     assert_eq!(disp, Disposition::Done, "the retired index routes nowhere");
@@ -2775,13 +2747,13 @@ fn accept_on_a_live_static_replaces_it_against_a_newer_basis() {
             b.ep.mint_pending(t, a.addr, a.public_static, ()),
             Err(ConnectError::AlreadyConnected)
         ),
-        "§16.1: the static is the replacement's, and the old `Retired` did not release it"
+        "the static is the replacement's, and the old `Retired` did not release it"
     );
 }
 
-/// Documentation obligation #1 (`lib.rs:47–50`): "`connect()` to a static
-/// that already has a live connection returns
-/// `ConnectError::AlreadyConnected`." §16.1's invariant on the dial side.
+/// Documented behaviour: "`connect()` to a static that already has a live
+/// connection returns `ConnectError::AlreadyConnected`." The one-session
+/// invariant on the dial side.
 #[test]
 fn connect_to_a_static_with_a_live_connection_is_already_connected() {
     let t = t0();
@@ -2809,12 +2781,12 @@ fn connect_to_a_static_with_a_live_connection_is_already_connected() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 6. Initiator driving — §5.5, §5.7, §17.2, §17.3
+// 6. Initiator driving
 // ═══════════════════════════════════════════════════════════════════════
 
 /// A **length-correct, index-matching, mac1-valid** HandshakeResp whose
-/// Noise body is junk — the exact shape §5.5 step 3 says *takes* the
-/// pending's completion attempt and then fails.
+/// Noise body is junk — the exact shape that *takes* the pending's
+/// completion attempt and then fails.
 ///
 /// mac1 is keyed on the **recipient's** static: on the msg2 path the
 /// recipient is the initiator, so the key is `initiator`'s, not the
@@ -2836,14 +2808,13 @@ fn forged_resp(initiator: &Ep, sender_index: u32, receiver_index: u32, filler: u
 /// return the **genuine** msg2 it emits.
 ///
 /// This is the positive control the msg2 tests below need, and it exists
-/// because [`forged_resp`] cannot be one. §5.5 rule 5 spends the
-/// completion attempt *before* the crypto runs, and a forged body's
-/// ephemeral is filler rather than a curve point, so hiss rejects it at
-/// point decoding **before performing any DH**. A taken-and-failed attempt
-/// therefore moves the DH counter by zero: *spending an attempt and
-/// spending a DH are different events*, and the only sound way to ask
-/// "was the attempt still there?" is to offer a msg2 that can actually
-/// complete.
+/// because [`forged_resp`] cannot be one. The completion attempt is spent
+/// *before* the crypto runs, and a forged body's ephemeral is filler rather
+/// than a curve point, so hiss rejects it at point decoding **before
+/// performing any DH**. A taken-and-failed attempt therefore moves the DH
+/// counter by zero: *spending an attempt and spending a DH are different
+/// events*, and the only sound way to ask "was the attempt still there?" is
+/// to offer a msg2 that can actually complete.
 fn genuine_msg2(b: &mut Ep, now: Instant, src: SocketAddr, msg1: &[u8]) -> Vec<u8> {
     let id = b.feed(now, src, msg1).one_intro().0;
     b.ep.read_identity(now, id)
@@ -2853,14 +2824,18 @@ fn genuine_msg2(b: &mut Ep, now: Instant, src: SocketAddr, msg1: &[u8]) -> Vec<u
     let _ = b.drain();
     b.ep.accept(now, id).expect("a fresh static accepts");
     let (to, data) = b.drain().one_transmit();
-    assert_eq!(to, src, "§5.6 anchors at the msg1 source address");
-    assert_eq!(data.len(), RESP_PACKET_LEN, "§3.3, exact (ruling 65)");
+    assert_eq!(to, src, "the reply anchors at the msg1 source address");
+    assert_eq!(
+        data.len(),
+        RESP_PACKET_LEN,
+        "the resp packet length is exact"
+    );
     data
 }
 
-/// §5.5 step 1: "Draw a random **nonzero** `sender_index` … build msg1
-/// over a fresh ephemeral with the 12-byte payload; append mac1; **send to
-/// the dialled address**."
+/// "Draw a random **nonzero** `sender_index` … build msg1 over a fresh
+/// ephemeral with the 12-byte payload; append mac1; **send to the dialled
+/// address**."
 #[test]
 fn connect_sends_exactly_one_init_to_the_dialled_address() {
     let t = t0();
@@ -2873,18 +2848,18 @@ fn connect_sends_exactly_one_init_to_the_dialled_address() {
     assert_eq!(data.len(), INIT_PACKET_LEN);
     assert_eq!(data[0], PKT_HANDSHAKE_INIT);
     assert_eq!(data[1], VERSION);
-    assert_ne!(init_sender_index(&data), 0, "§17.3: indices are nonzero");
+    assert_ne!(init_sender_index(&data), 0, "indices are nonzero");
     assert!(
         d.installs().is_empty(),
         "a dial installs nothing until msg2 completes it"
     );
 }
 
-/// §5.5 step 2: "**Every retransmit is a completely fresh initiation** —
-/// new ephemeral, new random index, new strictly-greater timestamp."
+/// "**Every retransmit is a completely fresh initiation** — new ephemeral,
+/// new random index, new strictly-greater timestamp."
 ///
 /// The index and the msg1 bytes are observable on the wire; the timestamp
-/// is not (§5.3: Noise level 2), so it is pinned separately by
+/// is not (it lives inside the Noise payload), so it is pinned separately by
 /// [`two_initiations_under_a_frozen_clock_are_strictly_increasing`] and by
 /// [`the_guard_admits_only_a_strictly_greater_timestamp`], both of which
 /// read it out through a responder's `authenticate()`.
@@ -2904,7 +2879,7 @@ fn every_retransmit_mints_a_fresh_index_and_a_fresh_ephemeral() {
     }
 
     let mut indices: Vec<u32> = packets.iter().map(|p| init_sender_index(p)).collect();
-    assert!(indices.iter().all(|i| *i != 0), "§17.3: nonzero");
+    assert!(indices.iter().all(|i| *i != 0), "nonzero");
     indices.sort_unstable();
     let before = indices.len();
     indices.dedup();
@@ -2912,7 +2887,7 @@ fn every_retransmit_mints_a_fresh_index_and_a_fresh_ephemeral() {
 
     // The ephemeral, on its own. Comparing whole packets would prove
     // nothing here — the index and the timestamp differ per attempt too —
-    // so the region §5.2 puts the ephemeral in is compared directly, and
+    // so the region the ephemeral occupies is compared directly, and
     // **pairwise** rather than adjacently: a rotating pool of two keys
     // passes an adjacent-only check and is exactly as broken as reusing
     // one.
@@ -2922,14 +2897,14 @@ fn every_retransmit_mints_a_fresh_index_and_a_fresh_ephemeral() {
             assert_ne!(
                 e, f,
                 "attempts {i} and {j} share an ephemeral public key — \
-                 §5.5 step 2 requires a fresh ephemeral for every initiation"
+                 every initiation requires a fresh ephemeral"
             );
         }
     }
 }
 
-/// §5.7: `RETRANSMIT_BASE` + jitter = **5 s + U[0, 333 ms]**, and §5.5
-/// step 2: "The interval is **fixed, not exponential**."
+/// `RETRANSMIT_BASE` + jitter = **5 s + U[0, 333 ms]**, and the interval is
+/// **fixed, not exponential**.
 ///
 /// Both bounds of the band are asserted on every interval, which is also
 /// what rules exponential backoff out: an exponential schedule's second
@@ -2975,10 +2950,10 @@ fn the_retransmit_interval_is_five_seconds_plus_bounded_jitter_and_never_grows()
     );
 }
 
-/// §5.5 step 2 arms the retransmit at "`RETRANSMIT_BASE` + **uniform
-/// jitter** ≤ `RETRANSMIT_JITTER_MAX`". The draw is part of the rule, not
-/// a decoration on it: fixed retransmit phases across an endpoint's
-/// pendings synchronise, and the jitter is what breaks that up.
+/// The retransmit is armed at "`RETRANSMIT_BASE` + **uniform jitter** ≤
+/// `RETRANSMIT_JITTER_MAX`". The draw is part of the rule, not a decoration
+/// on it: fixed retransmit phases across an endpoint's pendings
+/// synchronise, and the jitter is what breaks that up.
 ///
 /// [`the_retransmit_interval_is_five_seconds_plus_bounded_jitter_and_never_grows`]
 /// bounds the band from **above**, and a core that dropped the jitter
@@ -3008,7 +2983,7 @@ fn the_retransmit_jitter_is_drawn_afresh_for_every_attempt() {
 
     assert!(
         gaps.iter().any(|g| *g > RETRANSMIT_BASE),
-        "all {} intervals were exactly RETRANSMIT_BASE — §5.5 step 2's jitter \
+        "all {} intervals were exactly RETRANSMIT_BASE — the jitter \
          is never drawn: {gaps:?}",
         gaps.len()
     );
@@ -3020,14 +2995,14 @@ fn the_retransmit_jitter_is_drawn_afresh_for_every_attempt() {
     );
 }
 
-/// §5.5 step 6 / §5.7: "Give up at `HANDSHAKE_GIVEUP` (**90 s**)", and
-/// §16.4: `HandshakeFailed(ConnectionId, ConnectError)` is emitted by the
-/// endpoint core. S2's timer half.
+/// "Give up at `HANDSHAKE_GIVEUP` (**90 s**)", and
+/// `HandshakeFailed(ConnectionId, ConnectError)` is emitted by the endpoint
+/// core. This is the timer half.
 ///
 /// The train is driven by the **announced** deadline at every step, never
-/// by a jump, so no deadline is skipped and the final step lands on
-/// exactly `t + HANDSHAKE_GIVEUP`. §16.5's "give-up beats a same-instant
-/// retransmit" is what makes the last drain carry no `Transmit`; the
+/// by a jump, so no deadline is skipped and the final step lands on exactly
+/// `t + HANDSHAKE_GIVEUP`. The rule that give-up beats a same-instant
+/// retransmit is what makes the last drain carry no `Transmit`; the
 /// strictly-equal case is a subset of that and cannot be forced without
 /// controlling the jitter draw.
 #[test]
@@ -3053,7 +3028,7 @@ fn the_dial_gives_up_at_exactly_handshake_giveup_and_transmits_nothing_there() {
             assert_eq!(*err, ConnectError::TimedOut);
             assert!(
                 d.transmits().is_empty(),
-                "a retransmit rode out on the give-up instant (§16.5)"
+                "a retransmit rode out on the give-up instant"
             );
             assert_eq!(d.deadline, None, "the pending's timers were not disarmed");
             break;
@@ -3081,10 +3056,10 @@ fn the_dial_gives_up_at_exactly_handshake_giveup_and_transmits_nothing_there() {
     assert_eq!(after.deadline, None);
 }
 
-/// §5.5 step 4: "**The msg2 source address is deliberately ignored** —
-/// completion requires an **index** match, not an address match."
+/// "**The msg2 source address is deliberately ignored** — completion
+/// requires an **index** match, not an address match."
 ///
-/// Exactly the rule an implementer "fixes" into a bug.
+/// Exactly the rule a well-meaning change could "fix" into a bug.
 #[test]
 fn msg2_from_a_different_address_still_completes() {
     let t = t0();
@@ -3108,9 +3083,8 @@ fn msg2_from_a_different_address_still_completes() {
     );
 }
 
-/// §16.4 (4429–4431): `Install` targets a `connect()`-created connection
-/// "**exactly once**". A second delivery of the same msg2 must not
-/// re-install.
+/// `Install` targets a `connect()`-created connection "**exactly once**". A
+/// second delivery of the same msg2 must not re-install.
 #[test]
 fn completion_installs_exactly_once() {
     let t = t0();
@@ -3132,8 +3106,8 @@ fn completion_installs_exactly_once() {
     );
 }
 
-/// §5.5 step 3, the negative half: "a guessed-index or mac1-invalid msg2
-/// can **never spend anything**."
+/// The negative half: "a guessed-index or mac1-invalid msg2 can **never
+/// spend anything**."
 ///
 /// Two oracles, and they answer different questions. **The DH counter
 /// proves the rejection was cheap**: a packet that dies at mac1 never
@@ -3143,10 +3117,10 @@ fn completion_installs_exactly_once() {
 /// install.
 ///
 /// The counter cannot serve the second question, and assuming it could is
-/// how the first draft of this test was wrong. §5.5 rule 5 spends the
-/// attempt *before* the crypto, and a forged body dies at point decoding
-/// before any DH — so a taken-and-failed attempt moves the counter by
-/// zero, exactly as an untaken one does. See [`genuine_msg2`].
+/// how an earlier version of this test went wrong. The attempt is spent
+/// *before* the crypto, and a forged body dies at point decoding before any
+/// DH — so a taken-and-failed attempt moves the counter by zero, exactly as
+/// an untaken one does. See [`genuine_msg2`].
 #[test]
 fn a_mac1_invalid_msg2_spends_nothing() {
     let t = t0();
@@ -3173,9 +3147,9 @@ fn a_mac1_invalid_msg2_spends_nothing() {
     assert_eq!(a.dhs.get(), 4, "completion is ee + se");
 }
 
-/// The same, for a **guessed index**. §5.5 step 3 keys the attempt on the
-/// index match; §17.3 makes the index unpredictable off-path, which is
-/// what this rule rests on.
+/// The same, for a **guessed index**. The attempt is keyed on the index
+/// match, and the index is unpredictable off-path, which is what this rule
+/// rests on.
 #[test]
 fn a_wrong_index_msg2_spends_nothing() {
     let t = t0();
@@ -3203,8 +3177,8 @@ fn a_wrong_index_msg2_spends_nothing() {
     );
 }
 
-/// §3.1's exact length rule (ruling 65) on the **msg2** path, both sides,
-/// and neither may spend the attempt.
+/// The exact length rule on the **msg2** path, both sides, and neither may
+/// spend the attempt.
 #[test]
 fn a_wrong_length_msg2_spends_nothing() {
     let t = t0();
@@ -3235,23 +3209,22 @@ fn a_wrong_length_msg2_spends_nothing() {
     );
 }
 
-/// §5.5 step 3: "**One completion attempt per retransmit interval.** … A
-/// failed completion (bad crypto) **spends** the attempt — the next
-/// scheduled retransmit refreshes it."
+/// "**One completion attempt per retransmit interval.** … A failed
+/// completion (bad crypto) **spends** the attempt — the next scheduled
+/// retransmit refreshes it."
 ///
-/// Every oracle here is behavioural, because the DH counter cannot see
-/// this rule at all: the attempt is spent *before* the crypto (§5.5
-/// rule 5) and a forged body dies at point decoding before any DH, so a
-/// taken-and-failed attempt and an untaken one leave the same count. What
-/// **is** observable is that the genuine msg2 is refused in the interval
-/// the forged one spent, and accepted in the next.
+/// Every oracle here is behavioural, because the DH counter cannot see this
+/// rule at all: the attempt is spent *before* the crypto and a forged body
+/// dies at point decoding before any DH, so a taken-and-failed attempt and
+/// an untaken one leave the same count. What **is** observable is that the
+/// genuine msg2 is refused in the interval the forged one spent, and
+/// accepted in the next.
 ///
 /// The second responder is not a trick. `b2` holds the **same static** as
 /// `b` — same key seed, and [`Ep::new`] derives the identity from it — so
-/// its msg2 completes A's handshake, while its endpoint state is fresh.
-/// `b` cannot serve twice: it has already spent its one `accept()` for A's
-/// static, and §16.1's one-session-per-peer-static invariant makes a
-/// second return `AcceptError::Stale` at slice 2a's LIVE boundary.
+/// its msg2 completes A's handshake, while its endpoint state is fresh. `b`
+/// has already accepted A's static once, so a fresh twin keeps the second
+/// answer independent of what that accept left behind.
 #[test]
 fn a_failed_completion_spends_the_attempt_and_the_next_retransmit_refreshes_it() {
     let t = t0();
@@ -3306,9 +3279,9 @@ fn a_failed_completion_spends_the_attempt_and_the_next_retransmit_refreshes_it()
     );
 }
 
-/// §17.3's corollary: "a datagram that routes by index but fails to open
-/// **touches nothing**". At this slice the observable half is the
-/// `Disposition`: an unknown index is `Done`, and it changes no state.
+/// "A datagram that routes by index but fails to open **touches nothing**".
+/// The observable half is the `Disposition`: an unknown index is `Done`,
+/// and it changes no state.
 #[test]
 fn data_on_an_unknown_index_touches_nothing() {
     let t = t0();
@@ -3331,11 +3304,10 @@ fn data_on_an_unknown_index_touches_nothing() {
     assert!(b.present(id), "an inert datagram disturbed the queue");
 }
 
-/// §5.6: "The responder anchors an accepted session at the **initiation's
-/// msg1 source address**." Not at any address the initiator chose to put
-/// inside the packet, and not at a previously seen one — the anchor is the
-/// address the datagram arrived from, which is what arms §7.3's
-/// amplification budget.
+/// "The responder anchors an accepted session at the **initiation's msg1
+/// source address**." Not at any address the initiator chose to put inside
+/// the packet, and not at a previously seen one — the anchor is the address
+/// the datagram arrived from, which is what arms the amplification budget.
 #[test]
 fn the_responder_answers_the_msg1_source_address() {
     let t = t0();
@@ -3359,9 +3331,9 @@ fn the_responder_answers_the_msg1_source_address() {
     assert_eq!(data.len(), RESP_PACKET_LEN);
 }
 
-/// §5.5 step 5: "our receiver index = our `sender_index`, the peer's = the
-/// response's `sender_index`" — and §3.3's header carries **ours, then
-/// theirs**, an asymmetry no compile check catches.
+/// "our receiver index = our `sender_index`, the peer's = the response's
+/// `sender_index`" — and the header carries **ours, then theirs**, an
+/// asymmetry no compile check catches.
 #[test]
 fn the_response_header_answers_the_initiators_index() {
     let t = t0();
@@ -3382,22 +3354,22 @@ fn the_response_header_answers_the_initiators_index() {
         answered, initiator_index,
         "receiver_index does not answer the initiation"
     );
-    assert_ne!(responder_index, 0, "§17.3: indices are nonzero");
+    assert_ne!(responder_index, 0, "indices are nonzero");
     assert_ne!(
         responder_index, initiator_index,
         "the responder echoed the initiator's index as its own"
     );
 }
 
-/// **Not a ratified verb — `PLAN.md` §8.4's F-5 proposal.** §16.4's API
-/// list has no cancel, and the plan reads `ToEndpoint::Retired` as the
-/// core-side effect S29 needs ("drop the index route", release "the
-/// guard-entry pin"), extended here to drop the pending.
+/// **Cancelling a dial.** The core API has no cancel verb;
+/// `ToEndpoint::Retired` is the core-side effect ("drop the index route",
+/// release "the guard-entry pin"), extended here to drop the pending.
 ///
-/// S29's core half: the retransmit train stops, nothing further is
-/// transmitted, **no** `HandshakeFailed` is emitted (the `Connecting` is
-/// already resolved by its drop, so a second resolution would be wrong),
-/// and a `connect()` to the same static on the very next line succeeds.
+/// The core half of dropping a `Connecting`: the retransmit train stops,
+/// nothing further is transmitted, **no** `HandshakeFailed` is emitted (the
+/// `Connecting` is already resolved by its drop, so a second resolution
+/// would be wrong), and a `connect()` to the same static on the very next
+/// line succeeds.
 #[test]
 fn retired_cancels_the_pending_and_frees_the_static_for_an_immediate_redial() {
     let t = t0();
@@ -3433,13 +3405,13 @@ fn retired_cancels_the_pending_and_frees_the_static_for_an_immediate_redial() {
     // And the static is free.
     assert!(
         a.ep.mint_pending(t, b.addr, peer, ()).is_ok(),
-        "a redial after cancellation returned AlreadyConnected (S29)"
+        "a redial after cancellation returned AlreadyConnected"
     );
 }
 
-/// §17.2: `last_init_timestamp` "survives across connection generations to
-/// the same peer — **close-and-reconnect still emits strictly greater**",
-/// which is why its scope is the endpoint rather than the connection.
+/// `last_init_timestamp` "survives across connection generations to the
+/// same peer — **close-and-reconnect still emits strictly greater**", which
+/// is why its scope is the endpoint rather than the connection.
 ///
 /// Under a frozen wall clock the redial's timestamp has exactly one
 /// possible source of increase.
@@ -3476,10 +3448,10 @@ fn a_redial_after_cancellation_still_emits_a_strictly_greater_timestamp() {
     );
 }
 
-/// S8's durability half: a parked chain survives arbitrarily many
-/// unrelated `handle_timeout` / `handle_datagram` calls, and dies at
-/// `INTRO_TTL` and not before. "Across event-loop turns" needs a loop
-/// (slice 3); this is the part the core owns.
+/// Durability: a parked chain survives arbitrarily many unrelated
+/// `handle_timeout` / `handle_datagram` calls, and dies at `INTRO_TTL` and
+/// not before. "Across event-loop turns" needs a loop (the shell); this is
+/// the part the core owns.
 #[test]
 fn a_parked_decision_survives_unrelated_activity_until_its_ttl() {
     let t = t0();
@@ -3495,8 +3467,8 @@ fn a_parked_decision_survives_unrelated_activity_until_its_ttl() {
         let _ = b.datagram(now, v4(61, 1), &data_packet(0xABCD, n, 32));
     }
     assert!(b.present(id), "the parked chain did not survive the churn");
-    // Ruling 92's `now`: the churn loop's last instant, named because the
-    // loop binding has gone out of scope.
+    // The churn loop's last instant, named because the loop binding has
+    // gone out of scope.
     let after_churn = t + Duration::from_millis(140 * 100);
     assert!(
         b.ep.read_identity(after_churn, id).is_ok(),
@@ -3509,19 +3481,19 @@ fn a_parked_decision_survives_unrelated_activity_until_its_ttl() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// 7. §17.4 — the replacement basis and the hint set
+// 7. The replacement basis and the hint set
 //
-// Both are **written by this slice and read by nothing in it**: §6.4 is
-// the basis's only reader and §6.5 the hint set's, and both are slice 7.
-// That is precisely why they need tests of their own — a wrong value here
-// is undetectable until slice 7 and then presents as a slice-7 bug.
-// `replacement_basis` and `hints` exist to close that gap and are the one
-// place this file asserts on state the protocol does not yet consult.
+// Both are **written by the handshake paths and read by the re-home walk
+// and the hint check**. That is precisely why they need tests of their own
+// — a wrong value here is undetectable until the reader runs and then
+// presents as a bug in the reader. `replacement_basis` and `hints` exist to
+// close that gap and are the one place this file asserts on state the
+// protocol does not yet consult.
 // ═══════════════════════════════════════════════════════════════════════
 
-/// §17.4: the basis is "`Some(t)` where `t` is the timestamp of the msg1
-/// that **established** the connection while we were the **responder** —
-/// a staged `accept()` …", and it is "written **once at install**".
+/// The basis is "`Some(t)` where `t` is the timestamp of the msg1 that
+/// **established** the connection while we were the **responder** — a
+/// staged `accept()` …", and it is "written **once at install**".
 ///
 /// The `t` compared against is the one `authenticate()` handed back, so
 /// this measures the record against **the timestamp the peer actually
@@ -3544,7 +3516,7 @@ fn accept_records_a_some_basis_equal_to_the_msg1_timestamp() {
     assert_eq!(
         b.ep.replacement_basis(a.canonical()),
         None,
-        "§17.4: the basis is written at install — reaching Proven installs nothing"
+        "the basis is written at install — reaching Proven installs nothing"
     );
 
     b.ep.accept(t, id).expect("the NONE row accepts");
@@ -3557,16 +3529,15 @@ fn accept_records_a_some_basis_equal_to_the_msg1_timestamp() {
     );
 }
 
-/// §17.4: the basis is "`None` when we **dialled** (a `connect()`
-/// completed by msg2 …: neither teaches us any timestamp of the peer's,
-/// because msg2 carries no payload, §5.2)".
+/// The basis is "`None` when we **dialled** (a `connect()` completed by
+/// msg2 …: neither teaches us any timestamp of the peer's, because msg2
+/// carries no payload)".
 ///
 /// `Some(None)` and `None` are different answers and telling them apart is
-/// the whole content of this test. §6.4 reads an entry whose basis is
-/// `None` as *refuse every replacement*, while no entry at all means no
-/// connection — and §17.4's "What a `None` basis costs" paragraph hangs
-/// the contested-connection probe (§7.5, ruling 36) on exactly that
-/// distinction.
+/// the whole content of this test. A replacement check reads an entry whose
+/// basis is `None` as *refuse every replacement*, while no entry at all
+/// means no connection — and the contested-connection probe hangs on
+/// exactly that distinction.
 #[test]
 fn connect_records_a_none_basis() {
     let t = t0();
@@ -3589,16 +3560,15 @@ fn connect_records_a_none_basis() {
     );
 }
 
-/// §17.4: the hint set **is** "the pending tables' dialled addresses …
-/// Established connections contribute **no** hints: their initiations take
-/// the ordinary staged path (§5.4), so the endpoint tracks no
-/// per-connection address."
+/// The hint set **is** "the pending tables' dialled addresses … Established
+/// connections contribute **no** hints: their initiations take the ordinary
+/// staged path, so the endpoint tracks no per-connection address."
 ///
 /// Both sides of that sentence, because only one of them is intuitive: a
 /// dial in flight contributes its address, and the *same* connection
 /// contributes nothing once established. The second half is what a
-/// keep-the-address-it-might-be-useful design gets wrong, and §6.5 would
-/// then probe an address no tie-break can act on.
+/// keep-the-address-it-might-be-useful design gets wrong, and the hint
+/// check would then probe an address no tie-break can act on.
 #[test]
 fn an_established_connection_contributes_no_hint() {
     let t = t0();

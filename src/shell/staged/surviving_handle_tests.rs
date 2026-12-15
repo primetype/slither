@@ -1,20 +1,19 @@
-//! Acceptance tests of ruling 293's surviving handle at the shell, on
-//! every suite (slice S8): after our own provider fails at
-//! `read_identity`, the application gets the staged [`Intro`] back while
-//! the entry is still parked; a retry through it reaches the same entry on
-//! the driver task; dropping it is §6.2's silent reject; past the KEM
-//! retry bound the entry is discarded and `IntroError::Local` comes back
-//! with no handle.
+//! Acceptance tests of the surviving handle at the shell, on every suite:
+//! after our own provider fails at `read_identity`, the application gets
+//! the staged [`Intro`] back while the entry is still parked; a retry
+//! through it reaches the same entry on the driver task; dropping it is a
+//! silent reject; past the KEM retry bound the entry is discarded and
+//! `IntroError::Local` comes back with no handle.
 //!
-//! Written from the slice's contract, blind to the implementation. Each
-//! test carries one fixed name and names, in its doc, the broken build it
-//! exists to turn red; each KEM test runs its body on both parameter sets
-//! (ML-KEM-768 pqIK and ML-KEM-1024 pqIKpsk1), each on a fresh rig.
+//! Each test carries one fixed name and names, in its doc, the broken
+//! build it exists to turn red. The shared bodies are numbered `t1`, `t2`,
+//! ... and each doc comment starts with its number; each KEM test runs its body on both
+//! parameter sets (ML-KEM-768 pqIK and ML-KEM-1024 pqIKpsk1), each on a
+//! fresh rig.
 //!
 //! Every read goes through the crate-private `read_identity_with_handle`,
-//! which exists on both layers of the slice, except
-//! `the_public_read_identity_rejects_the_entry_after_local`, which calls
-//! the public verb and uses its result only through `is_err()`, its
+//! except `the_public_read_identity_rejects_the_entry_after_local`, which
+//! calls the public verb and uses its result only through `is_err()`, its
 //! error's `Display` and `drop`, so it compiles whichever error type the
 //! public verb returns.
 //!
@@ -24,7 +23,7 @@
 //! through the handshake seam and injected from 10.0.0.1:4000.
 //!
 //! Presence is read two ways. The direct oracle is the core's
-//! `intro_source`; the independent one is §6.3's "no second surfacing": a
+//! `intro_source`; the independent one is "no second surfacing": a
 //! same-source message 1 that arrives while the entry is parked is
 //! replaced in place and does not surface through `accept()`, while once
 //! the entry is gone it surfaces as a new `Intro` with a different id.
@@ -107,7 +106,7 @@ impl Set for k1024p::Suite {
 type Prov = CountingKemProvider<SoftwareKemProvider>;
 type KemPk<S> = PublicKeyOf<CountingKemIdentity<S>>;
 
-/// A KEM static's canonical encoding (§2.4), for comparison.
+/// A KEM static's canonical encoding, for comparison.
 fn key_bytes<K: AsRef<[u8]>>(key: &K) -> Vec<u8> {
     key.as_ref().to_vec()
 }
@@ -548,8 +547,8 @@ async fn t2<S: Set>() {
 /// Broken: an `Intro` on every `Local` (a fourth comes back); the presence
 /// guard inverted; a core without the bound (the guard trips); a build
 /// that rejects at the third fault (two `Intro`s); a bound that discards
-/// without answering (the fourth read answers `Expired`). The literal 3 is
-/// the working call on where the bound is exceeded.
+/// without answering (the fourth read answers `Expired`). The bound is
+/// exceeded at the third fault.
 #[tokio::test(start_paused = true)]
 async fn decap_bound_exhausted_discards_the_entry_and_reports_local() {
     local(async {
@@ -608,7 +607,7 @@ async fn t3<S: Set>() {
     drop(fresh);
 }
 
-/// T4. Dropping the returned handle is §6.2's silent reject, on a KEM
+/// T4. Dropping the returned handle is a silent reject, on a KEM
 /// suite (the whole error dropped) and on the classical one (the `Intro`
 /// taken out and dropped).
 ///
@@ -870,8 +869,8 @@ async fn t9<S: Set>() {
 }
 
 /// T10. Classical `Identity::open` faults are not counted: each of four
-/// hands the `Intro` back, and the fifth read succeeds. Pins the working
-/// call that the bound is the decapsulation's only.
+/// hands the `Intro` back, and the fifth read succeeds. Pins that the
+/// bound counts decapsulation faults only.
 ///
 /// Broken: the KEM bound applied to classical open faults (the fourth
 /// read answers `Local` with no `Intro`); the presence guard inverted; the
@@ -1032,11 +1031,10 @@ async fn t13<S: Set>() {
 // Group A, continued: no handle on the outcomes that end the entry
 // ═══════════════════════════════════════════════════════════════════════
 
-/// A handle held after a `Local` whose entry §6.3 then evicts: the retry
-/// answers `Evicted` with no handle, and the stale handle's discard
-/// touches none of the entries that evicted it (ruling 293: "A `Local`
-/// entry stays in §6.3's queue and can still be evicted or expire,
-/// reported as today").
+/// A handle held after a `Local` whose entry the parked-message queue then
+/// evicts: the retry answers `Evicted` with no handle, and the stale
+/// handle's discard touches none of the entries that evicted it. A `Local`
+/// entry stays in the queue and can still be evicted or expire.
 ///
 /// Broken: a handle handed back on `Evicted` (an application that retries
 /// while `into_retry()` is `Some` would loop for as long as the eviction
@@ -1058,7 +1056,7 @@ async fn evicted<S: Set>() {
     rig.counter.fail_next_decaps(1);
     let h = local_with_handle(intro, "evicted: the faulting read").await;
     // Four more message 1s from the same IP on other ports, 1 ms apart:
-    // with §6.3's per-source cap of 4, the fourth evicts the oldest entry,
+    // with the per-source cap of 4, the fourth evicts the oldest entry,
     // the held one.
     let mut fresh = Vec::new();
     for k in 1..=4u16 {
@@ -1131,7 +1129,7 @@ async fn endpoint_dropped<S: Set>() {
     );
 }
 
-/// A read that §6.5 intercepts (B is dialling the claimed static itself)
+/// A read that is intercepted (B is dialling the claimed static itself)
 /// answers `Internal` with no handle, and the entry is gone.
 ///
 /// Broken: a handle handed back on `Internal`.

@@ -214,7 +214,7 @@ mod tests {
             assert_eq!(b.remote_static().as_ref(), pair.a.public_static.as_ref());
             // Both peers of one session produce the same value.
             assert_eq!(a.session_id(), b.session_id());
-            assert_eq!(pair.a.dhs.get(), 4, "§6.1's initiator ladder is 4 DH");
+            assert_eq!(pair.a.dhs.get(), 4, "the initiator ladder is 4 DH");
         })
         .await;
     }
@@ -382,7 +382,7 @@ mod tests {
             assert_eq!(
                 from_a(&tap),
                 before,
-                "§15.4's endpoint-dropped row transmitted something",
+                "dropping the endpoint transmitted something",
             );
 
             // And the control: B is untouched, so it did not close A first.
@@ -438,7 +438,11 @@ mod tests {
 
             let intro = pair.b.endpoint.accept().await.expect("an introduction");
             assert_eq!(intro.source(), pair.a.addr());
-            assert_ne!(intro.sender_index(), 0, "§17.2 mints nonzero indices");
+            assert_ne!(
+                intro.sender_index(),
+                0,
+                "the endpoint mints nonzero indices"
+            );
             let before = pair.b.dhs.get();
             drop(intro);
             settle().await;
@@ -597,7 +601,7 @@ mod tests {
                 .connect(pair.b.addr(), pair.b.public_static)
                 .expect(
                     "`mint_pending` still found the static occupied after the linger: \
-                     `Retired` never reached the endpoint core (ruling 90)",
+                     `Retired` never reached the endpoint core",
                 );
             settle().await;
             assert!(
@@ -940,10 +944,7 @@ mod tests {
             }
             send.finish().await.expect("finish");
             let id = send.id();
-            assert!(
-                id.is_some(),
-                "ruling 116: a live handle's id is always Some"
-            );
+            assert!(id.is_some(), "a live handle's id is always Some");
             drop(send);
             settle().await;
 
@@ -959,7 +960,7 @@ mod tests {
 
             // Sticky, and the id keeps answering after the stream is gone.
             assert_eq!(recv.read(&mut buf).await, Ok(None));
-            assert_eq!(recv.id(), id, "ruling 116: `id()` keeps answering");
+            assert_eq!(recv.id(), id, "`id()` keeps answering");
         })
         .await;
     }
@@ -1003,7 +1004,7 @@ mod tests {
             assert_eq!(
                 recv.read(&mut buf).await,
                 Ok(None),
-                "ruling 124: the stream ended before the connection did, and \
+                "the stream ended before the connection did, and \
                  the handle reports the fate of its own stream"
             );
         })
@@ -1041,12 +1042,12 @@ mod tests {
             assert_eq!(
                 send.finish().await,
                 Ok(()),
-                "ruling 124: `finish` stays idempotent across the death"
+                "`finish` stays idempotent across the death"
             );
             assert_eq!(
                 send.write(b"more").await,
                 Err(WriteError::Finished),
-                "ruling 124: the half's own terminal state, not the \
+                "the half's own terminal state, not the \
                  connection's"
             );
         })
@@ -1078,7 +1079,7 @@ mod tests {
             settle().await;
             assert!(
                 b.is_established(),
-                "ruling 115: a live `SendStream` is a handle, so this was \
+                "a live `SendStream` is a handle, so this was \
                  not the last one and no CLOSE is owed yet",
             );
 
@@ -1090,7 +1091,7 @@ mod tests {
                     code: crate::constants::NO_ERROR,
                     reason: Vec::new(),
                 },
-                "§16.2: the last handle to a connection performs \
+                "the last handle to a connection performs \
                  `close(NO_ERROR, \"\")`, whatever kind of handle it is",
             );
         })
@@ -1125,7 +1126,7 @@ mod tests {
             assert_eq!(
                 recv.read(&mut buf).await,
                 Err(crate::error::ReadError::Reset(0x2a)),
-                "ruling 121: the core is not sticky, so the handle must be",
+                "the core is not sticky, so the handle must be",
             );
 
             // The connection and its siblings are untouched.
@@ -1199,7 +1200,7 @@ mod tests {
             assert_eq!(
                 a.stream_waker_entries(),
                 (0, 0),
-                "a dropped handle must take its map entry with it (§16.8)",
+                "a dropped handle must take its map entry with it",
             );
         })
         .await;
@@ -1278,7 +1279,7 @@ mod tests {
                             break;
                         }
                     }
-                    assert!(parked, "the writer never reached §10.1's stream window");
+                    assert!(parked, "the writer never reached the stream window");
                 }
 
                 // Re-poll from inside `wake()`, which is what an executor
@@ -1644,7 +1645,7 @@ mod tests {
             let accepted = tokio::time::timeout(Duration::from_millis(1), a.accept_bi())
                 .await
                 .expect(
-                    "ruling 262: the reentrant write's datagram must reach the peer. A \
+                    "the reentrant write's datagram must reach the peer. A \
                      driver that collects deadlines with poll_output() pops it and \
                      discards it, and nothing retransmits within zero virtual time",
                 )

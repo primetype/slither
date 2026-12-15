@@ -902,7 +902,7 @@ mod tests {
                     EndpointOutput::Contested(id) => d.contested.push(id),
                 }
             }
-            panic!("poll_output() never reached Timeout (§16.4)");
+            panic!("poll_output() never reached Timeout");
         }
 
         fn feed(&mut self, now: Instant, src: SocketAddr, datagram: &[u8]) -> Drained {
@@ -980,12 +980,8 @@ mod tests {
         a.dhs.reset();
         let drained = a.feed(t, b.addr, &msg1);
 
-        assert_eq!(
-            drained.intros.len(),
-            1,
-            "§6.5 step 2: it parks and surfaces"
-        );
-        assert_eq!(a.dhs.get(), 0, "§6.1: a parked introduction costs 0 DH");
+        assert_eq!(drained.intros.len(), 1, "it parks and surfaces");
+        assert_eq!(a.dhs.get(), 0, "a parked introduction costs 0 DH");
     }
 
     /// Established connections contribute no hints: their initiations take
@@ -1014,7 +1010,7 @@ mod tests {
             b.drain().transmits[0].data.clone()
         };
         let _ = a.feed(t, b.addr, &resp);
-        assert!(a.ep.hints().is_empty(), "§17.4: a LIVE row hints nothing");
+        assert!(a.ep.hints().is_empty(), "a LIVE row hints nothing");
 
         // A second initiation **from that same address** must take the
         // staged path at 0 DH. It is a third peer's, because B may not dial
@@ -1024,11 +1020,7 @@ mod tests {
         let msg1_again = lone_msg1(&mut c, t, &a);
         a.dhs.reset();
         let drained = a.feed(t, b.addr, &msg1_again);
-        assert_eq!(
-            drained.intros.len(),
-            1,
-            "§6.5: LIVE goes to the staged path"
-        );
+        assert_eq!(drained.intros.len(), 1, "LIVE goes to the staged path");
         assert_eq!(
             a.dhs.get(),
             0,
@@ -1067,7 +1059,7 @@ mod tests {
         a.dhs.reset();
         let drained = a.feed(t, b.addr, &from_c);
         assert_eq!(drained.intros.len(), 1, "it still surfaces as an `Intro`");
-        assert_eq!(a.dhs.get(), 1, "§6.5 step 3: the eager read is one `es`");
+        assert_eq!(a.dhs.get(), 1, "the eager read is one `es`");
 
         let (id, _src) = drained.intros[0];
         let claimed = a.ep.read_identity(t, id).expect("the claim is cached");
@@ -1079,14 +1071,14 @@ mod tests {
         assert_eq!(
             a.dhs.get(),
             1,
-            "§6.5: `read_identity()` on a demoted entry is **0 incremental DH**"
+            "`read_identity()` on a demoted entry is **0 incremental DH**"
         );
 
         a.ep.authenticate(t, id, ())
             .expect("a real msg1 authenticates");
-        assert_eq!(a.dhs.get(), 2, "§6.1: `authenticate()` is 2 DH cumulative");
+        assert_eq!(a.dhs.get(), 2, "`authenticate()` is 2 DH cumulative");
         a.ep.accept(t, id).expect("C's static is NONE");
-        assert_eq!(a.dhs.get(), 4, "§6.1: `accept()` is 4 DH cumulative");
+        assert_eq!(a.dhs.get(), 4, "`accept()` is 4 DH cumulative");
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -1135,20 +1127,20 @@ mod tests {
         assert_eq!(
             large.dhs.get(),
             2,
-            "§6.6: the forgery reached step 1 and died there — `es` then `ss`, no msg2"
+            "the forgery reached step 1 and died there — `es` then `ss`, no msg2"
         );
         assert!(
             drained.transmits.is_empty() && drained.installs.is_empty(),
-            "§6.6 step 1: a tag death writes no msg2 and installs nothing"
+            "a tag death writes no msg2 and installs nothing"
         );
         assert!(
             drained.intros.is_empty(),
-            "§6.5: the packet never touches the accept queue"
+            "the packet never touches the accept queue"
         );
         assert_eq!(
             large.ep.greatest(small.canonical()),
             None,
-            "§6.6: a step-1 failure records nothing"
+            "a step-1 failure records nothing"
         );
 
         // Alive, not merely listed: the retransmit train is still running.
@@ -1160,7 +1152,7 @@ mod tests {
         assert_eq!(
             after.transmits.len(),
             1,
-            "§6.7: a forgery cannot cancel a pending — the dial is still retransmitting"
+            "a forgery cannot cancel a pending — the dial is still retransmitting"
         );
         assert!(
             after.failed.is_empty(),
@@ -1191,7 +1183,7 @@ mod tests {
 
         assert!(
             drained.intros.is_empty() && drained.transmits.is_empty(),
-            "§6.5: the application never sees it, and §6.6 step 3 writes no msg2"
+            "the application never sees it, and no msg2 is written"
         );
         assert!(
             drained.installs.is_empty() && drained.failed.is_empty(),
@@ -1200,20 +1192,20 @@ mod tests {
         assert_eq!(
             small.dhs.get(),
             2,
-            "§6.6: `es` then `ss`, and no `ee`/`se` on the winner side"
+            "`es` then `ss`, and no `ee`/`se` on the winner side"
         );
         assert!(
             small.ep.greatest(large.canonical()).is_some(),
-            "§6.7: the winner **records** the loser's timestamp"
+            "the winner **records** the loser's timestamp"
         );
         assert_eq!(
             small.ep.replacement_basis(large.canonical()),
             Some(None),
-            "§17.4: the winner is the initiator, so its basis stays `None`"
+            "the winner is the initiator, so its basis stays `None`"
         );
         assert!(
             small.ep.guard_pins(large.canonical()) > 0,
-            "§17.1: the in-flight outbound pending pins the entry the record just created"
+            "the in-flight outbound pending pins the entry the record just created"
         );
         let _ = dial;
     }
@@ -1237,7 +1229,7 @@ mod tests {
         let crossing = lone_msg1(&mut small, t, &large);
 
         let first = large.feed(t, small.addr, &crossing);
-        assert_eq!(first.installs.len(), 1, "§6.6 step 4 admitted the first");
+        assert_eq!(first.installs.len(), 1, "the first was admitted");
         let recorded = large
             .ep
             .greatest(small.canonical())
@@ -1249,13 +1241,13 @@ mod tests {
         if let Some((id, _)) = replay.intros.first() {
             assert!(
                 matches!(large.ep.authenticate(t, *id, ()), Err(AuthError::Replay)),
-                "§17.1: the same initiation is no longer strictly greater"
+                "the same initiation is no longer strictly greater"
             );
         }
         assert_eq!(
             large.ep.greatest(small.canonical()),
             Some(recorded),
-            "a failed check writes nothing (§17.1 mitigation (iii))"
+            "a failed check writes nothing"
         );
     }
 
@@ -1278,40 +1270,40 @@ mod tests {
         large.dhs.reset();
         let drained = large.feed(t, small.addr, &crossing);
 
-        assert_eq!(large.dhs.get(), 4, "§6.6: `es`, `ss`, then `ee` and `se`");
-        assert_eq!(drained.transmits.len(), 1, "§6.6 step 4 writes msg2");
+        assert_eq!(large.dhs.get(), 4, "`es`, `ss`, then `ee` and `se`");
+        assert_eq!(drained.transmits.len(), 1, "the winner writes msg2");
         assert_eq!(
             drained.transmits[0].to, small.addr,
-            "§5.6: the responder anchors at the msg1 source"
+            "the responder anchors at the msg1 source"
         );
         assert_eq!(
             drained.installs,
             vec![dial],
-            "§6.7: the **dial's own** connection is completed by the tie-break's Install"
+            "the **dial's own** connection is completed by the tie-break's Install"
         );
         assert!(
             drained.failed.is_empty(),
-            "no give-up, no error (§6.7): {:?}",
+            "no give-up, no error: {:?}",
             drained.failed
         );
         assert!(
             drained.intros.is_empty(),
-            "§6.5: the application never sees the packet"
+            "the application never sees the packet"
         );
         assert!(
             matches!(large.ep.replacement_basis(small.canonical()), Some(Some(_))),
-            "§17.4: the tie-break loser's admit step sets the basis to `Some(t)`"
+            "the tie-break loser's admit step sets the basis to `Some(t)`"
         );
         assert!(
             large.ep.hints().is_empty(),
-            "§17.4: the row is LIVE now, and a LIVE row hints nothing"
+            "the row is LIVE now, and a LIVE row hints nothing"
         );
         assert!(
             matches!(
                 large.ep.mint_pending(t, small.addr, small.pk, ()),
                 Err(ConnectError::AlreadyConnected)
             ),
-            "§16.1: one session per static, and the row was promoted rather than doubled"
+            "one session per static, and the row was promoted rather than doubled"
         );
     }
 
@@ -1357,14 +1349,14 @@ mod tests {
             let (_dial, _) = local.dial(t, peer.addr, &peer.pk);
             assert!(
                 matches!(local.ep.read_identity(t, id), Err(IntroError::Internal)),
-                "§6.5 step 4 intercepts (local_wins = {local_wins})"
+                "`read_identity` intercepts (local_wins = {local_wins})"
             );
             let _ = local.drain();
 
             assert_eq!(
                 local.ep.intro_source(id),
                 None,
-                "§6.5 step 4: the entry is removed, so the source's stage-0 slot \
+                "the entry is removed, so the source's stage-0 slot \
                  is returned exactly as the eager route never took one \
                  (local_wins = {local_wins})"
             );
@@ -1412,22 +1404,22 @@ mod tests {
 
         assert!(
             matches!(refused, Err(AcceptError::Stale)),
-            "§6.4: our static is smaller, so we are the tie-break winner: {:?}",
+            "our static is smaller, so we are the tie-break winner: {:?}",
             refused.map(|_| "Ok")
         );
         assert!(
             after.failed.is_empty(),
-            "§6.4: the pending is **left in place** — {:?}",
+            "the pending is **left in place** — {:?}",
             after.failed
         );
         assert_eq!(
             small.ep.greatest(large.canonical()),
             Some(timestamp),
-            "§17.1's one exception: this `Stale` KEEPS the candidate's timestamp"
+            "the one exception: this `Stale` KEEPS the candidate's timestamp"
         );
         assert!(
             small.ep.guard_pins(large.canonical()) > 0,
-            "§17.1: the chain's pin went with the chain, but the dial still pins the entry"
+            "the chain's pin went with the chain, but the dial still pins the entry"
         );
         let _ = dial;
     }
@@ -1481,7 +1473,7 @@ mod tests {
         let _ = large.feed(t, third.addr, &resp);
         assert!(
             large.ep.greatest(third.canonical()).is_none(),
-            "§17.1: a dial writes no record at all — the guard bars nothing here"
+            "a dial writes no record at all — the guard bars nothing here"
         );
 
         // The captured initiation surfaces, authenticates, and is refused.
@@ -1495,13 +1487,13 @@ mod tests {
         );
         assert!(
             matches!(large.ep.accept(t, id2), Err(AcceptError::Stale)),
-            "§6.4: a `None` basis refuses every candidate, however new"
+            "a `None` basis refuses every candidate, however new"
         );
 
         assert_eq!(
             large.ep.greatest(third.canonical()),
             None,
-            "§17.1 mitigation (i): a non-winner `Stale` REVERTS its provisional record"
+            "a non-winner `Stale` REVERTS its provisional record"
         );
         // Being a refusal of an *admitted* candidate against a `None`
         // basis, it marks that connection contested. The mark itself is the
@@ -1510,7 +1502,7 @@ mod tests {
         assert_eq!(
             after.contested,
             vec![dialled],
-            "§7.5's probe is asked of the connection the refusal was about"
+            "the keepalive probe is asked of the connection the refusal was about"
         );
         assert!(
             after.replaced.is_empty(),
@@ -1546,20 +1538,20 @@ mod tests {
         );
         assert!(
             matches!(large.ep.accept(t, id3), Err(AcceptError::Stale)),
-            "§6.4: the `None` basis is not spent by having refused once"
+            "the `None` basis is not spent by having refused once"
         );
         assert_eq!(
             large.ep.greatest(third.canonical()),
             None,
-            "§17.1 mitigation (i) applies to the second refusal exactly as to the first"
+            "the revert applies to the second refusal exactly as to the first"
         );
         let after2 = large.drain();
         assert_eq!(
             after2.contested,
             vec![dialled],
-            "ruling 36: the endpoint signals every refusal of an admitted \
-             candidate; ruling 41's *second refusal is a no-op* is the \
-             connection core's, and this is the signal it no-ops on"
+            "the endpoint signals every refusal of an admitted \
+             candidate; the connection core makes a *second refusal a no-op*, \
+             and this is the signal it no-ops on"
         );
         assert!(
             after2.failed.is_empty() && after2.replaced.is_empty(),
@@ -1596,25 +1588,25 @@ mod tests {
         let accepted = large.ep.accept(t, id);
         let after = large.drain();
 
-        let (conn, _connection): (ConnectionId, Connection<Suite>) = accepted
-            .expect("§6.4: the peer's static is smaller, so we lose and install as responder");
+        let (conn, _connection): (ConnectionId, Connection<Suite>) =
+            accepted.expect("the peer's static is smaller, so we lose and install as responder");
         assert_ne!(
             conn, dial,
-            "§6.4: this route installs a **fresh** connection; the dial is cancelled"
+            "this route installs a **fresh** connection; the dial is cancelled"
         );
         assert_eq!(
             after.failed,
             vec![(dial, ConnectError::AlreadyConnected)],
-            "§6.4: the cancelled pending's `Connecting` resolves `AlreadyConnected`"
+            "the cancelled pending's `Connecting` resolves `AlreadyConnected`"
         );
         assert_eq!(after.transmits.len(), 1, "the accept wrote msg2");
         assert!(
             matches!(large.ep.replacement_basis(small.canonical()), Some(Some(_))),
-            "§17.4: we responded, so the basis is `Some(t)`"
+            "we responded, so the basis is `Some(t)`"
         );
         assert!(
             large.ep.hints().is_empty(),
-            "the dial is gone: §16.1 leaves exactly one connection for this static"
+            "the dial is gone: exactly one connection remains for this static"
         );
     }
 
@@ -1698,7 +1690,7 @@ mod tests {
                 match why {
                     ConnectError::AlreadyConnected => {
                         assert_eq!(conn, a_dial, "{order}: only the dial is cancelled");
-                        assert!(accepted.is_ok(), "{order}: §6.4's loser side installs");
+                        assert!(accepted.is_ok(), "{order}: the loser side installs");
                     }
                     other => timed_out.push(("A", conn, other)),
                 }
@@ -1731,7 +1723,7 @@ mod tests {
             assert!(
                 a_resolved,
                 "{order}: A's `read_identity() → connect() → accept()` never resolved, \
-                 with no clock advanced — this is ruling 91's regression"
+                 with no clock advanced — the regression this test guards against"
             );
             assert!(b_resolved, "{order}: B's dial never resolved");
 
@@ -1782,12 +1774,12 @@ mod tests {
         let quiet = large.drain();
         assert!(
             quiet.transmits.is_empty(),
-            "ruling 90: `mint_pending` puts nothing on the wire"
+            "`mint_pending` puts nothing on the wire"
         );
         assert_eq!(
             large.ep.hints(),
             vec![small.addr],
-            "§17.4: the hint set is the pending tables' dialled addresses"
+            "the hint set is the pending tables' dialled addresses"
         );
 
         // The crossing msg1 arrives inside the window.
@@ -1796,12 +1788,12 @@ mod tests {
 
         assert!(
             drained.intros.is_empty(),
-            "§6.5: a PENDING static's initiation **must** enter the internal path"
+            "a PENDING static's initiation **must** enter the internal path"
         );
         assert_eq!(
             drained.installs,
             vec![dial],
-            "§6.6 step 4 completes the dial that had not yet transmitted"
+            "the tie-break completes the dial that had not yet transmitted"
         );
     }
 
@@ -1829,7 +1821,7 @@ mod tests {
         let refused = small.ep.accept(t, id);
         assert!(
             matches!(refused, Err(AcceptError::Stale)),
-            "the smaller static wins §6.7's comparison"
+            "the smaller static wins the comparison"
         );
         let mut to_large = dial_out.transmits;
         to_large.extend(small.drain().transmits);
@@ -1844,11 +1836,11 @@ mod tests {
         assert_eq!(
             small.ep.replacement_basis(large.canonical()),
             Some(None),
-            "§17.4/§6.7: the winner dialled, so its basis is `None`"
+            "the winner dialled, so its basis is `None`"
         );
         assert!(
             matches!(large.ep.replacement_basis(small.canonical()), Some(Some(_))),
-            "§17.4/§6.7: the loser responded, so its basis is `Some(t)`"
+            "the loser responded, so its basis is `Some(t)`"
         );
     }
 
@@ -1879,7 +1871,7 @@ mod tests {
         let recorded = small
             .ep
             .greatest(large.canonical())
-            .expect("§6.7: the winner records");
+            .expect("the winner records");
 
         // The dial never completes: it gives up at HANDSHAKE_GIVEUP, which
         // is the instant the exemption is dated from in this case.
@@ -1897,7 +1889,7 @@ mod tests {
         assert_eq!(
             small.ep.greatest(large.canonical()),
             Some(recorded),
-            "§17.1: the winner-side record is exempt from orphan aging for HANDSHAKE_GIVEUP"
+            "the winner-side record is exempt from orphan aging for HANDSHAKE_GIVEUP"
         );
 
         let past_the_extension =
@@ -1906,7 +1898,7 @@ mod tests {
         assert_eq!(
             small.ep.greatest(large.canonical()),
             None,
-            "§17.1: and only for HANDSHAKE_GIVEUP — the extension lapses rather than pinning forever"
+            "and only for HANDSHAKE_GIVEUP — the extension lapses rather than pinning forever"
         );
     }
 }

@@ -1,5 +1,5 @@
 //! The KEM suite matrix's table, generators and fixture: the sibling of
-//! `tests/matrix_support` for the KEM family (rulings 288 and 306).
+//! `tests/matrix_support` for the KEM family.
 //!
 //! A directory module, so cargo does not make it a test target of its own.
 //! It is included by `tests/matrix_kem_768.rs` and `tests/matrix_kem_1024.rs`,
@@ -18,11 +18,11 @@
 //!
 //! **Nothing here reads an expected value back from the code under test.**
 //! Every expectation is a literal of the table below, and the literals are
-//! SPEC.md's (§2.3's message lengths, §3.6's split, §2.4's encapsulation key
-//! lengths), cross-checked in the test against §3.6's near-equal split
-//! formula evaluated here. The protocol name is `concat!("Noise_", pattern,
-//! "_", set, "_", cipher, "_", hash)` over the table's literals (ruling 288
-//! item 9).
+//! the specification's (message lengths, PKT-7; fragment split, HK-2;
+//! encapsulation key lengths, NZ-3), cross-checked in the test against the
+//! near-equal split formula of HK-2 evaluated here. The protocol name is
+//! `concat!("Noise_", pattern, "_", set, "_", cipher, "_", hash)` over the
+//! table's literals.
 //!
 //! # What this tier does not see
 //!
@@ -68,9 +68,9 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 // ══════════════════════════════════════════════════════════════════════
 
 /// One parameter-set row: module ident, hiss type, the Noise name of the
-/// KEM, the encapsulation key length (§2.4), message 1 and message 2 lengths
-/// (§2.3, ruling 288), the `INIT_FRAG` and `RESP_FRAG` datagram lengths in
-/// `frag_index` order (§3.6's table), and the other set (the parameter-set
+/// KEM, the encapsulation key length (NZ-3), message 1 and message 2 lengths
+/// (PKT-7), the `INIT_FRAG` and `RESP_FRAG` datagram lengths in
+/// `frag_index` order (HK-2's table), and the other set (the parameter-set
 /// sibling a file dials each suite from).
 #[macro_export]
 macro_rules! kem_set_row {
@@ -88,7 +88,7 @@ macro_rules! kem_set_row {
     };
 }
 
-/// The KEM pattern axis (ruling 288: pqIK and pqIKpsk1, nothing else).
+/// The KEM pattern axis (pqIK and pqIKpsk1, nothing else).
 #[macro_export]
 macro_rules! kem_pattern_axis {
     ($cb:ident ! ( $($a:tt)* )) => {
@@ -294,13 +294,13 @@ macro_rules! kem_case {
             pub const TESTED: &str = <Id as mk::KemCase>::NAME;
 
             /// The protocol name from the table's literals by the Noise
-            /// naming rule, message 1 and 2 lengths (§2.3), the
-            /// encapsulation key length (§2.4), and the table's datagram
-            /// lengths against §3.6's split evaluated here.
+            /// naming rule, message 1 and 2 lengths (PKT-7), the
+            /// encapsulation key length (NZ-3), and the table's datagram
+            /// lengths against the HK-2 split evaluated here.
             ///
             /// Broken: the psk macro stamping pqIK (name), the sizes of the
-            /// other parameter set, a table row edited out of step with
-            /// §3.6.
+            /// other parameter set, a table row edited out of step with the
+            /// split rule.
             #[test]
             fn pins_name_sizes_and_split() {
                 mk::pins::<Id>();
@@ -309,7 +309,7 @@ macro_rules! kem_case {
             /// Dial, the KEM accept ladder to a `Connection`, the dial
             /// resolving at 0 ns on a perfect fabric, one record each way,
             /// each side holding the other's static; message 1 as
-            /// `INIT_FRAG`s and message 2 as `RESP_FRAG`s of §3.6's
+            /// `INIT_FRAG`s and message 2 as `RESP_FRAG`s of the specified
             /// lengths, in `frag_index` order, and no DH handshake type.
             ///
             /// Broken: a suite that cannot complete with itself; message 1
@@ -355,9 +355,9 @@ macro_rules! kem_case {
                 )*
             }
 
-            /// Same cipher, hash and pattern on the other parameter set:
-            /// no handshake completes (§3.6: the other set's fragments die
-            /// at the length gate).
+            /// Same cipher, hash and pattern on the other parameter set: no
+            /// handshake completes (the other set's fragments die at the
+            /// length gate).
             ///
             /// Broken: a stamp that ignores the parameter set.
             #[tokio::test(start_paused = true)]
@@ -614,25 +614,25 @@ pub fn file_stamps(set: &str, src: &str) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// §3.6, written out — never read from the code under test
+// The fragment split, written out — never read from the code under test
 // ══════════════════════════════════════════════════════════════════════
 
-/// §3.5: `MAX_DATAGRAM`.
+/// `MAX_DATAGRAM` (PKT-1).
 pub const MAX_DATAGRAM: usize = 1200;
-/// §3.6: an `INIT_FRAG`'s header (7) plus mac1 (16).
+/// An `INIT_FRAG`'s header (7) plus mac1 (16).
 pub const INIT_FRAG_OVERHEAD: usize = 23;
-/// §3.6: a `RESP_FRAG`'s header (11) plus mac1 (16).
+/// A `RESP_FRAG`'s header (11) plus mac1 (16).
 pub const RESP_FRAG_OVERHEAD: usize = 27;
-/// §3.1: the packet type bytes.
+/// The packet type bytes (PKT-1).
 pub const PKT_INIT: u8 = 0x01;
 pub const PKT_RESP: u8 = 0x02;
 pub const PKT_DATA: u8 = 0x03;
 pub const PKT_INIT_FRAG: u8 = 0x06;
 pub const PKT_RESP_FRAG: u8 = 0x07;
-/// §3.1: the wire version.
+/// The wire version (PKT-1).
 pub const VERSION: u8 = 0x01;
 
-/// §3.6's split of a message of `len` bytes: the fewest fragments that fit
+/// The split (HK-2) of a message of `len` bytes: the fewest fragments that fit
 /// `MAX_DATAGRAM` with `overhead`, `len mod n` chunks of `⌈len / n⌉` first,
 /// then `⌊len / n⌋`; returned as datagram lengths.
 pub fn split(len: usize, overhead: usize) -> Vec<usize> {
@@ -653,12 +653,12 @@ pub trait KemCase: Identity + Sized + 'static {
     const NAME: &'static str;
     /// The Noise protocol name, from the table's literals.
     const PROTOCOL: &'static str;
-    /// §2.4: the encapsulation key length.
+    /// The encapsulation key length (NZ-3).
     const PK: usize;
-    /// §2.3: message 1 and message 2 lengths.
+    /// Message 1 and message 2 lengths (PKT-7).
     const MSG1: usize;
     const MSG2: usize;
-    /// §3.6: datagram lengths in `frag_index` order.
+    /// Datagram lengths in `frag_index` order (HK-2).
     const FRAG1: &'static [usize];
     const FRAG2: &'static [usize];
 
@@ -702,8 +702,7 @@ pub const PSK: [u8; 32] = [7; 32];
 pub const WRONG_PSK: [u8; 32] = [8; 32];
 pub const NET_SEED: u64 = 0x5111;
 /// How long a refusal is watched: past the dialler's first message-1
-/// retransmission (1 s base plus jitter, ruling 297), so the retry is seen
-/// refused too.
+/// retransmission (1 s base plus jitter), so the retry is seen refused too.
 pub const WINDOW: Duration = Duration::from_secs(2);
 /// A bound that never decides a pass; it turns a wait that would hang the
 /// paused clock into a failure.
@@ -768,12 +767,12 @@ where
     assert_eq!(
         split(I::MSG1, INIT_FRAG_OVERHEAD),
         I::FRAG1,
-        "{name}: the table's INIT_FRAG lengths are §3.6's split"
+        "{name}: the table's INIT_FRAG lengths are the HK-2 split"
     );
     assert_eq!(
         split(I::MSG2, RESP_FRAG_OVERHEAD),
         I::FRAG2,
-        "{name}: the table's RESP_FRAG lengths are §3.6's split"
+        "{name}: the table's RESP_FRAG lengths are the HK-2 split"
     );
 }
 
@@ -984,8 +983,8 @@ where
     );
     // Where it dies. Within a parameter set B decapsulates and message 1
     // fails to open at `read_identity`, `Malformed` with no handle back,
-    // once per attempt (the first and the retry). Across parameter sets
-    // the fragments die at the length gate (§3.6): no intro at all.
+    // once per attempt (the first and the retry). Across parameter sets the
+    // fragments die at the length gate: no intro at all.
     let seen = outcomes.borrow().clone();
     if X::PK == Y::PK {
         assert_eq!(

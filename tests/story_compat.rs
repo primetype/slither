@@ -1,19 +1,15 @@
-//! **Composability — S31, plus ruling 226's adapter convention.**
+//! **Composability: a stream as `AsyncRead` and `AsyncWrite`, plus the
+//! adapter convention for `Stream`s.**
 //!
-//! | Story | What it is |
+//! | Topic | What it is |
 //! |---|---|
-//! | **S31** | a slither stream *is* a byte stream: `tokio::io::copy` into a `BiStream` behind a `BufWriter`, `shutdown()`, the peer reads identical bytes and observes EOF; errors arrive as `io::Error`; a reset is `ConnectionReset`, not a silent truncation; `poll_shutdown` is `finish()` **and then** `acked()`; `flush()` is not delivery. |
-//! | **ruling 226** | every `Result`-carrying `Stream` adapter **never ends** — `Some(Err(ConnectionLost))` for ever, never `None`. |
+//! | **byte stream** | a slither stream *is* a byte stream: `tokio::io::copy` into a `BiStream` behind a `BufWriter`, `shutdown()`, the peer reads identical bytes and observes EOF; errors arrive as `io::Error`; a reset is `ConnectionReset`, not a silent truncation; `poll_shutdown` is `finish()` **and then** `acked()`; `flush()` is not delivery. |
+//! | **adapter convention** | every `Result`-carrying `Stream` adapter **never ends** — `Some(Err(ConnectionLost))` for ever, never `None`. |
 //!
-//! # Authorship (CLAUDE.md working rule 6)
+//! Test names starting `s31_` cover the byte-stream row; names starting
+//! `r226_` cover the adapter convention.
 //!
-//! Written by the **blind test author for slice 8** (Agent B), from
-//! `STORIES.md` §I, `.slices/08-composability/CONTRACT-8.md` and the frozen
-//! handle surface **alone**, while the implementer wrote `src/compat/`
-//! concurrently. Base commit `704a4ae`; `src/compat/` did not exist in that
-//! tree, and no line of it has been read.
-//!
-//! # Working rule 9 — every test names the build it separates
+//! # Every test names the build it separates
 //!
 //! *A bound is only a test if the degenerate case violates it.* Each test
 //! carries a `BROKEN BUILD:` block naming a concrete implementation that
@@ -21,15 +17,15 @@
 //! could be satisfied for free by a collapsed implementation, the assertion
 //! is made from the side that separates them.
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! `tokio::time::timeout` is the observation instrument in both directions:
 //! [`within`] asserts *it resolved*, [`still_pending`] asserts *it had not
 //! resolved by then*. [`settle`] gives both drivers a turn **without
 //! advancing virtual time** — where a timer must fire, `tokio::time::advance`
-//! says so explicitly (ruling 223). There is no `sleep`.
+//! says so explicitly. There is no `sleep`.
 //!
-//! # A note on ordering that bit this suite twice
+//! # A note on ordering
 //!
 //! `open_bi()` / `open_uni()` allocate locally; the **peer learns of a
 //! stream from the first frame carrying it**. So `accept_bi()` cannot be
@@ -51,11 +47,8 @@ use slither::testutil::{FlakyPolicy, Pair, TestRecvStream, addr_a, addr_b, local
 // ══════════════════════════════════════════════════════════════════════
 // FIXTURE
 //
-// `Pair` / `local` / `settle` / `FlakyPolicy` are slice 0+3 harness, used as
-// shipped and named from `CONTRACT-8.md` §10. Everything from `compat/` is
-// called exactly as `CONTRACT-8.md` §2/§3/§4 spells it — if a name below
-// does not compile, the contract and the implementation disagree, and *that
-// is the finding*, not a rename to be made here.
+// `Pair` / `local` / `settle` / `FlakyPolicy` are the shared test harness,
+// used as shipped. Everything from `compat/` is called by its public name.
 // ══════════════════════════════════════════════════════════════════════
 
 /// Virtual-time budget for something that **must** resolve.
@@ -92,8 +85,8 @@ async fn still_pending<F: Future>(fut: Pin<&mut F>) -> bool {
 
 /// Poll `fut` **exactly once**, advancing no virtual time.
 ///
-/// The instrument for "immediately": ruling 56's `poll_flush` and ruling
-/// 57's `poll_shutdown` are both claims about what the *first* poll does,
+/// The instrument for "immediately": `poll_flush` and `poll_shutdown`
+/// are both claims about what the *first* poll does,
 /// and a `timeout` cannot distinguish "Ready at once" from "Ready after the
 /// runtime auto-advanced to the next deadline".
 fn poll_once<F: Future>(fut: Pin<&mut F>) -> Poll<F::Output> {
@@ -101,7 +94,7 @@ fn poll_once<F: Future>(fut: Pin<&mut F>) -> Poll<F::Output> {
     fut.poll(&mut cx)
 }
 
-/// Poll a `Stream` **exactly once** with a no-op waker (`CONTRACT-8.md` §10).
+/// Poll a `Stream` **exactly once** with a no-op waker.
 fn poll_next_once<S>(stream: &mut S) -> Poll<Option<S::Item>>
 where
     S: futures_core::Stream + Unpin,
@@ -129,7 +122,7 @@ fn payload(len: usize) -> Vec<u8> {
 
 /// Compare without dumping 64 KiB into the panic message.
 ///
-/// Length first, content second: **truncation** (the failure S31 names) and
+/// Length first, content second: **truncation** (a silent short read) and
 /// **corruption** are two different bugs that a single `assert_eq!` would
 /// report identically.
 fn assert_same_bytes(got: &[u8], want: &[u8], what: &str) {
@@ -149,9 +142,8 @@ fn assert_same_bytes(got: &[u8], want: &[u8], what: &str) {
 
 /// A 10 %-loss path in both directions, installed **after** establishment.
 ///
-/// After, on purpose: a handshake that has to survive loss is slice 2's
-/// story, and folding it in here would make an S31 red ambiguous between two
-/// slices.
+/// After, on purpose: a handshake that has to survive loss is a separate
+/// story, and folding it in here would make a failure ambiguous.
 fn lossy_both_ways(pair: &Pair) {
     let policy = FlakyPolicy::lossy(0.10);
     pair.a.wire.set_policy(policy.clone());
@@ -159,22 +151,22 @@ fn lossy_both_ways(pair: &Pair) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// S31 — a user can treat a stream as an `AsyncRead`/`AsyncWrite`
+// A stream as an `AsyncRead`/`AsyncWrite`
 // ══════════════════════════════════════════════════════════════════════
 
-/// **S31, acceptance 1 — `copy` a payload in behind a `BufWriter`,
-/// `shutdown()`, and the peer reads identical bytes and observes EOF.**
+/// **`copy` a payload in behind a `BufWriter`, `shutdown()`, and the peer
+/// reads identical bytes and observes EOF.**
 ///
-/// > `tokio::io::copy` a file into a `BiStream` behind a `BufWriter`, then
-/// > `shutdown()`, and the peer reads identical bytes and observes EOF. Over
-/// > `FlakyWire` with loss, on the paused clock.
+/// `tokio::io::copy` a file into a `BiStream` behind a `BufWriter`, then
+/// `shutdown()`; the peer reads identical bytes and observes EOF. Over
+/// `FlakyWire` with loss, on the paused clock.
 ///
-/// The story names `copy` and `BufWriter` specifically, so they are used
-/// rather than approximated: both are the ecosystem code that will actually
-/// meet this surface, and both exercise parts of `AsyncWrite` that a
-/// hand-rolled `write_all` does not — `BufWriter::poll_shutdown` flushes its
-/// own buffer *through* `poll_write` and only then calls the inner
-/// `poll_shutdown`, and `copy` re-polls after partial writes.
+/// `copy` and `BufWriter` are used rather than approximated: both are the
+/// ecosystem code that will actually meet this surface, and both exercise
+/// parts of `AsyncWrite` that a hand-rolled `write_all` does not —
+/// `BufWriter::poll_shutdown` flushes its own buffer *through* `poll_write`
+/// and only then calls the inner `poll_shutdown`, and `copy` re-polls after
+/// partial writes.
 ///
 /// # BROKEN BUILD — what each assertion separates
 ///
@@ -184,9 +176,9 @@ fn lossy_both_ways(pair: &Pair) {
 ///   10 % loss path there is always a gap. Caught by the length half of
 ///   [`assert_same_bytes`], which is asserted before the content half so
 ///   truncation and corruption do not report identically.
-/// * **An `AsyncRead` that never latches EOF** (rulings 121/124 re-done in
-///   `compat/` instead of reused). `read_to_end` never returns; the test
-///   dies in [`within`] rather than hanging the suite.
+/// * **An `AsyncRead` that never latches EOF** (the end-of-stream latch
+///   re-done in `compat/` instead of reused). `read_to_end` never returns;
+///   the test dies in [`within`] rather than hanging the suite.
 /// * **An `AsyncWrite` that returns `Ok(0)` for a non-empty buffer.**
 ///   `tokio::io::copy` translates that into `WriteZero`, so this fails as an
 ///   `io::Error` rather than as a wrong byte count.
@@ -196,8 +188,8 @@ fn lossy_both_ways(pair: &Pair) {
 ///   offset-derived payload, not by the length.
 ///
 /// 64 KiB is below `INITIAL_MAX_STREAM_DATA` (262 144) on purpose: nothing
-/// here may stall on credit. S31 is about the byte-stream shape and S17 is
-/// about flow control, and a test that mixes them cannot say which failed.
+/// here may stall on credit. This test is about the byte-stream shape, not
+/// flow control, and a test that mixes them cannot say which failed.
 #[tokio::test(start_paused = true)]
 async fn s31_copy_through_a_bufwriter_then_shutdown_delivers_identical_bytes_and_eof() {
     local(async {
@@ -242,7 +234,7 @@ async fn s31_copy_through_a_bufwriter_then_shutdown_delivers_identical_bytes_and
                 .expect("a read after EOF is Ok(0), not an error");
             assert_eq!(
                 n, 0,
-                "§16.2 / rulings 121+124: every read after end-of-stream is \
+                "every read after end-of-stream is \
                  `Ok(0)` — a non-sticky build hangs a reader that loops until \
                  it sees EOF twice"
             );
@@ -250,26 +242,26 @@ async fn s31_copy_through_a_bufwriter_then_shutdown_delivers_identical_bytes_and
         };
 
         let ((), got) = tokio::join!(write_side, read_side);
-        assert_same_bytes(&got, &want, "S31 copy round trip");
+        assert_same_bytes(&got, &want, "copy round trip");
     })
     .await;
 }
 
-/// **S31, acceptance 3 (the mechanism) — `poll_shutdown` is `finish()` *and
-/// then* `acked()`, not `finish()` alone.**
+/// **`poll_shutdown` is `finish()` *and then* `acked()`, not `finish()`
+/// alone.**
 ///
-/// > `poll_shutdown` is `finish()` **and then** `acked()` (ruling 57), so
-/// > `copy(…).await; shutdown().await` does not lose its tail.
+/// `poll_shutdown` is `finish()` **and then** `acked()`, so
+/// `copy(…).await; shutdown().await` does not lose its tail.
 ///
 /// # Why this is polled once rather than timed
 ///
-/// `poll_finish` is documented **always `Ready` on the first poll** (§16.7
+/// `poll_finish` is documented **always `Ready` on the first poll** (it
 /// seals synchronously). So under the weak reading — `poll_shutdown =
 /// poll_finish` — shutdown is `Ready` on its **first** poll, always. Under
-/// ruling 57 it cannot be, because `poll_acked` cannot resolve until an
-/// acknowledgement arrives. Blocking `b → a` makes an acknowledgement
-/// *impossible*, which turns "is it Ready on the first poll" into an exact,
-/// draw-independent separator between the two builds.
+/// the correct reading it cannot be, because `poll_acked` cannot resolve
+/// until an acknowledgement arrives. Blocking `b → a` makes an
+/// acknowledgement *impossible*, which turns "is it Ready on the first
+/// poll" into an exact, draw-independent separator between the two builds.
 ///
 /// The path is blocked **before** the write, never after. After a write the
 /// runtime may auto-advance virtual time while `write_all` awaits, an
@@ -283,14 +275,15 @@ async fn s31_copy_through_a_bufwriter_then_shutdown_delivers_identical_bytes_and
 ///
 /// # BROKEN BUILD
 ///
-/// * **`poll_shutdown` = `ready!(poll_finish(cx))` and stop** (ruling 57's
-///   weak reading; `CONTRACT-8.md` §9 item 5). Returns `Ready(Ok(()))` on
+/// * **`poll_shutdown` = `ready!(poll_finish(cx))` and stop** (the
+///   weak reading). Returns `Ready(Ok(()))` on
 ///   the first poll with the data unacknowledged — caught by the `Pending`
 ///   assertion, deterministically.
 /// * **`poll_shutdown` carrying a `shutdown_started: bool`** that skips
 ///   `poll_finish` on re-entry — caught by the second half, which drives the
-///   *same* future to completion after healing. `CONTRACT-8.md` §3.1 forbids
-///   the flag; a build that needs one to survive re-entry fails here.
+///   *same* future to completion after healing. The adapter must not need a
+///   `shutdown_started` flag; a build that needs one to survive re-entry
+///   fails here.
 /// * **A `poll_shutdown` that never completes** once an acknowledgement does
 ///   arrive — caught by [`within`] after the heal.
 #[tokio::test(start_paused = true)]
@@ -320,17 +313,16 @@ async fn s31_poll_shutdown_is_finish_and_then_acked_not_finish_alone() {
             let mut shutdown = pin!(bi.shutdown());
             assert!(
                 poll_once(shutdown.as_mut()).is_pending(),
-                "ruling 57: `poll_shutdown` is `finish()` **and then** \
+                "`poll_shutdown` is `finish()` **and then** \
                  `acked()`. With `b → a` blocked nothing can have been \
                  acknowledged, so `Ready` here is `poll_shutdown` stopping at \
-                 `finish()` — the weak reading that makes S28's silent tail \
+                 `finish()` — the weak reading that makes a silent tail \
                  loss reachable through `AsyncWrite`"
             );
 
             // Heal, and drive the *same* future to completion. Re-entering
             // `poll_shutdown` after a `Pending` must call `poll_finish` again
-            // harmlessly (`CONTRACT-8.md` §3.1: "Do not add a
-            // `shutdown_started: bool`").
+            // harmlessly (the adapter keeps no `shutdown_started: bool`).
             pair.net.heal_path(addr_b(), addr_a());
             within(shutdown, "shutdown after heal")
                 .await
@@ -342,20 +334,19 @@ async fn s31_poll_shutdown_is_finish_and_then_acked_not_finish_alone() {
         within(peer.read_to_end(&mut got), "peer read_to_end")
             .await
             .expect("clean end of stream");
-        assert_same_bytes(&got, &body, "S31 shutdown payload");
+        assert_same_bytes(&got, &body, "shutdown payload");
     })
     .await;
 }
 
-/// **S31, acceptance 3 (the consequence) — `shutdown()` then `close()` loses
-/// no tail, with loss injected.**
+/// **`shutdown()` then `close()` loses no tail, with loss injected.**
 ///
-/// This is S28's guarantee reached through the `AsyncWrite` surface by an
-/// application that never touches `acked()`. §15.2 permits `close()` to drop
-/// stream and recovery state immediately, so a shutdown that resolves before
-/// acknowledgement loses the last unacknowledged packets **at the path's loss
-/// rate, silently** — the defect ruling 47 was written for, and exactly what
-/// an `AsyncWrite` consumer cannot see.
+/// This is the no-lost-tail guarantee of `acked()`, reached through the
+/// `AsyncWrite` surface by an application that never touches `acked()`.
+/// `close()` may drop stream and recovery state immediately, so a shutdown
+/// that resolves before acknowledgement loses the last unacknowledged
+/// packets **at the path's loss rate, silently** — exactly what an
+/// `AsyncWrite` consumer cannot see.
 ///
 /// # BROKEN BUILD
 ///
@@ -404,31 +395,30 @@ async fn s31_shutdown_then_close_does_not_lose_the_tail() {
             within(bi.read_to_end(&mut got), "read_to_end")
                 .await
                 .expect("the tail survived the close");
-            // **[Integrator, ruling 241]** The handle is dropped here, on
-            // purpose: read-to-EOF-then-drop is the canonical client shape,
-            // and it is what found the defect.
+            // The handle is dropped here on purpose: read-to-EOF-then-drop
+            // is the canonical client shape.
             //
             // `SendStream::drop` on a live local end emits
             // `RESET_STREAM(NO_ERROR)`, so this reader resets the send
-            // direction it never used. Ruling 165 latched **every** peer
-            // reset into `peer_resets`, which only the *send* half reads, so
-            // that reset reached the writer inside `shutdown()` and failed
-            // it `Reset(0)` **after the payload had arrived whole**. Ruling
-            // 241 scopes the latch to uni streams, where §9.8's
-            // receiver-emitted reset actually means "the bytes were
-            // discarded". If this test starts failing `Reset(0)` again, that
-            // scoping has regressed — not this fixture.
+            // direction it never used. Latching **every** peer reset into
+            // `peer_resets`, which only the *send* half reads, would deliver
+            // that reset to the writer inside `shutdown()` and fail it
+            // `Reset(0)` **after the payload had arrived whole**. The latch
+            // is scoped to uni streams, where a receiver-emitted reset
+            // actually means "the bytes were discarded". If this test starts
+            // failing `Reset(0)`, that scoping has regressed — not this
+            // fixture.
             got
         };
 
         let ((), got) = tokio::join!(write_side, read_side);
-        assert_same_bytes(&got, &want, "S31 tail after shutdown-then-close");
+        assert_same_bytes(&got, &want, "tail after shutdown-then-close");
     })
     .await;
 }
 
-/// **S31, acceptance 3 (the bound) — `shutdown()` resolves *in error* if the
-/// connection dies first, so it cannot hang past `DEAD_TIMEOUT`.**
+/// **`shutdown()` resolves *in error* if the connection dies first, so it
+/// cannot hang past `DEAD_TIMEOUT`.**
 ///
 /// Both halves are asserted, because either alone passes a wrong build:
 /// *that* it eventually resolves (a `poll_acked` with no death path hangs for
@@ -441,14 +431,14 @@ async fn s31_shutdown_then_close_does_not_lose_the_tail() {
 ///   immediately; caught by [`still_pending`].
 /// * **A `poll_acked` with no connection-death arm** — never resolves;
 ///   caught by [`within`] after the clock is advanced past `DEAD_TIMEOUT`.
-/// * **A death mapped to the wrong `io::ErrorKind`.** `CONTRACT-8.md` §8.2
-///   lifts `ConnectionLost::TimedOut` out to `io::ErrorKind::TimedOut`
+/// * **A death mapped to the wrong `io::ErrorKind`.**
+///   `ConnectionLost::TimedOut` must lift to `io::ErrorKind::TimedOut`
 ///   precisely so a 25 s liveness death does not look like every other death
 ///   to a consumer whose only view is `io::Error`.
 /// * **`io::Error::from(kind)` instead of `io::Error::new(kind, err)`**
-///   (`CONTRACT-8.md` §2, §8.3) — `into_inner()` is `None` and the original
-///   `WriteError` is unrecoverable. Asserted, because that is the difference
-///   between S31's promise being satisfied "in kind but not in detail".
+///   — `into_inner()` is `None` and the original `WriteError` is
+///   unrecoverable. Asserted, because that is the difference between the
+///   promise being satisfied "in kind but not in detail".
 #[tokio::test(start_paused = true)]
 async fn s31_shutdown_resolves_in_error_when_the_connection_dies_first() {
     local(async {
@@ -471,7 +461,7 @@ async fn s31_shutdown_resolves_in_error_when_the_connection_dies_first() {
         let mut shutdown = pin!(bi.shutdown());
         assert!(
             still_pending(shutdown.as_mut()).await,
-            "ruling 57: `shutdown()` waits for acknowledgement — resolving \
+            "`shutdown()` waits for acknowledgement — resolving \
              inside {NOT_BEFORE:?} on a fully blocked path is `poll_finish` \
              alone reporting success"
         );
@@ -486,13 +476,13 @@ async fn s31_shutdown_resolves_in_error_when_the_connection_dies_first() {
         assert_eq!(
             err.kind(),
             std::io::ErrorKind::TimedOut,
-            "CONTRACT-8.md §8.2: `ConnectionLost::TimedOut` maps to \
+            "`ConnectionLost::TimedOut` maps to \
              `io::ErrorKind::TimedOut`, so a liveness death stays \
              distinguishable from every other death"
         );
         let inner = err
             .into_inner()
-            .expect("CONTRACT-8.md §8.3: the original slither error is preserved");
+            .expect("the original slither error is preserved");
         let inner = *inner
             .downcast::<WriteError>()
             .expect("the inner value is the `WriteError` itself");
@@ -505,12 +495,12 @@ async fn s31_shutdown_resolves_in_error_when_the_connection_dies_first() {
     .await;
 }
 
-/// **S31, acceptance 2 — a peer's reset surfaces as `ConnectionReset`, not as
-/// a silent truncation.**
+/// **A peer's reset surfaces as `ConnectionReset`, not as a silent
+/// truncation.**
 ///
-/// > errors arrive as `io::Error`, and a peer's reset surfaces as
-/// > `ConnectionReset` rather than as a silent truncation — the failure mode
-/// > a byte-stream consumer cannot otherwise distinguish from a clean end.
+/// Errors arrive as `io::Error`, and a peer's reset surfaces as
+/// `ConnectionReset` rather than as a silent truncation — the failure mode
+/// a byte-stream consumer cannot otherwise distinguish from a clean end.
 ///
 /// The reset code (`7`) is recovered through `into_inner()`, because it is
 /// **the one piece of information only `AsyncRead` can lose**: an
@@ -521,12 +511,11 @@ async fn s31_shutdown_resolves_in_error_when_the_connection_dies_first() {
 ///
 /// * **`Ready(Err(e))` mapped to `Ready(Ok(()))` with nothing filled.** The
 ///   reader sees EOF and `read_to_end` returns `Ok` with the prefix — the
-///   *silent truncation* the story names by name. Caught by `expect_err`.
+///   *silent truncation*. Caught by `expect_err`.
 /// * **`io::Error::from(io::ErrorKind::ConnectionReset)`** rather than
-///   `io::Error::new(kind, err)` (`CONTRACT-8.md` §2/§8.3). `kind()` is right
-///   and the code is gone; caught by the `into_inner()` half. A test that
-///   asserted only `kind()` would pass this build, which is why both halves
-///   are here.
+///   `io::Error::new(kind, err)`. `kind()` is right and the code is gone;
+///   caught by the `into_inner()` half. A test that asserted only `kind()`
+///   would pass this build, which is why both halves are here.
 /// * **A `From<ReadError>` that maps every variant to one kind** — caught by
 ///   this test's `ConnectionReset` together with the previous test's
 ///   `TimedOut`. Neither alone separates it.
@@ -559,7 +548,7 @@ async fn s31_a_peer_reset_surfaces_as_connection_reset_not_a_silent_truncation()
         let err = within(peer.read_to_end(&mut got), "read_to_end after reset")
             .await
             .expect_err(
-                "S31: a peer's reset must surface as an `io::Error`, not as a \
+                "a peer's reset must surface as an `io::Error`, not as a \
                  clean end of stream — the silent truncation a byte-stream \
                  consumer cannot distinguish from success",
             );
@@ -567,11 +556,11 @@ async fn s31_a_peer_reset_surfaces_as_connection_reset_not_a_silent_truncation()
         assert_eq!(
             err.kind(),
             std::io::ErrorKind::ConnectionReset,
-            "§16.11, ratified: `ReadError::Reset` maps to `ConnectionReset`"
+            "`ReadError::Reset` maps to `ConnectionReset`"
         );
         let inner = err
             .into_inner()
-            .expect("CONTRACT-8.md §8.3: the original `ReadError` is preserved");
+            .expect("the original `ReadError` is preserved");
         let inner = *inner
             .downcast::<ReadError>()
             .expect("the inner value is the `ReadError` itself");
@@ -585,20 +574,19 @@ async fn s31_a_peer_reset_surfaces_as_connection_reset_not_a_silent_truncation()
     .await;
 }
 
-/// **S31, "does not promise" — `flush()` is a no-op and is never delivery
-/// confirmation (ruling 56).**
+/// **`flush()` is a no-op and is never delivery confirmation.**
 ///
-/// > `poll_flush` is a no-op returning `Ready` (ruling 56) — bytes accepted
-/// > by `poll_write` are already in send state, and there is no shell buffer
-/// > to push.
+/// `poll_flush` is a no-op returning `Ready` — bytes accepted by
+/// `poll_write` are already in send state, and there is no shell buffer to
+/// push.
 ///
-/// `CONTRACT-8.md` §3.1 makes this **unconditional**: "`Poll::Ready(Ok(()))`,
-/// unconditionally. Touches nothing — not the cell, not the core, not the
-/// driver." Both words are tested, because each separates a different build:
+/// It returns `Poll::Ready(Ok(()))` **unconditionally** and touches nothing
+/// — not the cell, not the core, not the driver. Both halves are tested,
+/// because each separates a different build:
 ///
 /// 1. **On a fully blocked path** — a `poll_flush` that waited for
-///    acknowledgement (a second, weaker `acked()`, which is what ruling 56
-///    forbids by name) cannot be `Ready` here.
+///    acknowledgement (a second, weaker `acked()`, which is
+///    forbidden) cannot be `Ready` here.
 /// 2. **On a dead connection** — a `poll_flush` that consulted the cell for
 ///    liveness returns `Err` here. "Touches nothing" means it does not.
 ///
@@ -635,9 +623,9 @@ async fn s31_flush_is_a_no_op_and_never_delivery_confirmation() {
             let flush = pin!(bi.flush());
             assert!(
                 matches!(poll_once(flush), Poll::Ready(Ok(()))),
-                "ruling 56: `poll_flush` is a no-op returning `Ready`. Pending \
+                "`poll_flush` is a no-op returning `Ready`. Pending \
                  on a blocked path is `flush` waiting for delivery — the \
-                 second, weaker `acked()` ruling 56 exists to forbid"
+                 second, weaker `acked()`, which is forbidden"
             );
         }
 
@@ -653,7 +641,7 @@ async fn s31_flush_is_a_no_op_and_never_delivery_confirmation() {
             let flush = pin!(bi.flush());
             assert!(
                 matches!(poll_once(flush), Poll::Ready(Ok(()))),
-                "CONTRACT-8.md §3.1: `Ready(Ok(()))` **unconditionally** — \
+                "`Ready(Ok(()))` **unconditionally** — \
                  `poll_flush` touches neither the cell nor the core, so a dead \
                  connection changes nothing about it"
             );
@@ -662,19 +650,18 @@ async fn s31_flush_is_a_no_op_and_never_delivery_confirmation() {
     .await;
 }
 
-/// **S31, the `Ok(Some(0))` / EOF collision — a read into an empty buffer is
-/// not end-of-file (ruling 119).**
+/// **The `Ok(Some(0))` / EOF collision — a read into an empty buffer is not
+/// end-of-file.**
 ///
-/// `CONTRACT-8.md` §3.2 hazard 1: the adapter short-circuits
+/// The hazard: the adapter short-circuits
 /// `buf.remaining() == 0` **itself** and must never hand
-/// `RecvStream::poll_read` an empty slice, because ruling 119 makes an empty
-/// `buf` return `Ok(Some(0))` — documented to mean *park* — and once mapped
+/// `RecvStream::poll_read` an empty slice, because an empty
+/// `buf` returns `Ok(Some(0))` — documented to mean *park* — and once mapped
 /// into a `ReadBuf` that filled nothing it is **indistinguishable from EOF**.
 ///
 /// `Ok(Some(0))` = park and `Ok(None)` = end of stream is the distinction
-/// ruling 119 exists to protect, and blind authors in this project have
-/// guessed it wrong twice (round 18, and slice 4a). This is the surface where
-/// the two collide.
+/// the read API protects, and it is easy to guess wrong. This is the
+/// surface where the two collide.
 ///
 /// # Why the assertion is the *next* read, not this one
 ///
@@ -718,11 +705,11 @@ async fn s31_a_read_into_an_empty_buffer_is_not_end_of_file() {
         // taking a `&mut [u8]`, and method resolution reaches an inherent
         // method before a trait one. Spelled the short way this call resolves
         // to the inherent method and fails as `E0624: method poll_read is
-        // private` — which is what it did here before this comment existed.
+        // private`.
         let r = <TestRecvStream as AsyncRead>::poll_read(Pin::new(&mut recv), &mut cx, &mut rb);
         assert!(
             matches!(r, Poll::Ready(Ok(()))),
-            "CONTRACT-8.md §3.2: `remaining() == 0` is short-circuited to \
+            "`remaining() == 0` is short-circuited to \
              `Ready(Ok(()))` without touching the handle — `Pending` parks the \
              caller on a waker nothing will fire, and `Err` is simply wrong"
         );
@@ -742,20 +729,19 @@ async fn s31_a_read_into_an_empty_buffer_is_not_end_of_file() {
         assert_same_bytes(
             &got,
             &want,
-            "ruling 119: a zero-length read is a park, not an end of stream — \
+            "a zero-length read is a park, not an end of stream — \
              a build that latched EOF here returns nothing",
         );
     })
     .await;
 }
 
-/// **S31 / `CONTRACT-8.md` §3.3 — `poll_shutdown` on a `BiStream` closes the
-/// send half only.**
+/// **`poll_shutdown` on a `BiStream` closes the send half only.**
 ///
-/// > `poll_shutdown` shuts down the send half only. It does not touch,
-/// > abandon or reset the receive half — a half-closed `BiStream` is the
-/// > shape `copy_bidirectional` and every request/response protocol relies
-/// > on.
+/// `poll_shutdown` shuts down the send half only. It does not touch,
+/// abandon or reset the receive half — a half-closed `BiStream` is the
+/// shape `copy_bidirectional` and every request/response protocol relies
+/// on.
 ///
 /// This is also the assertion `BiStream`'s own rustdoc warns is easy to fake:
 /// a build "which implemented `Drop` on `BiStream` and forgot one half *would
@@ -769,8 +755,8 @@ async fn s31_a_read_into_an_empty_buffer_is_not_end_of_file() {
 ///   reset or abandoned and the peer's response never arrives. A build that
 ///   had merely buffered an earlier response cannot pass, because there is no
 ///   earlier response.
-/// * **A `Drop` added to a wrapper around `BiStream`** (`CONTRACT-8.md` §9
-///   item 10) that resets the receive half.
+/// * **A `Drop` added to a wrapper around `BiStream`** that resets the
+///   receive half.
 /// * **`AsyncRead` on `BiStream` delegating to the send half** (or vice
 ///   versa) — a transposition a same-direction test cannot see.
 #[tokio::test(start_paused = true)]
@@ -820,14 +806,14 @@ async fn s31_bistream_shutdown_closes_the_send_half_only() {
         };
 
         let (got_response, got_request) = tokio::join!(client, server);
-        assert_same_bytes(&got_request, &want_request, "S31 half-close request");
-        assert_same_bytes(&got_response, &want_response, "S31 half-close response");
+        assert_same_bytes(&got_request, &want_request, "half-close request");
+        assert_same_bytes(&got_response, &want_response, "half-close response");
     })
     .await;
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// Ruling 226 — the `Result`-carrying adapters never end
+// The `Result`-carrying adapters never end
 // ══════════════════════════════════════════════════════════════════════
 
 /// Assert one adapter parks on a **live** connection with nothing available.
@@ -835,8 +821,8 @@ async fn s31_bistream_shutdown_closes_the_send_half_only() {
 /// This is the half that makes the never-ending assertion mean something.
 /// Without it, an adapter whose `poll_next` were `Ready(Some(Err(lost)))`
 /// unconditionally — one that never delivers anything at all — would satisfy
-/// "it never returns `None`" for free. Working rule 9: assert from the side
-/// that separates.
+/// "it never returns `None`" for free. Assert from the side that
+/// separates.
 macro_rules! assert_pending_while_alive {
     ($adapter:expr, $name:literal) => {{
         let mut s = $adapter;
@@ -850,7 +836,7 @@ macro_rules! assert_pending_while_alive {
     }};
 }
 
-/// Assert one adapter never ends after the connection dies (ruling 226).
+/// Assert one adapter never ends after the connection dies.
 macro_rules! assert_never_ends {
     ($adapter:expr, $name:literal) => {{
         let mut s = $adapter;
@@ -859,18 +845,17 @@ macro_rules! assert_never_ends {
                 Some(Err(e)) => assert!(
                     matches!(e, ConnectionLost::PeerClosed { .. }),
                     "{}: poll {poll} reported {e:?}, not the death that \
-                     actually happened — ruling 226 keeps the **reason**, \
+                     actually happened — the adapter keeps the **reason**, \
                      which is the only thing a consumer draining this stream \
                      ever learns about why it stopped",
                     $name
                 ),
                 None => panic!(
-                    "{}: poll {poll} returned `None`. **Ruling 226**: the \
+                    "{}: poll {poll} returned `None`. The \
                      `Result`-carrying adapters never end — they yield \
                      `Some(Err(ConnectionLost))` for as long as they are \
                      polled. A build that ends discards the death reason, and \
-                     an adapter carrying a `finished` flag is exactly what \
-                     ruling 226 declined",
+                     an adapter carrying a `finished` flag is not allowed",
                     $name
                 ),
                 Some(Ok(_)) => panic!(
@@ -882,19 +867,17 @@ macro_rules! assert_never_ends {
     }};
 }
 
-/// **Ruling 226 — every `Result`-carrying `Stream` adapter yields
+/// **Every `Result`-carrying `Stream` adapter yields
 /// `Some(Err(ConnectionLost))` for ever and never `None`.**
 ///
-/// > After the connection dies they yield `Some(Err(ConnectionLost))` for as
-/// > long as they are polled, never `None`. A bare
-/// > `while let Some(_) = s.next().await` **spins**.
+/// After the connection dies they yield `Some(Err(ConnectionLost))` for as
+/// long as they are polled, never `None`. A bare
+/// `while let Some(_) = s.next().await` **spins**.
 ///
-/// This is ruling 119's class — the convention whose inversion hangs (or
-/// here, spins) a consumer for ever — and `CONTRACT-8.md` §4.2 records that
-/// blind authors have guessed this class wrong twice in this project. It is
-/// asserted for **all five** adapters rather than one, because a "finished"
-/// flag is added per type and a build that got four right and one wrong is
-/// the likely shape.
+/// This is a convention whose inversion hangs (or here, spins) a consumer
+/// for ever, and it is easy to guess wrong. It is asserted for **all five**
+/// adapters rather than one, because a "finished" flag is added per type and
+/// a build that got four right and one wrong is the likely shape.
 ///
 /// Each adapter is polled **three** times after death, not once: the wrong
 /// build is "`Some(Err)` once, then `None`", which a single poll cannot see.
@@ -902,8 +885,8 @@ macro_rules! assert_never_ends {
 /// # BROKEN BUILD
 ///
 /// * **An adapter carrying a `finished: bool`** that yields the error once
-///   and then `None` — `CONTRACT-8.md` §4.2 calls it "the better ergonomics
-///   and the worse fidelity", and ruling 226 declined it. Caught on poll 2.
+///   and then `None` — the better ergonomics and the worse
+///   fidelity. Caught on poll 2.
 /// * **An adapter that ends immediately on death**, discarding the reason
 ///   entirely. Caught on poll 1.
 /// * **An adapter that reports a death other than the one that happened** —
@@ -939,7 +922,7 @@ async fn r226_result_carrying_adapters_never_end_after_the_connection_dies() {
     .await;
 }
 
-/// **The separator for ruling 226 — a live adapter parks rather than
+/// **The separator for the never-ends rule — a live adapter parks rather than
 /// answering.**
 ///
 /// See [`assert_pending_while_alive`]. An adapter that returned
@@ -954,7 +937,7 @@ async fn r226_result_carrying_adapters_never_end_after_the_connection_dies() {
 /// * **An adapter that reports the connection lost while it is alive.**
 /// * **A prefetching adapter** that has already claimed and queued an item:
 ///   it answers `Ready` here where a correct one parks. (The stronger pin on
-///   ruling 58 is in `tests/story_codec.rs`.)
+///   this is in `tests/story_codec.rs`.)
 #[tokio::test(start_paused = true)]
 async fn r226_adapters_park_rather_than_answer_while_the_connection_lives() {
     local(async {

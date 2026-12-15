@@ -1,5 +1,5 @@
 //! **The in-person pairing window — `IKpsk1` driven end to end on a paused
-//! clock.** Ruling 280.
+//! clock.**
 //!
 //! The requirement this exists for: a second, short-lived endpoint on its
 //! own port, two devices on a LAN, one showing a QR that carries the
@@ -10,44 +10,43 @@
 //!    the admission test; and
 //! 3. complete **only** under the key carried out of band.
 //!
-//! # What §2.2 says, quoted, because every assertion below comes from it
+//! # The rules the assertions come from
 //!
-//! > **There are exactly two patterns: `IK` and `IKpsk1`.** … The
-//! > pre-shared key is supplied at the two staged points — the dial and
-//! > §6.1's stage 2 — never held by the endpoint, so a responder selects it
-//! > **using the claimed static it has just paid one `es` for**. …
-//! > Its `psk` token **puts no bytes on the wire**, so §2.3's derivation
-//! > holds for it exactly as written and all four sizes equal the reference
-//! > suite's. Its protocol name is `Noise_IKpsk1_<curve>_<cipher>_<hash>` —
-//! > a different name seeding a different initial handshake hash … And
-//! > **endpoints remain monomorphic per suite**: a psk channel is a
-//! > *separate endpoint*, on its own port.
+//! There are exactly two patterns: `IK` and `IKpsk1`. The pre-shared key is
+//! supplied at the two staged points, the dial and the second stage of the
+//! responder's read, and is never held by the endpoint, so a responder
+//! selects it using the claimed static it has just paid one `es` for. The
+//! `psk` token puts no bytes on the wire, so all four packet sizes equal
+//! the reference suite's. The protocol name is
+//! `Noise_IKpsk1_<curve>_<cipher>_<hash>`, a different name seeding a
+//! different initial handshake hash. Endpoints are monomorphic per suite: a
+//! psk channel is a separate endpoint, on its own port.
 //!
 //! # The degenerate implementation these tests are written against
 //!
-//! Working rule 9: a bound is only a test if the broken version violates
-//! it. An implementation that accepted the PSK argument and **ignored** it
-//! is plain `IK` wearing a different protocol name, and it passes "the
-//! pairing succeeds" and "the sizes match" without trouble.
+//! A bound is only a test if the broken version violates it. An
+//! implementation that accepted the PSK argument and **ignored** it is plain
+//! `IK` wearing a different protocol name, and it passes "the pairing
+//! succeeds" and "the sizes match" without trouble.
 //! [`the_pairing_window_refuses_a_dialler_with_the_wrong_key`] is what it
 //! fails, and [`a_stranger_without_the_key_is_dropped_at_one_dh`] is what
 //! prices the refusal. Both are written from the *responder's* DH counter,
-//! which is the quantity §6.9 actually bounds.
+//! which is the quantity the handshake-cost bound is about.
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! Every test is `#[tokio::test(start_paused = true)]` inside a `LocalSet`
-//! (§16.3's `!Send` actor). `tokio::time::timeout` is the *observation*
+//! (the actor is `!Send`). `tokio::time::timeout` is the *observation*
 //! instrument: on the paused clock an idle runtime jumps to the next armed
 //! timer, so a resolving future costs no virtual time and a stuck one costs
 //! exactly the budget. There is no `sleep` in this file.
 //!
-//! # Ratified values are written as literals (working rule 9, ruling 271)
+//! # Wire values are written as literals
 //!
 //! `INIT_PACKET_LEN` 196 and `RESP_PACKET_LEN` 107 are spelled as values
 //! rather than imported: a test written in terms of the constant drifts
-//! with it and stops pinning it. A drift turns this file red, which per
-//! `CLAUDE.md` is a ruling request and not an expectation to update.
+//! with it and stops pinning it. A drift turns this file red, which means
+//! the wire changed, not that the expectation should be updated.
 
 // ══════════════════════════════════════════════════════════════════════
 // The pairing suite
@@ -81,26 +80,26 @@ use slither::testutil::{CountingIdentity, DhCounter, Network, Tap, local, settle
 
 use pairing::PairingSuite;
 
-// ── ratified values, as literals ──────────────────────────────────────
+// ── wire values, as literals ──────────────────────────────────────
 
-/// §3.5 / CLAUDE.md's wire pins: `INIT_PACKET_LEN` = 196 — **for the psk
-/// pattern too**, which is the assertion, not the import.
+/// Wire pin: `INIT_PACKET_LEN` = 196 — **for the psk pattern too**, which
+/// is the assertion, not the import.
 const INIT_PACKET_LEN: usize = 196;
 
-/// §3.5 / CLAUDE.md's wire pins: `RESP_PACKET_LEN` = 107.
+/// Wire pin: `RESP_PACKET_LEN` = 107.
 const RESP_PACKET_LEN: usize = 107;
 
-/// §3.1: `PKT_HANDSHAKE_INIT` = `0x01`.
+/// `PKT_HANDSHAKE_INIT` = `0x01`.
 const PKT_HANDSHAKE_INIT: u8 = 0x01;
 
-/// §3.1: `PKT_HANDSHAKE_RESP` = `0x02`.
+/// `PKT_HANDSHAKE_RESP` = `0x02`.
 const PKT_HANDSHAKE_RESP: u8 = 0x02;
 
 /// Virtual-time budget for something that must resolve. Costs nothing when
 /// the future resolves; exactly this much virtual time when it does not.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// Application payload, several times §9.1's 1169-byte
+/// Application payload, several times the 1169-byte
 /// `MAX_DATAGRAM_PAYLOAD`, so the stream is packetised, sealed, ACKed and
 /// reassembled rather than fitting in one sealed packet.
 const PAYLOAD_LEN: usize = 8 << 10;
@@ -123,15 +122,16 @@ fn wrong_key() -> Psk {
 
 struct Node {
     ep: Endpoint<Id>,
-    /// §6.1's cumulative DH ladder, endpoint-wide — the quantity §6.9
-    /// bounds, and the one every cost assertion here reads.
+    /// The cumulative DH count, endpoint-wide: the quantity the
+    /// handshake-cost bound is about, and the one every cost assertion here
+    /// reads.
     dhs: DhCounter,
     pk: PublicKeyOf<Id>,
     addr: SocketAddr,
 }
 
 impl Node {
-    /// Must be called inside a `LocalSet` (§16.3: `spawn_local`).
+    /// Must be called inside a `LocalSet` (it uses `spawn_local`).
     fn spawn(net: &Network, seed: u8, addr: SocketAddr) -> Node {
         let id: Id = CountingIdentity::seeded([seed; 32]);
         let dhs = id.counter();
@@ -194,7 +194,11 @@ async fn two_devices_holding_the_qr_key_pair_and_carry_traffic() {
         let device_pk = device.pk;
         let ceremony = async {
             let intro = window.ep.accept().await.expect("the accept queue is open");
-            assert_eq!(intro.source(), device.addr, "§5.6 anchors at the source");
+            assert_eq!(
+                intro.source(),
+                device.addr,
+                "the intro is anchored at the source address"
+            );
 
             // Stage 1 — one `es`, and the claim is on the table.
             let claimed = intro.read_identity().await.expect("read_identity");
@@ -203,11 +207,7 @@ async fn two_devices_holding_the_qr_key_pair_and_carry_traffic() {
                 device_pk.as_ref(),
                 "the claimed static is the dialling device's"
             );
-            assert_eq!(
-                window.dhs.get(),
-                1,
-                "§6.1 row 2: the intro read is exactly one `es`"
-            );
+            assert_eq!(window.dhs.get(), 1, "the intro read is exactly one `es`");
 
             // Stage 2 — the key is chosen HERE, with the peer named. That
             // ordering is the entire reason the pattern is IKpsk1.
@@ -226,7 +226,7 @@ async fn two_devices_holding_the_qr_key_pair_and_carry_traffic() {
         assert_eq!(
             window.dhs.get(),
             4,
-            "§6.1 row 4: admission is the ordinary four DH — a `psk` token \
+            "admission is the ordinary four DH — a `psk` token \
              mixes a key and performs no DH"
         );
 
@@ -255,7 +255,7 @@ async fn two_devices_holding_the_qr_key_pair_and_carry_traffic() {
                 done += etx.write(&got[done..]).await.expect("write");
             }
             // The halves are returned, not dropped. Dropping a
-            // `SendStream` resets the stream (§16.11), which would race
+            // `SendStream` resets the stream, which would race
             // the read-back below and surface as `Reset(0)` — the echo
             // would be indistinguishable from a session that failed.
             (got, etx, erx)
@@ -286,15 +286,15 @@ async fn two_devices_holding_the_qr_key_pair_and_carry_traffic() {
 
         settle().await;
 
-        // ── §2.3 on the wire: the `psk` token costs nothing ───────────
+        // ── on the wire: the `psk` token costs nothing ───────────
         let inits = packets_of(&tap, PKT_HANDSHAKE_INIT);
         assert!(!inits.is_empty(), "no initiation reached the fabric");
         for init in &inits {
             assert_eq!(
                 init.bytes.len(),
                 INIT_PACKET_LEN,
-                "an IKpsk1 init packet is not 196 bytes — §2.3's derivation \
-                 has no psk term, so this is a wire change and needs a ruling"
+                "an IKpsk1 init packet is not 196 bytes — the size \
+                 derivation has no psk term, so this is a wire change"
             );
         }
         let resps = packets_of(&tap, PKT_HANDSHAKE_RESP);
@@ -308,7 +308,7 @@ async fn two_devices_holding_the_qr_key_pair_and_carry_traffic() {
 
 /// **A dialler with the wrong key gets no session**, and the refusal is
 /// [`AuthError::HandshakeFailed`] — the same undetailed verdict a forged
-/// identity gets (§18.1: no oracle).
+/// identity gets (no oracle).
 ///
 /// This is the test the PSK-ignoring implementation fails.
 #[tokio::test(start_paused = true)]
@@ -348,7 +348,7 @@ async fn the_pairing_window_refuses_a_dialler_with_the_wrong_key() {
         assert_eq!(
             window.dhs.get(),
             2,
-            "the refusal costs §6.1's ordinary 2 DH — no more, and no less"
+            "the refusal costs the ordinary 2 DH — no more, and no less"
         );
 
         settle().await;
@@ -357,13 +357,13 @@ async fn the_pairing_window_refuses_a_dialler_with_the_wrong_key() {
 }
 
 /// **A stranger the window has no key for is dropped at one `es`** — the
-/// ruled property, from the responder's side.
+/// property, from the responder's side.
 ///
 /// The application looks at the claimed static, finds nothing enrolled,
-/// and drops the `Claimed`. §6.2 makes that drop a silent reject. The
-/// proving `ss` is never paid: an unauthenticated dialler against a
-/// pairing window costs exactly what §6.9's "application probes identity
-/// then drops" row already prices, and the pattern adds nothing to it.
+/// and drops the `Claimed`. That drop is a silent reject. The proving `ss`
+/// is never paid: an unauthenticated dialler against a pairing window costs
+/// exactly what an application that probes the identity and then drops
+/// already costs, and the pattern adds nothing to it.
 #[tokio::test(start_paused = true)]
 async fn a_stranger_without_the_key_is_dropped_at_one_dh() {
     local(async {
@@ -404,12 +404,12 @@ async fn a_stranger_without_the_key_is_dropped_at_one_dh() {
 
 /// The wire separates the two patterns by **name**, not by length.
 ///
-/// `channel_psk!` over the reference triple derives every §2.3 size equal
+/// `channel_psk!` over the reference triple derives every packet size equal
 /// to `ReferenceSuite`'s and a *different* Noise protocol name. That pair
-/// of facts is what §2.2 rests on: the length gate and mac1 cannot tell the
-/// suites apart, and a crossed packet dies at msg1's first AEAD open having
-/// spent one DH (ruling 279's same-curve sibling case, which an `IKpsk1`
-/// sibling is an instance of).
+/// of facts is what the pattern rests on: the length gate and mac1 cannot
+/// tell the suites apart, and a crossed packet dies at msg1's first AEAD
+/// open having spent one DH (the same-curve sibling case, of which an
+/// `IKpsk1` sibling is an instance).
 #[test]
 fn the_psk_pattern_renames_the_protocol_and_moves_no_wire_byte() {
     use slither::packet::ReferenceSuite;

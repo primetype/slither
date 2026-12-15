@@ -1,14 +1,13 @@
-//! Acceptance tests of the KEM shell surface, the responder's side (slice
-//! S10, rulings 292 and 297): the KEM final staged verb returns a handle
-//! that resolves `Ok(Connection)` at the inbound session's confirmation,
-//! the first record from the initiator that opens under the responder's
-//! receive half and is fresh, or with the never-confirmed error; dropping
-//! it while it waits cancels silently; no `Connection` exists before
-//! confirmation; nothing reached before confirmation is named "proven".
+//! Acceptance tests of the KEM shell surface, the responder's side: the KEM
+//! final staged verb returns a handle that resolves `Ok(Connection)` at the
+//! inbound session's confirmation, the first record from the initiator that
+//! opens under the responder's receive half and is fresh, or with the
+//! never-confirmed error; dropping it while it waits cancels silently; no
+//! `Connection` exists before confirmation; nothing reached before
+//! confirmation is named "proven".
 //!
-//! Written from the slice's contract, blind to the implementation. Each
-//! test carries one fixed name and names, in its doc, the broken build it
-//! exists to turn red. Each scenario runs on both parameter sets (ML-KEM-768
+//! Each test carries one fixed name and names, in its doc, the broken build
+//! it exists to turn red. Each scenario runs on both parameter sets (ML-KEM-768
 //! pqIK and ML-KEM-1024 pqIKpsk1), each on a fresh network and fresh
 //! endpoints.
 //!
@@ -17,9 +16,10 @@
 //! The one-way delay is 50 ms both ways with no jitter, so the measured
 //! timeline is: I dials at `t0`, R answers at 50 ms, R's message 2 reaches
 //! I at 100 ms, I's bare PING reaches R at 150 ms, R's 44 B reply reaches I
-//! at 200 ms. A retransmit carries `§5.5`'s jitter, drawn in nanoseconds,
-//! so an instant that follows a retry is pinned to its millisecond (the
-//! floor of `t - t0` in ms), and one that does not is pinned exactly.
+//! at 200 ms. A retransmit carries the retransmit jitter, drawn in
+//! nanoseconds, so an instant that follows a retry is pinned to its
+//! millisecond (the floor of `t - t0` in ms), and one that does not is pinned
+//! exactly.
 //!
 //! Every send instant is read from a test-local wire wrapper that stamps
 //! each `send_to` before handing it to the `FlakyWire`: the network's tap
@@ -49,7 +49,7 @@ use crate::testutil::kem::{CountingKemIdentity, KemCounter};
 use crate::testutil::{FlakyPolicy, FlakyWire, Network, local, settle};
 
 // ═══════════════════════════════════════════════════════════════════════
-// Literals (contract 5.0 and 5.1, measured)
+// Literals (measured)
 // ═══════════════════════════════════════════════════════════════════════
 
 /// One-way delay, both ways, no jitter.
@@ -71,7 +71,7 @@ const DEFERRED_ACK_LEN: usize = 38;
 /// source (T13).
 const SECOND_REPLY_LEN: usize = 39;
 
-/// Identity seeds and endpoint RNG seeds (contract 5.0). The RNG seed goes
+/// Identity seeds and endpoint RNG seeds. The RNG seed goes
 /// with the address, the identity seed with the role.
 const I_SEED: [u8; 32] = [3; 32];
 const R_SEED: [u8; 32] = [1; 32];
@@ -127,9 +127,9 @@ trait Set: KemHandshake + Sized + 'static {
     const RESP: usize;
     /// Every `RESP_FRAG` of message 2 has this length.
     const RESP_FRAG_LEN: usize;
-    /// The identity seed that loses §6.7's comparison to [`Self::WINNER`]
-    /// (measured: [3; 32] loses to [1; 32] on ML-KEM-768, the reverse on
-    /// ML-KEM-1024).
+    /// The identity seed that loses the simultaneous-open comparison (AD-6)
+    /// to [`Self::WINNER`] (measured: [3; 32] loses to [1; 32] on ML-KEM-768,
+    /// the reverse on ML-KEM-1024).
     const LOSER: [u8; 32];
     const WINNER: [u8; 32];
     /// The PSK the initiator dials under and the responder checks with.
@@ -281,7 +281,7 @@ impl<S: Set> Node<S> {
         self.ep.shell.state.borrow().endpoint.unconfirmed().len()
     }
 
-    /// Ruling 296's bound and lifetime (test hook).
+    /// The bound and lifetime of the unconfirmed table (test hook).
     fn set_unconfirmed_limits(&self, cap: usize, lifetime: Duration) {
         self.ep
             .shell
@@ -1010,7 +1010,7 @@ fn fn_names(source: &str) -> Vec<String> {
 }
 
 /// T6. No name reachable on the KEM ladder asserts that the initiator is
-/// proven (ruling 292 item 3): no code line of the four new files contains
+/// proven: no code line of the four KEM shell files (`NEW_FILES`) contains
 /// "proven" in any case; the check rung's readers are named `claimed_*`;
 /// and `src/shell/kem_accept.rs`, where the handle lives, declares no
 /// function whose name starts with `peer_` or contains `static` (the
@@ -1125,13 +1125,12 @@ async fn t7<S: Set>() {
 // T12
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T12. The re-homed handle (slice S9's walk) resolves with the
-/// candidate's connection. Perfect wire. R checks I's claim at 50 ms and
-/// holds the checked claim; I's retry leaves at 1.019 s and is parked at
-/// R; R answers at retry + 60 ms: exactly 1 decapsulation and 2
-/// encapsulations during `answer()` (the walk's candidate, then message
-/// 2); the handle resolves `Ok` at retry + 160 ms (1.179 s) with I's
-/// static; I's `Connecting` at retry + 210 ms (1.229 s); a payload flows.
+/// T12. The re-homed handle resolves with the candidate's connection. Perfect
+/// wire. R checks I's claim at 50 ms and holds the checked claim; I's retry
+/// leaves at 1.019 s and is parked at R; R answers at retry + 60 ms: exactly 1
+/// decapsulation and 2 encapsulations during `answer()` (the walk's candidate,
+/// then message 2); the handle resolves `Ok` at retry + 160 ms (1.179 s) with
+/// I's static; I's `Connecting` at retry + 210 ms (1.229 s); a payload flows.
 ///
 /// Broken: a handle keyed on anything other than the id the final verb
 /// returned never resolves.
@@ -1217,12 +1216,11 @@ async fn t12<S: Set>() {
 // T13
 // ═══════════════════════════════════════════════════════════════════════
 
-/// T13. Ruling 301's budget end to end. I's PING and its two resends
-/// dropped; R answers at
-/// 50 ms; that PING injected at 300 ms FROM 10.0.0.9:4000: the handle
-/// resolves AT 300 ms with I's static; over 30 s R sends to 10.0.0.9
-/// exactly 44 B then 39 B (83 B, within 3 x 31 B) and nothing to I after
-/// its RESP_FRAGs; before 300 ms R sent nothing sealed.
+/// T13. The amplification budget end to end. I's PING and its two resends
+/// dropped; R answers at 50 ms; that PING injected at 300 ms FROM
+/// 10.0.0.9:4000: the handle resolves AT 300 ms with I's static; over 30 s R
+/// sends to 10.0.0.9 exactly 44 B then 39 B (83 B, within 3 x 31 B) and
+/// nothing to I after its RESP_FRAGs; before 300 ms R sent nothing sealed.
 ///
 /// Broken: a budget credited with message 1's size (R's PTO probes at
 /// +3.072 s and +7.168 s would leave to 10.0.0.9).
@@ -1576,15 +1574,14 @@ fn bare_pub_lines(source: &str) -> Vec<(usize, String)> {
     found
 }
 
-/// The KEM shell surface is exactly the published set (inverted at the
-/// publication slice): the items of the four new files declared with a
-/// bare `pub` are exactly the listed ones (a `pub(crate)` item cannot be
-/// re-exported publicly, and an inherent method on a public type is
-/// reachable wherever the type is); `src/shell/mod.rs` declares
-/// `mod kem_accept;` privately and names it in exactly one re-export;
-/// `src/shell/staged.rs` declares `mod kem;` privately and names it in
-/// exactly one re-export. The existing export fence scans the packet,
-/// identity and test-support modules only.
+/// The KEM shell surface is exactly the published set: the items of the four
+/// KEM shell files (`NEW_FILES`) declared with a bare `pub` are exactly the
+/// listed ones (a `pub(crate)` item cannot be re-exported publicly, and an
+/// inherent method on a public type is reachable wherever the type is);
+/// `src/shell/mod.rs` declares `mod kem_accept;` privately and names it in
+/// exactly one re-export; `src/shell/staged.rs` declares `mod kem;` privately
+/// and names it in exactly one re-export. The existing export fence scans the
+/// packet, identity and test-support modules only.
 ///
 /// Broken: any further KEM shell item made `pub` (every other test, clippy
 /// and rustdoc stay green), or a second re-export of either module.

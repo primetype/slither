@@ -1,11 +1,6 @@
 //! The shared in-crate fixture for the connection core's tests.
 //!
-//! Extracted verbatim from `tests_streams.rs` (slice 4a's blind test
-//! author's file) at slice 5's dispatch, because slice 5's **two** blind
-//! test authors both need it and neither may touch that file — CLAUDE.md
-//! working rule 6. The extraction moved code and changed only visibility;
-//! no assertion and no fixture behaviour was altered, and the lib test
-//! count is unchanged across it.
+//! Shared by several test files so that none of them has to own it.
 //!
 //! - [`Pair`] is **two real `Connection` cores** over a hand-driven wire.
 //! - [`Solo`] is **one core plus a raw hiss half**, so a test can seal a
@@ -26,11 +21,8 @@ use super::*;
 // The integration seam
 // ═══════════════════════════════════════════════════════════════════════
 //
-// `CONTRACT-4a.md` pins these type *names* and their *signatures* but not
-// the modules they live in (§1 names `stream_id.rs` for `StreamId`/`Dir`
-// and leaves `StreamRef`'s home unstated). **If integration has to touch
-// anything in this file, expect it to be these two lines.** Nothing below
-// depends on where they live.
+// These two imports name the modules where `Dir` and `StreamRef` live;
+// nothing below depends on where they live.
 use super::stream_id::Dir;
 use super::streams::StreamRef;
 
@@ -50,21 +42,13 @@ use crate::varint::{self, VarInt};
 type Suite = ReferenceSuite;
 type Id = CountingIdentity<Suite>;
 
-/// **The one signature this file guesses.**
+/// Core-level abandonment of a receive half. Dropping a `RecvStream` handle
+/// is the shell's act, but the state change is the core's.
 ///
-/// Ruling 93 and its amendment require a core-level abandonment of a
-/// receive half — "dropping a `RecvStream`" is 4b's *handle*, but the
-/// state change is 4a's. `CONTRACT-4a.md` §2 lists seven verbs and no
-/// abandonment among them, and ruling 95 counts "eleven sites: the five
-/// verbs, `accept`, `stream_id`, and the four stream-naming `ConnEvent`s"
-/// — a list with the same unstated scope working rule 8 hunts.
-///
-/// Every abandonment test goes through this shim so the whole guess is one
-/// line. `now` is present because the operation emits credit frames
-/// (MAX_DATA, MAX_STREAMS) and every mutating core call takes an instant.
-///
-/// **Reported in `TESTS-4a.md` §5 as the highest-probability compile
-/// break in this file.**
+/// Every abandonment test goes through this shim so the call signature is
+/// written in one place. `now` is present because the operation emits
+/// credit frames (MAX_DATA, MAX_STREAMS) and every mutating core call takes
+/// an instant.
 pub(crate) fn abandon_recv(conn: &mut Connection<Suite>, now: Instant, r: StreamRef) {
     conn.abandon_recv(now, r);
 }
@@ -95,7 +79,7 @@ pub(crate) enum Wire {
         offset: u64,
         data: Vec<u8>,
         fin: bool,
-        /// Whether the frame carried an explicit LEN. `false` is §8.4's
+        /// Whether the frame carried an explicit LEN. `false` is the
         /// extends-to-end form, which must be the packet's final frame.
         had_len: bool,
     },
@@ -106,69 +90,45 @@ pub(crate) enum Wire {
     },
     MaxStreamsBidi(u64),
     MaxStreamsUni(u64),
-    /// §8.4's ACK. Added at slice 5's integration: this decoder was written
-    /// when the core could not emit one, and its fallback arm treated the
-    /// type byte as a slice-boundary violation. That was right in slice 4
-    /// and became a **fixture that had aged out** the moment §12 landed —
-    /// CLAUDE.md working rule 15's residue, and a nastier instance than the
-    /// `Cargo.toml` one, because the tree still *compiles*: nothing fails
-    /// until the tests run, and the panic message accuses the wrong party.
-    /// §8.4's DATAGRAM. Added by the **integrator before slice 6's
-    /// worktrees were cut** (working rule 15): slice 6 emits a frame type
-    /// this decoder did not know, and its fallback arm panics — while the
-    /// tree still *compiles*, so it would fail only when the tests run and
-    /// the message would accuse the implementer. The `Wire::Ack` arm below
-    /// was added at slice 5's integration for exactly the same reason.
+    /// A DATAGRAM frame. Every frame type the core can emit needs an arm
+    /// here: the fallback arm panics, and the tree still *compiles* without
+    /// one, so a missing arm shows only when the tests run.
     Datagram {
         data: Vec<u8>,
         /// `false` ⇒ type `0x30`, no length field: the frame extends to
         /// the end of the plaintext and must be the packet's last. This is
         /// the only form in which a maximum-size (1169-byte) datagram fits
-        /// at all — see ruling 155.
+        /// at all.
         had_len: bool,
     },
+    /// An ACK frame.
     Ack {
         largest: u64,
         ack_delay: u64,
-        /// `(gap, range)` pairs after the first block, in §12.1's
-        /// descending order.
+        /// `(gap, range)` pairs after the first block, in descending
+        /// order.
         ranges: Vec<(u64, u64)>,
         first_range: u64,
     },
-    // ───────────────────────────────────────────────────────────────────
-    // INTEGRATION (slice 7b) — see the header on `path_challenge_frame`
-    // below. Added by the blind **test author**, which `CONTRACT-7b.md` §9
-    // says is the integrator's job. The author added them anyway because
-    // without them every test it was briefed to write panics in
-    // `parse_frames`; the conflict is reported rather than resolved
-    // silently (working rule 3/5). If the integrator has an equivalent from
-    // the other side, keep one.
-    // ───────────────────────────────────────────────────────────────────
-    /// §8.4's `0x1a` PATH_CHALLENGE — eight opaque bytes, no length
-    /// prefix. **[ruling 208]**
+    /// The `0x1a` PATH_CHALLENGE — eight opaque bytes, no length prefix.
     PathChallenge([u8; 8]),
-    /// §8.4's `0x1b` PATH_RESPONSE — the same eight bytes, echoed.
-    /// **[ruling 208]**
+    /// The `0x1b` PATH_RESPONSE — the same eight bytes, echoed.
     PathResponse([u8; 8]),
 }
 
-/// §8.3's `0x1a`, as a literal rather than `constants::FRAME_PATH_CHALLENGE`.
+/// The `0x1a` frame type, as a literal rather than
+/// `constants::FRAME_PATH_CHALLENGE`.
 ///
-/// **This is deliberate and it is this file's own stated philosophy**: the
-/// `Wire` enum exists because "a codec that agrees with itself about a
-/// private type and writes the wrong bytes must fail here". Decoding with
-/// the crate's own constant is exactly that self-agreement — an
-/// implementer who wrote `0x2a` would have a decoder that matched it and a
-/// green test run. The literal is the ratified code point (ruling 208,
-/// SPEC.md §8.3:3267) and `tests/spec_constants.rs` pins the crate
-/// constant to the same value from the other side.
-///
-/// It has a second, practical virtue: it lets this fixture compile before
-/// the implementer's `constants.rs` lands, so `testfix.rs` is never the
-/// reason the tree is red.
+/// **This is deliberate**: the `Wire` enum exists because "a codec that
+/// agrees with itself about a private type and writes the wrong bytes must
+/// fail here". Decoding with the crate's own constant is exactly that
+/// self-agreement — an implementation that wrote `0x2a` would have a decoder
+/// that matched it and a green test run. The literal is the specified code
+/// point and `tests/spec_constants.rs` pins the crate constant to the same
+/// value from the other side.
 pub(crate) const WIRE_PATH_CHALLENGE: u64 = 0x1a;
 
-/// §8.3's `0x1b`. See [`WIRE_PATH_CHALLENGE`].
+/// The `0x1b` frame type. See [`WIRE_PATH_CHALLENGE`].
 pub(crate) const WIRE_PATH_RESPONSE: u64 = 0x1b;
 
 /// Pull one varint, advancing the cursor. Panics on truncation — a
@@ -179,19 +139,11 @@ pub(crate) fn take_varint(buf: &[u8], at: &mut usize) -> u64 {
     u64::from(v)
 }
 
-/// Decode a whole plaintext frame stream (§8.3).
+/// Decode a whole plaintext frame stream.
 ///
 /// Panics, with the offending type byte named, on a frame type **this
 /// fixture does not yet decode** — a signal to extend the match below, not
 /// a claim about what the core may emit.
-///
-/// **[corrected 2026/08/18 — ruling 264]** *This read "a frame type slice 4
-/// cannot legitimately emit … a core emitting an ACK in slice 4 has crossed
-/// the slice boundary", which the function's own body refutes: the `ACK`
-/// arm below decodes one. It is the fourth instance of the aged-out-decoder
-/// problem the comment two arms further down already names — after `Ack`
-/// (slice 5), `Datagram` (slice 6) and the path frames (slice 7b) — and the
-/// only one that had reached the doc comment.*
 pub(crate) fn parse_frames(pt: &[u8]) -> Vec<Wire> {
     let mut out = Vec::new();
     let mut at = 0usize;
@@ -283,21 +235,19 @@ pub(crate) fn parse_frames(pt: &[u8]) -> Vec<Wire> {
                     first_range,
                 });
             }
-            // **[ruling 208, slice 7b]** The third instance of this file's
-            // own aged-out-decoder problem, after `Ack` (slice 5) and
-            // `Datagram` (slice 6). Both path frames are fixed width: eight
-            // opaque bytes, no varint and no length prefix (§8.4:3435).
+            // Both path frames are fixed width: eight opaque bytes, no
+            // varint and no length prefix.
             //
-            // The bounds check is an assertion, not leniency: §8.4 makes
-            // "fewer than 8 bytes remain" the *only* structural error either
-            // frame has, so a core that emitted a truncated one has produced
+            // The bounds check is an assertion, not leniency: "fewer than 8
+            // bytes remain" is the *only* structural error either frame
+            // has, so a core that emitted a truncated one has produced
             // a packet its peer must kill the connection over, and this
             // fixture must say so rather than index out of bounds.
             t if t == WIRE_PATH_CHALLENGE || t == WIRE_PATH_RESPONSE => {
                 assert!(
                     pt.len() - at >= 8,
-                    "§8.4: a path frame carries exactly 8 opaque bytes; the \
-                     core emitted {} — that is §8.2's structural class and \
+                    "a path frame carries exactly 8 opaque bytes; the \
+                     core emitted {} — that is a structural error and \
                      the peer would CLOSE on it",
                     pt.len() - at,
                 );
@@ -311,10 +261,10 @@ pub(crate) fn parse_frames(pt: &[u8]) -> Vec<Wire> {
                 }
             }
             other => panic!(
-                "the core emitted frame type {other:#x}, which §8.3 does not \
-                 place in any slice built so far — if this is a frame a new \
-                 slice legitimately emits, this decoder has aged out and the \
-                 arm belongs here (working rule 15), not in the caller"
+                "the core emitted frame type {other:#x}, which this decoder \
+                 does not know — if this is a frame the core legitimately \
+                 emits, this decoder has aged out and the arm belongs here, \
+                 not in the caller"
             ),
         }
     }
@@ -367,18 +317,9 @@ pub(crate) fn max_data_frame(max: u64) -> Vec<u8> {
     f
 }
 
-// ── INTEGRATION (slice 7b): ruling 208's two raw frame builders ────────
-//
-// `CONTRACT-7b.md` §9's table marks `path_challenge_frame` **integrator-
-// owned**. The blind test author's brief instead grants it `testfix.rs`
-// exclusively and tells it to add the helpers it needs. Those two
-// instructions cannot both be followed, so the author followed the one
-// that produces working tests and **reported the conflict** rather than
-// picking silently (working rules 3 and 5). Nothing here depends on the
-// implementer's types, so it compiles standalone; if the integrator holds
-// an equivalent, keep one copy.
+// ── raw path frame builders ─────────────────────────────────────────────
 
-/// §8.4's `0x1a` PATH_CHALLENGE, as raw plaintext bytes.
+/// The `0x1a` PATH_CHALLENGE, as raw plaintext bytes.
 ///
 /// Nine bytes, fixed: one type byte (the code is < 64, so its varint is
 /// one byte) and eight opaque bytes with no length prefix.
@@ -389,7 +330,7 @@ pub(crate) fn path_challenge_frame(v: [u8; 8]) -> Vec<u8> {
     f
 }
 
-/// §8.4's `0x1b` PATH_RESPONSE, as raw plaintext bytes.
+/// The `0x1b` PATH_RESPONSE, as raw plaintext bytes.
 pub(crate) fn path_response_frame(v: [u8; 8]) -> Vec<u8> {
     let mut f = Vec::new();
     put(&mut f, WIRE_PATH_RESPONSE);
@@ -397,13 +338,13 @@ pub(crate) fn path_response_frame(v: [u8; 8]) -> Vec<u8> {
     f
 }
 
-/// A path frame with a **deliberately wrong body length**, for §8.4's one
-/// structural error and for slice 1's one-sided-boundary trap.
+/// A path frame with a **deliberately wrong body length**, for the one
+/// structural error a path frame has and for boundary tests on both sides.
 ///
 /// `body` is written verbatim after the type byte, so `len != 8` produces
-/// exactly the malformed frame §8.4 names: *"fewer than 8 bytes remain in
-/// the plaintext after the type byte"* is the **only** structural error
-/// either frame has.
+/// exactly the malformed frame: fewer than 8 bytes remaining in the
+/// plaintext after the type byte is the **only** structural error either
+/// frame has.
 ///
 /// **Why this exists rather than a `Vec<u8>` literal in the test**: the
 /// nine-byte encoding is the thing under test, so a test that hand-rolls
@@ -429,10 +370,10 @@ pub(crate) fn max_streams_bidi_frame(max: u64) -> Vec<u8> {
     f
 }
 
-// ── §9.1 ids, computed here rather than through the implementation ─────
+// ── stream ids, computed here rather than through the implementation ──
 
-/// §9.1's encoding, written out so a swapped bit is a test failure and not
-/// a shared mistake: `index << 2 | dir_bit << 1 | opener_bit`, where
+/// The stream id encoding, written out so a swapped bit is a test failure
+/// and not a shared mistake: `index << 2 | dir_bit << 1 | opener_bit`, where
 /// `0x01` is 0 for the connection **initiator** and `0x02` is 0 for
 /// **bidirectional**.
 pub(crate) fn raw_id(index: u64, dir: Dir, opened_by_initiator: bool) -> u64 {
@@ -469,10 +410,7 @@ pub(crate) fn t0() -> Instant {
 
 /// One complete IK handshake into **two** `EstablishedSession`s.
 ///
-/// `CONTRACT-4a.md` §6 is explicit that no two-core fixture exists and
-/// that whoever needs one writes it inside their own file; this is a copy
-/// of `tests.rs:345`'s body with both halves kept rather than one wrapped
-/// in a raw `Peer`.
+/// Both halves are kept, rather than one being wrapped in a raw `Peer`.
 pub(crate) fn handshake_pair() -> (EstablishedSession<Suite>, EstablishedSession<Suite>) {
     let epoch = NonZeroU64::new(REKEY_EPOCH_MSGS).expect("REKEY_EPOCH_MSGS is nonzero");
 
@@ -530,8 +468,8 @@ pub(crate) fn handshake_pair() -> (EstablishedSession<Suite>, EstablishedSession
 
 /// Everything one `poll_output()` loop produced, plus its deadline.
 ///
-/// A `Vec` rather than a match-one-at-a-time loop because §16.4 makes
-/// **generation order** normative.
+/// A `Vec` rather than a match-one-at-a-time loop because the core's
+/// **generation order** of outputs is part of its contract.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Drained {
     pub(crate) outs: Vec<ConnOutput>,
@@ -549,8 +487,8 @@ impl Drained {
             .collect()
     }
 
-    /// How many events satisfy `f`. Count assertions are how ruling 99 is
-    /// pinned: "six events", not "an event".
+    /// How many events satisfy `f`. Count assertions pin exact event
+    /// counts: "six events", not "an event".
     pub(crate) fn count_events(&self, f: impl Fn(&ConnEvent) -> bool) -> usize {
         self.outs
             .iter()
@@ -581,7 +519,7 @@ pub(crate) fn drain(conn: &mut Connection<Suite>) -> Drained {
             other => d.outs.push(other),
         }
     }
-    panic!("poll_output() did not reach the terminal Timeout (§16.4)");
+    panic!("poll_output() did not reach the terminal Timeout");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -590,16 +528,16 @@ pub(crate) fn drain(conn: &mut Connection<Suite>) -> Drained {
 
 /// Two real `Connection` cores and the wire between them.
 ///
-/// `a` is the connection **initiator** (§9.1's opener bit 0), `b` the
-/// acceptor. Both are created by `connecting()` and installed through
+/// `a` is the connection **initiator** (opener bit 0), `b` the acceptor.
+/// Both are created by `connecting()` and installed through
 /// `handle_endpoint_event`, so neither can distinguish itself by its
-/// constructor — which is exactly the state ruling 106 says parity must
+/// constructor — which is exactly the state stream-id parity has to
 /// survive.
 pub(crate) struct Pair {
     pub(crate) a: Connection<Suite>,
     pub(crate) b: Connection<Suite>,
     /// Datagrams A produced that have not been handed to B, and vice
-    /// versa. Held so a test can withhold one stream's packets (§11.2).
+    /// versa. Held so a test can withhold one stream's packets.
     pub(crate) a_to_b: Vec<Vec<u8>>,
     pub(crate) b_to_a: Vec<Vec<u8>>,
 }
@@ -639,7 +577,7 @@ impl Pair {
         p
     }
 
-    /// Both cores created but **neither installed** — §16.9's early-send
+    /// Both cores created but **neither installed** — the early-send
     /// state.
     pub(crate) fn unestablished() -> Self {
         Self {
@@ -693,20 +631,20 @@ impl Pair {
     }
 
     /// [`flush_a_to_b`](Pair::flush_a_to_b) with an explicit source
-    /// address — **the core-level way to drive §7.3's roaming**.
+    /// address — **the core-level way to drive roaming**.
     ///
-    /// **[ruling 180]** A roam is *"an authenticated, fresh, window-marked
-    /// Data packet whose source differs from the session's current
-    /// endpoint"*. At the core there is no socket, so the source is simply
-    /// the address handed to `handle_datagram`: passing a different one
-    /// **is** the peer having moved. `FlakyWire::rebind` is the shell-level
-    /// counterpart; this is the sans-io one, and it is the cheaper of the
-    /// two for pinning what the core does.
+    /// A roam is an authenticated, fresh, window-marked Data packet whose
+    /// source differs from the session's current endpoint. At the core there
+    /// is no socket, so the source is simply the address handed to
+    /// `handle_datagram`: passing a different one **is** the peer having
+    /// moved. `FlakyWire::rebind` is the shell-level counterpart; this is the
+    /// sans-io one, and it is the cheaper of the two for pinning what the core
+    /// does.
     ///
     /// The packets are genuine — sealed by A, so authenticated and
-    /// window-fresh. That matters: §7.2 refuses to roam on anything
-    /// replayed, so a roam test built by replaying captured bytes from a
-    /// new address pins the *rejection*, not the roam.
+    /// window-fresh. That matters: a replayed packet never causes a roam, so a
+    /// roam test built by replaying captured bytes from a new address pins the
+    /// *rejection*, not the roam.
     pub(crate) fn flush_a_to_b_from(&mut self, now: Instant, src: SocketAddr) -> Drained {
         let queued = std::mem::take(&mut self.a_to_b);
         let mut all = Drained::default();
@@ -744,14 +682,13 @@ impl Pair {
     }
 
     /// [`pump`](Pair::pump) with explicit source addresses for each
-    /// direction — **the fixture gap slice 7 hit twice, added by slice 7b's
-    /// blind test author.**
+    /// direction.
     ///
     /// # Why this is needed and `pump` is not enough
     ///
-    /// Before this, `Pair` could not express *"advance one side's timers
-    /// **and** deliver from a chosen address"*. The two halves lived in
-    /// different methods and neither did the other's job:
+    /// `Pair` must express *"advance one side's timers **and** deliver from
+    /// a chosen address"*. The two halves live in different methods and
+    /// neither does the other's job:
     ///
     /// - [`pump`](Pair::pump) drives `handle_timeout` on both cores, but
     ///   hard-codes [`a_addr`]/[`b_addr`] through
@@ -759,16 +696,15 @@ impl Pair {
     ///   packets arrive from the address it has already left.
     /// - [`flush_a_to_b_from`](Pair::flush_a_to_b_from) sets the address
     ///   but never calls `handle_timeout`, so nothing that is owed *by a
-    ///   timer* — a keepalive, a PTO probe, a re-offered `PATH_CHALLENGE`
-    ///   (§8.7's standing obligation) — is ever built.
+    ///   timer* — a keepalive, a PTO probe, a re-offered `PATH_CHALLENGE` —
+    ///   is ever built.
     ///
-    /// §7.3's whole subject is a connection that has roamed and is under a
-    /// budget, and every interesting thing it does after the roam is timer
-    /// driven. Two false reds in slice 7 came from that gap: a test roams
-    /// A to `c_addr`, calls `pump`, and the core it is testing sees a
-    /// *second* roam back to `a_addr` on the next packet — so the budget
-    /// re-arms, a fresh challenge is drawn, and the assertion fails for a
-    /// reason the test never intended to exercise.
+    /// A connection that has roamed is under an amplification budget, and
+    /// every interesting thing it does after the roam is timer driven. Without
+    /// this method a test roams A to `c_addr`, calls `pump`, and the core it
+    /// is testing sees a *second* roam back to `a_addr` on the next packet —
+    /// so the budget re-arms, a fresh challenge is drawn, and the assertion
+    /// fails for a reason the test never intended to exercise.
     ///
     /// `a_src` is where **A's** packets appear to come from, as seen by B;
     /// `b_src` likewise for B's, as seen by A.
@@ -803,15 +739,12 @@ impl Pair {
 
     /// One round of [`pump_from`](Pair::pump_from), never more.
     ///
-    /// **`pump_from` loops to quiescence, which is wrong for anything this
-    /// slice asserts about *ordering*.** §7.3's priority list and §8.5's
-    /// packing order are statements about **one pass** of the send pump: a
-    /// fixture that runs the pump to a fixed point observes the union of
-    /// every pass and can no longer see which output a scarce budget
-    /// admitted *first*. Ruling 212(c) was exactly such a statement (its
-    /// rank half reversed by ruling 215; ruling 250's coalescing is
-    /// per-pass in the same way), and none of them is assertable through
-    /// `pump_from`.
+    /// **`pump_from` loops to quiescence, which is wrong for anything that
+    /// asserts about *ordering*.** The send priority list and the packing
+    /// order are statements about **one pass** of the send pump: a fixture
+    /// that runs the pump to a fixed point observes the union of every pass
+    /// and can no longer see which output a scarce budget admitted *first*.
+    /// Per-pass coalescing is likewise not assertable through `pump_from`.
     ///
     /// Returns `(A's outputs, B's outputs)` from the single round.
     pub(crate) fn step_from(
@@ -867,7 +800,7 @@ pub(crate) fn write_all(
 /// Write until `write` first reports blocked, returning the byte count at
 /// which it blocked.
 ///
-/// **The byte count is the assertion** (§11.4): "it blocks eventually" is
+/// **The byte count is the assertion**: "it blocks eventually" is
 /// true of a build that grants nothing and of a build that grants
 /// everything on a different schedule.
 pub(crate) fn write_until_blocked(conn: &mut Connection<Suite>, now: Instant, r: StreamRef) -> u64 {
@@ -903,31 +836,24 @@ pub(crate) fn read_available(
 
 /// Hand the core an `Instant` without asking it to do anything else.
 ///
-/// **Why this exists, and why it is a reported finding.** `read()` is a
-/// mutating call — it drains the contiguous prefix — and §10.3 makes
-/// *consumption* the thing that advances credit, so a read can cross the
-/// re-grant trigger and owe a MAX_STREAM_DATA or MAX_DATA. Sealing that
-/// frame needs an instant (§7.4 marks `last_send` on every seal), and
-/// `CONTRACT-4a.md` gives `read()` **no `now`** — against `CLAUDE.md`'s
-/// invariant that `now` is an argument on *every* mutating call. A core
-/// must therefore either defer the seal to the next call carrying an
-/// instant or cache the last one it saw.
+/// A read that crosses the re-grant trigger owes a MAX_STREAM_DATA or
+/// MAX_DATA, because *consumption* is what advances credit. `read()` takes
+/// an instant and pumps, so the frame is sealed in that call.
 ///
-/// Every test here that expects a credit frame **after a read** hands the
-/// core an instant through this first, so it holds under either design
-/// rather than passing vacuously under one of them. Recorded in
-/// `TESTS-4a.md` §5.
+/// Tests that expect a credit frame **after a read** still hand the core an
+/// instant through this first, so they hold even for a core that defers the
+/// seal to the next call carrying an instant, rather than passing vacuously
+/// under one of the two designs.
 pub(crate) fn tick(conn: &mut Connection<Suite>, now: Instant) {
     conn.handle_timeout(now);
 }
 
 /// Claim every currently-claimable stream in `dir`, sorted by wire id.
 ///
-/// Deliberately **not** assuming a claim order: §16.4 says `accept(dir)`
-/// returns one stream per call and never says in which order, and ruling
-/// 99 only fixes the event *count*. Sorting asserts the claimable **set**,
-/// which is the property the spec states. (Reported in `TESTS-4a.md` as an
-/// unstated scope.)
+/// Deliberately **not** assuming a claim order: `accept(dir)` returns one
+/// stream per call and promises no order, and only the event *count* is
+/// fixed. Sorting asserts the claimable **set**, which is the property the
+/// API states.
 pub(crate) fn accept_all(conn: &mut Connection<Suite>, dir: Dir) -> Vec<(u64, StreamRef)> {
     let mut out = Vec::new();
     while let Some(r) = conn.accept(dir) {
@@ -1003,7 +929,7 @@ impl Solo {
     }
 
     /// Deliver many small frames, packing as many as fit into each
-    /// plaintext (§8.6). Used where the *count* of frames is the point
+    /// plaintext. Used where the *count* of frames is the point
     /// and one packet each would be a thousand AEAD operations.
     pub(crate) fn deliver_packed(&mut self, now: Instant, frames: &[Vec<u8>]) -> Drained {
         let mut all = Drained::default();
@@ -1059,12 +985,12 @@ impl RawPeer {
 
     pub(crate) fn open_dgram(&mut self, dgram: &[u8]) -> Vec<u8> {
         let (header, body) = dgram.split_at(DATA_HEADER_LEN);
-        assert_eq!(header[0], PKT_DATA, "§3.4 packet type");
-        assert_eq!(header[1], VERSION, "§3.4 version");
+        assert_eq!(header[0], PKT_DATA, "packet type");
+        assert_eq!(header[1], VERSION, "version");
         assert_eq!(
             u32::from_le_bytes(header[2..6].try_into().unwrap()),
             self.our_index,
-            "§3.4 receiver_index routes to the peer"
+            "receiver_index routes to the peer"
         );
         let counter = u64::from_le_bytes(header[6..14].try_into().unwrap());
         let mut out = vec![0u8; body.len()];
@@ -1090,8 +1016,8 @@ pub(crate) fn data_header(receiver_index: u32, counter: u64) -> Vec<u8> {
 ///
 /// The core under test is the **responder**, so the raw peer is the
 /// connection initiator: peer-opened streams carry opener bit 0, and the
-/// core's own uni space is `index << 2 | 0x03` — the space §8.4 says the
-/// peer may never send STREAM on, which is ruling 97's subject.
+/// core's own uni space is `index << 2 | 0x03` — the space the peer may
+/// never send STREAM on.
 pub(crate) struct Solo {
     pub(crate) conn: Connection<Suite>,
     pub(crate) peer: RawPeer,
@@ -1101,10 +1027,9 @@ impl Solo {
     /// A core that has **not** yet been installed, with the two halves of
     /// the session that will install it.
     ///
-    /// §16.9 makes such a core writable and nothing it writes can be
-    /// sealed until the session exists, so writes to two streams both stay
-    /// pending — which is the only way slice 4 can put two streams into
-    /// one fill pass (ruling 114).
+    /// Such a core is writable and nothing it writes can be sealed until
+    /// the session exists, so writes to two streams both stay pending —
+    /// which is the only way to put two streams into one fill pass.
     pub(crate) fn connecting() -> (
         Connection<Suite>,
         EstablishedSession<Suite>,
@@ -1126,17 +1051,16 @@ impl Solo {
         Self::installed_with(now, false)
     }
 
-    /// [`installed_at`](Solo::installed_at) with §7.3's budget **armed**,
-    /// as an endpoint anchoring at a msg1 source installs it (ruling 200).
+    /// [`installed_at`](Solo::installed_at) with the amplification budget
+    /// **armed**, as an endpoint anchoring at a msg1 source installs it.
     ///
     /// The plain constructor installs a `Role::Responder` core with the
     /// budget **validated**, which is a synthesis no production path
     /// produces — a real responder is always msg1-anchored. It stays the
-    /// default because every pre-slice-7 core test uses it to drive
-    /// multi-packet flows, and a 588-byte cap would throttle them for a
-    /// reason their subject has nothing to do with. Ruling 200 keeps the
-    /// choice explicit rather than inferring it from the role, exactly so
-    /// that this fixture can make it.
+    /// default because many core tests use it to drive multi-packet flows,
+    /// and a 588-byte cap would throttle them for a reason their subject
+    /// has nothing to do with. The choice is explicit rather than inferred
+    /// from the role, exactly so that this fixture can make it.
     pub(crate) fn installed_from_msg1_at(now: Instant) -> Self {
         Self::installed_with(now, true)
     }
@@ -1165,16 +1089,16 @@ impl Solo {
     }
 
     /// [`deliver`](Solo::deliver) from an explicit source address — the
-    /// one-sided way to roam the connection under test (§7.3).
+    /// one-sided way to roam the connection under test.
     ///
-    /// **[ruling 180]** The packet is sealed by the real peer session, so
-    /// it is authenticated and window-fresh; only its *source* differs.
-    /// That is exactly §7.3's predicate, and it is the whole of a roam at
-    /// core level.
+    /// The packet is sealed by the real peer session, so it is
+    /// authenticated and window-fresh; only its *source* differs. That is
+    /// exactly the roam predicate, and it is the whole of a roam at core
+    /// level.
     ///
     /// Note what this does **not** do: it does not re-home anything by
-    /// itself if the frames fail to authenticate, and §7.2 rejects a
-    /// replay outright. A test that roams by re-sending bytes the tap
+    /// itself if the frames fail to authenticate, and a replay is rejected
+    /// outright. A test that roams by re-sending bytes the tap
     /// already saw pins the replay window, not the roam.
     pub(crate) fn deliver_from(&mut self, now: Instant, src: SocketAddr, frames: &[u8]) -> Drained {
         let dgram = self.peer.seal(frames);
@@ -1187,7 +1111,7 @@ impl Solo {
         self.packets(d).into_iter().flatten().collect()
     }
 
-    /// The same, kept **per packet** — §8.5's packing rules are
+    /// The same, kept **per packet** — the packing rules are
     /// statements about one packet and are unassertable once flattened.
     pub(crate) fn packets(&mut self, d: &Drained) -> Vec<Vec<Wire>> {
         d.transmits()
@@ -1211,14 +1135,14 @@ impl Solo {
     }
 
     /// A stream **we** opened in our own uni space — the peer may never
-    /// send STREAM or RESET_STREAM on it (§8.4).
+    /// send STREAM or RESET_STREAM on it.
     pub(crate) fn our_uni(index: u64) -> u64 {
         raw_id(index, Dir::Uni, false)
     }
 }
 
 /// A payload whose every byte is a function of its offset, so an
-/// off-by-`n` shift is visible and a `0xAA`-fill is not (§11.1).
+/// off-by-`n` shift is visible and a `0xAA`-fill is not.
 pub(crate) fn ramp(offset: usize, len: usize) -> Vec<u8> {
     (offset..offset + len).map(|i| (i % 251) as u8).collect()
 }
@@ -1233,7 +1157,7 @@ pub(crate) fn assert_violation(d: &Drained, frames: &[Wire], code: u64) {
     assert_eq!(
         d.closed(),
         Some(ConnectionLost::ProtocolViolation { code }),
-        "§8.2: the violation surfaces as ProtocolViolation with its code"
+        "the violation surfaces as ProtocolViolation with its code"
     );
     let closes: Vec<u64> = frames
         .iter()
@@ -1245,7 +1169,7 @@ pub(crate) fn assert_violation(d: &Drained, frames: &[Wire], code: u64) {
     assert_eq!(
         closes,
         vec![code],
-        "§8.2: exactly one CLOSE, carrying the same code the peer reads"
+        "exactly one CLOSE, carrying the same code the peer reads"
     );
 }
 

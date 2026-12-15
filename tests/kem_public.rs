@@ -5,9 +5,8 @@
 //! own over a provider that is not `Send`), dials with the existing verbs
 //! and accepts through the KEM ladder to a `Connection`.
 //!
-//! Written from the slice's acceptance contract, apart from the code it
-//! tests. Every expected value and instant is a literal; each test's doc
-//! names the broken build it exists to turn red.
+//! Every expected value and instant is a literal; each test's doc names the
+//! broken build it exists to turn red.
 //!
 //! # The rig
 //!
@@ -36,9 +35,8 @@
 //! `answered#n` and `handle_ok#n` or `handle_err#n` with their instants.
 //! A delivered `Connection` goes out on a channel and echoes A's probe.
 //!
-//! Per parameter set (rulings 288 and 289): ML-KEM-1024 message 1 is five
-//! `INIT_FRAG`s and message 2 three `RESP_FRAG`s; ML-KEM-768 three and
-//! two. So A's first record (its confirming PING) is its send `n`, and B's
+//! Per parameter set: ML-KEM-1024 message 1 is five `INIT_FRAG`s and
+//! message 2 three `RESP_FRAG`s; ML-KEM-768 three and two. So A's first record (its confirming PING) is its send `n`, and B's
 //! first record (its acknowledgement) is its send `r`.
 
 use std::cell::{Cell, RefCell};
@@ -116,18 +114,18 @@ const PSK: [u8; 32] = [7; 32];
 const NET_SEED: u64 = 0x5111;
 
 /// The first resend of an unanswered confirming PING, 250 ms after the
-/// keys are installed (docs/spec/05-handshake-kem.md HK-4). [DERIVED]
+/// keys are installed (docs/spec/05-handshake-kem.md HK-4).
 const FIRST_RESEND: Duration = Duration::from_millis(250);
 /// The answerer acknowledges an in-order ack-eliciting packet within
-/// MAX_ACK_DELAY, 25 ms (docs/spec/12-recovery.md RC-3). [DERIVED]
+/// MAX_ACK_DELAY, 25 ms (docs/spec/12-recovery.md RC-3).
 const MAX_ACK_DELAY: Duration = Duration::from_millis(25);
-/// The first message-1 retransmission at these seeds: 1 s (ruling 297
-/// item 3) + a 51 ms jitter draw. [MEASURED]
+/// The first message-1 retransmission at these seeds: 1 s base
+/// interval + a 51 ms jitter draw (measured).
 const RETRY: Duration = Duration::from_millis(1051);
-/// The dial's give-up at these seeds: 127 s (ruling 297 item 3) + seven
-/// jitter draws summing 1.048 s. [MEASURED]
+/// The dial's give-up at these seeds: 127 s of base intervals + seven
+/// jitter draws summing 1.048 s (measured).
 const GIVE_UP: Duration = Duration::from_millis(128_048);
-/// The accept handle's lifetime without confirmation. [PROV]
+/// The accept handle's lifetime without confirmation.
 const UNCONFIRMED: Duration = Duration::from_secs(4);
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -533,7 +531,7 @@ fn kem_suites_declare_outside_the_crate_with_their_names_and_sizes() {
     );
 }
 
-/// The KEM packet types and fragment header lengths at their ratified
+/// The KEM packet types and fragment header lengths at their specified
 /// values, and the DH packet types unmoved.
 ///
 /// Broken: a renumbering that keeps the KEM codes distinct but moves a DH
@@ -1279,9 +1277,8 @@ async fn a_wrong_psk_fails_the_claim_check_and_sends_nothing() {
 /// A sees the connection closed with no error code and no reason at that
 /// instant.
 ///
-/// Pins the built behaviour of a drop after confirmation (a close), which
-/// is a working call, not a ruling: the ruling's literal text ("dropping it
-/// cancels silently") is the alternative still open.
+/// Pins the current behaviour of a drop after confirmation (a close). The
+/// alternative, a silent cancel, is not what the code does.
 ///
 /// Broken: a drop after confirmation that leaves the connection open (A's
 /// `closed()` not resolved at 1 ms: the 5 s bound fires).
@@ -1621,8 +1618,8 @@ async fn retried_timestamp<I: Case>() {
 /// The dialler's retry carries a newer claimed timestamp, readable on the
 /// checked claim.
 ///
-/// Pins a working call (the timestamp reader is public); under its
-/// alternative, the reader's removal, this test stops compiling.
+/// Pins the public timestamp reader: if the reader were removed, this test
+/// would stop compiling.
 ///
 /// Broken: a claim rung returning a stored or zero timestamp (equal
 /// values).

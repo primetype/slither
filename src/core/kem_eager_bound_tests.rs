@@ -1,27 +1,27 @@
-//! Ruling 293's retry bound on §6.5's eager hint-set read: a KEM message 1
-//! from a source we are dialling is read at arrival, endpoint-paid, and a
+//! The retry bound on the eager hint-set read: a KEM message 1 from a
+//! source we are dialling is read at arrival, endpoint-paid, and a
 //! decapsulation fault there parks the entry and counts as one attempt in
 //! the entry's one per-entry count, shared with the staged read. The bound
 //! is [`DECAP_ATTEMPTS`](crate::constants::kem::DECAP_ATTEMPTS), three
-//! decapsulations per message 1 per entry (ruling 293: "Core counts, 2
-//! retries"; "Exceeding the bound discards the entry").
+//! decapsulations per message 1 per entry (the core counts, two retries
+//! after the first attempt; exceeding the bound discards the entry).
 //!
-//! Acceptance tests written apart from the code they test.
+//! What the rule fixes: a per-entry count kept in the core, a bound of 2
+//! retries after the first attempt, an eager-path fault counting as the
+//! entry's first attempt, and a count that resets when the entry's bytes
+//! are replaced by a newer same-source initiation. That the same bytes
+//! arriving again add one rather than reset is the reading the staged read
+//! is built on, and is pinned here on the eager path as on the staged one.
 //!
-//! What ruling 293's text decides: a per-entry count kept in the core, a
-//! bound of 2 retries after the first attempt, an eager-path fault
-//! counting as the entry's first attempt, and a count that resets when
-//! §6.3 replaces the entry's bytes with a newer same-source initiation.
-//! That the same bytes arriving again add one rather than reset is the
-//! reading the staged read was built on, recorded with ruling 312, and is
-//! pinned here on the eager path as on the staged one.
-//!
-//! What no ruling decides, pinned here as a PROVISIONAL working call: what
-//! becomes of the entry and of the arrival on the eager path at the bound.
-//! The working call is the staged read's shape: the bound is checked
+//! What the rule leaves open, and these tests pin as the current choice:
+//! what becomes of the entry and of the arrival on the eager path at the
+//! bound. The choice is the staged read's shape: the bound is checked
 //! before the read opens our provider, the entry is discarded with its
 //! count, the arrival is dropped, and nothing is sent or traced. The tests
 //! whose assertions pin that discard say so in their doc.
+//!
+//! The shared bodies are numbered `t1` to `t7`; the `// T1` ... `// T7`
+//! separators and the `T`-numbers in the docs follow them.
 //!
 //! # How they drive
 //!
@@ -318,13 +318,12 @@ fn t1<S: Fx>() {
 }
 
 /// The 4th identical hinted arrival, our provider faulting, makes no
-/// decapsulation and discards the entry. PROVISIONAL (working call): pins
-/// the discard at the bound.
+/// decapsulation and discards the entry. Pins the discard at the bound.
 ///
 /// Broken builds it separates: no bound on the eager path (decaps 4, the
 /// entry present with count 4); a bound checked after the eager read
 /// (decaps 4); a bound that drops the arrival but keeps the entry
-/// (`intro_source` is `Some`), the alternative the working call did not
+/// (`intro_source` is `Some`), the alternative the chosen behaviour does not
 /// take; a bound at 2 (decaps 2 at arrival 3) or at 4 (decaps 4 at arrival
 /// 4).
 #[test]
@@ -352,8 +351,7 @@ fn t2<S: Fx>() {
 }
 
 /// After the discard, the same bytes from the same source park a new
-/// entry with a fresh count. PROVISIONAL (working call): pins the discard
-/// at the bound.
+/// entry with a fresh count. Pins the discard at the bound.
 ///
 /// Broken builds it separates: a fix that remembers the discarded bytes
 /// and drops them forever (decaps 3, no IntroReady); a fix that carries
@@ -393,8 +391,7 @@ fn t3<S: Fx>() {
 }
 
 /// Decapsulations and surfacings for one to eight identical hinted
-/// arrivals, each on a fresh pair. PROVISIONAL (working call): pins the
-/// discard at the bound.
+/// arrivals, each on a fresh pair. Pins the discard at the bound.
 ///
 /// Broken builds it separates: no bound (decaps 1 to 8, one surfacing
 /// throughout); a bound that keeps the entry and drops the arrival (decaps
@@ -519,8 +516,8 @@ fn t5<S: Fx>() {
 /// Broken builds it separates: no bound on the eager path (decaps 4 at
 /// eager arrival 2, the entry kept); an eager bound reading a row of its
 /// own (decaps 4 at eager arrival 2). Its "discarded" and "a new entry"
-/// assertions pin the discard at the bound, which is PROVISIONAL (working
-/// call), as in the tests above.
+/// assertions pin the discard at the bound, which is the current choice, as in the
+/// tests above.
 #[test]
 fn the_eager_and_staged_reads_share_one_count_staged_first() {
     both!(t5);
@@ -572,8 +569,8 @@ fn t6<S: Fx>() {
 /// Broken builds it separates: a bound read on the entry's count whatever
 /// its bytes (retry 1 dropped: decaps 3, the entry gone); no bound on the
 /// eager path (retry 4: decaps 7, count 4). Its "the entry is gone"
-/// assertion pins the discard at the bound, which is PROVISIONAL (working
-/// call), as in the tests above.
+/// assertion pins the discard at the bound, which is the current choice, as in the
+/// tests above.
 #[test]
 fn a_distinct_newer_message1_starts_again_at_one() {
     both!(t6);
@@ -616,8 +613,8 @@ fn t7<S: Fx>() {
 
 /// The eager fault's trace names the attempt it counts as (1, 2, 3), the
 /// arrival at the bound traces nothing, and the new entry's first fault is
-/// attempt 1 again. The "nothing at the bound" half is PROVISIONAL
-/// (working call), as the discard is.
+/// attempt 1 again. The "nothing at the bound" half is the current
+/// choice, as the discard is.
 ///
 /// Broken builds it separates: no bound and a hard-coded attempt (attempt
 /// "1" three times, and a WARN at arrival 4); a bound arm that traces.

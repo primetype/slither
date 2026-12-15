@@ -1,13 +1,14 @@
-//! §7.3's anti-amplification budget on **non-reference suites**.
+//! The anti-amplification budget (docs/spec/07-session.md SE-7) on
+//! **non-reference suites**.
 //!
 //! # What is under test
 //!
-//! §7.3: *"total bytes sent to the address MUST NOT exceed
-//! `AMPLIFICATION_FACTOR` (= 3) × total bytes received from it,
-//! authenticated, and window-fresh"*, and *"the anchoring initiation
-//! qualifies"*. §2.3 makes the handshake packet lengths **per-suite** —
-//! `PK` is the only per-suite quantity, and 196/107 are labelled
-//! *reference-suite (P-256, `PK` = 65)* values:
+//! The rule: while an address is unvalidated, the bytes sent to it must not
+//! exceed `AMPLIFICATION_FACTOR` (= 3) × the bytes received from it,
+//! authenticated and fresh, and the anchoring initiation counts as
+//! received. The handshake packet lengths are **per-suite**: `PK` (the
+//! public key length) is the only per-suite quantity, and 196/107 are the
+//! reference-suite (P-256, `PK` = 65) values:
 //!
 //! ```text
 //! INIT_PACKET_LEN = 6  + (PK + (PK + 16) + 28) + 16
@@ -44,7 +45,7 @@
 //!   `endpoint/staged.rs` makes for a staged accept;
 //! * **tie-break loser** — `Connection::connecting` then an `Install` with
 //!   `role: Responder, anchor_from_msg1: true`, the event
-//!   `endpoint/routing.rs` emits under ruling 200 (§6.6: we dialled, lost,
+//!   `endpoint/routing.rs` emits for it (we dialled, lost the tie-break,
 //!   wrote msg2 and install as responder anchored at the msg1 source).
 //!
 //! # Why literals
@@ -115,8 +116,8 @@ fn provider(seed: u8) -> EphemeralOnly<ChaCha20Rng> {
 }
 
 /// One complete IK handshake over suite `C`, returning **the responder's**
-/// session (anchored at the initiator's address, as §5.6 anchors an
-/// accepted initiation) and the physical msg1/msg2 Noise-message lengths.
+/// session (anchored at the initiator's address, as an accepted initiation
+/// is) and the physical msg1/msg2 Noise-message lengths.
 fn responder_session<C>(
     mut pa: EphemeralOnly<ChaCha20Rng>,
     mut pb: EphemeralOnly<ChaCha20Rng>,
@@ -156,13 +157,13 @@ where
     )
 }
 
-/// Which §7.3 arming path builds the responder core.
+/// Which arming path of the amplification budget builds the responder core.
 #[derive(Clone, Copy, Debug)]
 enum Path {
     /// `Connection::established` — the staged accept.
     Accept,
     /// `connecting()` + `Install { Responder, anchor_from_msg1: true }` —
-    /// §6.6's tie-break loser (ruling 200).
+    /// the tie-break loser.
     TieBreakLoser,
 }
 
@@ -237,7 +238,7 @@ where
     assert_eq!(
         (msg1 as u64 + 22, msg2 as u64 + 26),
         (expect.init, expect.resp),
-        "fixture: §2.3's INIT/RESP framing over the physical messages"
+        "fixture: the INIT/RESP framing over the physical messages"
     );
     match path {
         Path::Accept => Connection::established(now, [0x5au8; 32], session, Role::Responder),
@@ -256,8 +257,8 @@ where
     }
 }
 
-/// Drain to §16.4's terminal `Timeout`, returning `(bytes, datagrams)` of
-/// every transmit. Every transmit must go to the anchor: the budget is
+/// Drain to the terminal `Timeout`, returning `(bytes, datagrams)` of every
+/// transmit. Every transmit must go to the anchor: the budget is
 /// per-address and there is no other address in this fixture.
 fn drain_bytes<C: Handshake>(conn: &mut Connection<C>) -> (u64, usize) {
     let mut bytes = 0u64;
@@ -273,7 +274,7 @@ fn drain_bytes<C: Handshake>(conn: &mut Connection<C>) -> (u64, usize) {
             _ => {}
         }
     }
-    panic!("poll_output() did not reach the terminal Timeout (§16.4)");
+    panic!("poll_output() did not reach the terminal Timeout");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -282,13 +283,14 @@ fn drain_bytes<C: Handshake>(conn: &mut Connection<C>) -> (u64, usize) {
 
 /// The budget's counters straight after the responder core exists, before
 /// anything is drained. `Some((resp, init))` is the only reading consistent
-/// with §7.3 and §2.3: msg2 is the only byte sent, msg1 the only byte
-/// received.
+/// with the budget rule and the per-suite lengths: msg2 is the only byte
+/// sent, msg1 the only byte received.
 ///
 /// Read **before** draining so the reading is the arming itself. Should a
 /// conforming build ever seal a `PATH_CHALLENGE` inside the constructor
-/// (§16.7 seals synchronously), `sent` would include it here — this file
-/// measured on its base commit that it does not, for any of the suites (the reference control below reads exactly `(107, 196)`).
+/// (sealing is synchronous), `sent` would include it here. It does not, for
+/// any of the suites: the reference control below reads exactly `(107,
+/// 196)`.
 fn state_pin<C>(path: Path, expect: &Expect, want: (u64, u64))
 where
     C: Handshake<Psk = (), ResponderEnd = <C as Handshake>::Transport>,
@@ -302,8 +304,8 @@ where
         Some(want),
         "{path:?}: a msg1-anchored responder's budget must credit this \
          suite's INIT_PACKET_LEN ({}) and charge its RESP_PACKET_LEN ({}) \
-         — §7.3 counts bytes actually received and sent, and §2.3 makes \
-         both per-suite",
+         — the budget counts bytes actually received and sent, and both \
+         lengths are per-suite",
         expect.init,
         expect.resp,
     );
@@ -373,16 +375,16 @@ fn reference_tie_break_loser_budget_is_armed_with_196_and_107() {
 /// The core cannot spend its allowance to the byte: the last packet it
 /// declines is one that does not fit the room left, and the smallest packet
 /// that carries anything is a data packet's flat 30-byte overhead (14-byte
-/// header + 16-byte tag, §3.5) plus a frame. So a conforming core may leave
-/// up to one minimal packet's worth unspent. 64 bytes covers 30 bytes of
+/// header + 16-byte tag) plus a frame. So a conforming core may leave up to
+/// one minimal packet's worth unspent. 64 bytes covers 30 bytes of
 /// overhead, a STREAM frame header (type + stream id + offset + length
 /// varints, under 16 bytes at these offsets) and a few payload bytes, with
-/// headroom. Measured at `b8e17e5`: the reference control sends **one**
-/// 481-byte datagram (the `PATH_CHALLENGE` and the STREAM fill packed
-/// together, budget-shaped to the room) on both paths, leaving **0** bytes
-/// unspent (107 + 481 = 588). The budget-shaped sizing (rulings 203/207)
-/// fills the room to the byte, so 64 is generous, not tight — a conforming
-/// build cannot fail it by packet granularity alone.
+/// headroom. The reference control sends **one** 481-byte datagram (the
+/// `PATH_CHALLENGE` and the STREAM fill packed together, budget-shaped to
+/// the room) on both paths, leaving **0** bytes unspent (107 + 481 = 588).
+/// The budget-shaped sizing fills the room to the byte, so 64 is generous,
+/// not tight — a conforming build cannot fail it by packet granularity
+/// alone.
 ///
 /// The degenerate core this separates out is one that, for example, sends
 /// only the `PATH_CHALLENGE` (39 bytes) and nothing else: for X25519 that is
@@ -391,7 +393,7 @@ const UNSPENT_SLACK: u64 = 64;
 
 /// Queue far more stream data than any of these budgets admits, drain
 /// everything, and bound the total bytes sent to the anchor from both
-/// sides: `resp + Σ transmits ≤ cap` (§7.3's MUST) **and**
+/// sides: `resp + Σ transmits ≤ cap` (the rule's upper bound) **and**
 /// `resp + Σ transmits ≥ cap − UNSPENT_SLACK` (the core actually used its
 /// allowance, so a core that sends nothing cannot pass).
 ///
@@ -433,7 +435,7 @@ where
     let total = resp + sent;
     assert!(
         total <= cap,
-        "{path:?}: §7.3 violated — {resp} (msg2) + {sent} (in {datagrams} \
+        "{path:?}: amplification limit violated — {resp} (msg2) + {sent} (in {datagrams} \
          datagrams) = {total} bytes sent to an unvalidated address that has \
          sent {} bytes; the cap is 3 × {} = {cap} (ratio {:.2}×)",
         expect.init,
@@ -508,9 +510,10 @@ fn reference_tie_break_loser_never_sends_more_than_3x_the_initiation() {
     behavioural::<ReferenceSuite>(Path::TieBreakLoser, &P256_EXPECT, 107, 588);
 }
 
-/// The table's `cap` column is `3 × init` and its rows are §2.3's formulas,
-/// checked once here in plain arithmetic over `PK` so a typo in a literal
-/// above is caught by something other than the subject under test.
+/// The table's `cap` column is `3 × init` and its rows are the per-suite
+/// length formulas, checked once here in plain arithmetic over `PK` so a
+/// typo in a literal above is caught by something other than the subject
+/// under test.
 #[test]
 fn the_literal_table_is_section_2_3_arithmetic() {
     for (pk, e) in [

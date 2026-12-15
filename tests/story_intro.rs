@@ -1,15 +1,17 @@
-//! **The staged-accept gaps at the shell seam — S8, S10, and S24's 15 s row.**
+//! **Staged-accept behaviour at the shell seam: S8, S10 and S24.**
 //!
-//! | Story | The clause this file closes |
+//! The labels S8, S10 and S24 are the prefixes of the test names in this file.
+//!
+//! | Label | The behaviour this file closes |
 //! |---|---|
-//! | **S8** | *"a `Claimed` is an owned, app-held object with no lifetime, parked across turns while a human is asked … It expires at `INTRO_TTL` (15 s) if not resolved."* The **core** half is `src/core/tests.rs`'s `a_parked_decision_survives_unrelated_activity_until_its_ttl`, which drives `handle_timeout` by hand. This is the **loop** half — the one `.slices/02-handshake/PLAN.md` deferred to slice 3 and slice 3 never picked up. |
-//! | **S10** | *"Under saturation, established connections keep running; the cost to hold a parked entry is bounded (measured mid-state 784 B on P-256, so 1024 parked ≈ 0.77 MiB)."* Both clauses, one behavioural and one dimensional. |
-//! | **S24** | *"every timer (5 s/10 s/15 s/25 s/90 s) in virtual time"*. The **15 s** row is `INTRO_TTL`, and it is the one no flow test reached. |
+//! | **S8** | A `Claimed` is an owned, application-held object with no lifetime, parked across turns while a human is asked. It expires at `INTRO_TTL` (15 s) if not resolved. The **core** half is `src/core/tests.rs`'s `a_parked_decision_survives_unrelated_activity_until_its_ttl`, which drives `handle_timeout` by hand. This file is the **loop** half. |
+//! | **S10** | Under saturation, established connections keep running; the cost to hold a parked entry is bounded (a measured mid-state of 784 B on P-256, so 1024 parked is about 0.77 MiB). Both clauses, one behavioural and one dimensional. |
+//! | **S24** | Every timer (5 s, 10 s, 15 s, 25 s, 90 s) resolves in virtual time. The **15 s** row is `INTRO_TTL`, and it is the one no flow test reached. |
 //!
-//! # Why the mechanism matters more than the story here
+//! # Why the mechanism matters more than the description here
 //!
 //! Five facts about the code shape every assertion below, and a file written
-//! from the stories alone would get three of them wrong.
+//! from the behaviour description alone would get three of them wrong.
 //!
 //! 1. **`read_identity()` performs no deadline comparison.**
 //!    `core::Endpoint::read_identity_as` answers [`IntroError::Expired`] only
@@ -24,9 +26,10 @@
 //!    exists to say. **Measured** (see that test's own docs): the core unit
 //!    tests say it at the core seam and no pre-existing *flow* test says it at
 //!    all.
-//! 3. **A retransmitting dialler resets the TTL.** §6.3 rule 5 replaces an
-//!    unconsumed entry's bytes and stamps `refreshed_at = now` (ruling 69's
-//!    single age key), and `INTRO_TTL_MS < HANDSHAKE_GIVEUP_MS` is a `const`
+//! 3. **A retransmitting dialler resets the TTL.** A new message 1 from the
+//!    same source replaces an unconsumed entry's bytes and stamps
+//!    `refreshed_at = now` (AD-3(2), (3); one age key), and
+//!    `INTRO_TTL_MS < HANDSHAKE_GIVEUP_MS` is a `const`
 //!    assertion in `src/constants.rs`. **A live dial therefore out-lives the
 //!    TTL**: an S8 expiry test that leaves the dialler's path open never expires
 //!    anything and passes for the wrong reason for ever. Every test here blocks
@@ -38,7 +41,7 @@
 //! 5. **Dropping an `Intro` is a reject**, so it frees the slot. The flood test
 //!    must *hold* all 1024 handles or the queue drains as it is measured.
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! `tokio::time::sleep_until` appears only as a **clock advance** against an
 //! instant named in the test, never as a wait for work to happen; `settle()`
@@ -46,13 +49,13 @@
 //! instrument, and its `Err` — *"still pending at `now + d`"* — is the "not
 //! before" half that one-sided TTL tests omit.
 //!
-//! # Working rule 9 — every bound is written from the side that separates
+//! # Every bound is written from the side that separates
 //!
 //! Each `INTRO_TTL` assertion is a **pair** taken on two chains parked in the
 //! same virtual instant: `Ok` at `park + 15 s − 100 ms`, `Expired` at
 //! `park + 15 s + 100 ms`. One side alone is satisfied by a build with no expiry
 //! at all, or by one that expires everything immediately; together they exclude
-//! every other ratified timer (5 s and 10 s fail the `Ok`, 25 s and 90 s fail the
+//! every other timer (5 s and 10 s fail the `Ok`, 25 s and 90 s fail the
 //! `Expired`). The memory bound is a pair for the same reason, and there the
 //! **lower** side is the one doing the work — see its own comment.
 
@@ -86,22 +89,20 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 /// How far either side of `INTRO_TTL` the two-sided pins are taken.
 ///
-/// 100 ms is two orders of magnitude inside the nearest other ratified timer
+/// 100 ms is two orders of magnitude inside the nearest other timer
 /// (10 s and 25 s are the neighbours), so the pair identifies **15 s** and not
 /// merely "some timer fired".
 const EDGE: Duration = Duration::from_millis(100);
 
-/// `INTRO_TTL`'s ratified value, **as a literal** — and every timing
+/// `INTRO_TTL`'s value, **as a literal** — and every timing
 /// assertion in this file is written against *this*, never against
 /// `slither::constants::INTRO_TTL`.
 ///
-/// Ruling 271's valve-pin lesson, and it was **measured** rather than assumed:
-/// an earlier draft of this file did its arithmetic in terms of the constant,
-/// and under a mutant that moved `INTRO_TTL_MS` to 10 000 the S24 test **stayed
-/// green** — it advanced by the drifted constant and observed the drifted
-/// timer, asserting nothing. A test written in terms of the constant drifts
-/// along with it and stops being a pin, and the only way to notice is to move
-/// the constant and look.
+/// Under a mutant that moved `INTRO_TTL_MS` to 10 000, a test written in terms
+/// of the constant stays green: it advances by the drifted constant and
+/// observes the drifted timer, asserting nothing. A test written in terms of
+/// the constant drifts along with it and stops being a pin, and the only way
+/// to notice is to move the constant and look.
 ///
 /// `INTRO_TTL` is asserted equal to this in
 /// `s10_the_parked_mid_state_holds_the_published_memory_bound`, which is where
@@ -120,7 +121,7 @@ struct Node {
 }
 
 impl Node {
-    /// Must be called inside a `LocalSet` (§16.3: `spawn_local`).
+    /// Must be called inside a `LocalSet` (it uses `spawn_local`).
     fn spawn(net: &Network, seed: u8, host: u8, port: u16) -> Node {
         let at = addr(host, port);
         let id: Id = CountingIdentity::seeded([seed; 32]);
@@ -136,7 +137,8 @@ impl Node {
 }
 
 /// Dial `to`, park the introduction at `to`, and **block the return path for
-/// further initiations** so §6.3 rule 5 cannot refresh the entry's age key.
+/// further initiations** so a retransmitted message 1 cannot refresh the
+/// entry's age key.
 ///
 /// Returns the `Intro` the listener now holds, plus the live `Connecting` —
 /// which the caller must keep, because dropping it cancels the dial and the
@@ -178,7 +180,7 @@ async fn advance_to(at: tokio::time::Instant) {
     settle().await;
 }
 
-/// Write the whole buffer, looping over partial writes as §16.2 requires.
+/// Write the whole buffer, looping over partial writes.
 async fn write_all(s: &mut slither::shell::SendStream<Suite>, buf: &[u8], what: &str) {
     let mut done = 0usize;
     while done < buf.len() {
@@ -243,7 +245,7 @@ async fn read_exact_eq(r: &mut slither::shell::RecvStream<Suite>, want: &[u8], w
 /// # The build this separates
 ///
 /// * **no intro expiry at all** — the second half is `Ok` and fails.
-/// * **any other ratified timer** — 5 s or 10 s fails the first half, 25 s or
+/// * **any other timer** — 5 s or 10 s fails the first half, 25 s or
 ///   90 s the second.
 /// * **a sweep that unparks on unrelated activity** — the noisy peer's fifteen
 ///   seconds of traffic and timers would take the first half down.
@@ -342,7 +344,7 @@ async fn s8_a_parked_intro_survives_unrelated_activity_and_expires_at_intro_ttl(
             Err(other) => panic!(
                 "S8: the parked decision must reach its holder as \
                  IntroError::Expired at INTRO_TTL ({TTL:?}); it answered \
-                 {other:?}. Ruling 261 splits Expired from Evicted, and this \
+                 {other:?}. Expired is distinct from Evicted, and this \
                  queue holds two entries against a cap of {INTRO_QUEUE_CAP} — \
                  an Evicted here would mean the caps fired with the queue \
                  nearly empty"
@@ -363,14 +365,14 @@ fn noisy_target(listener: &Node) -> TestPublicKey {
     listener.pk
 }
 
-/// **S8's own words, which are about `Claimed` and not about `Intro`.**
+/// **S8, for a `Claimed` rather than an `Intro`.**
 ///
-/// *"a `Claimed` is an owned, app-held object with no lifetime, parked across
-/// turns while a human is asked, a directory is queried, or a policy is
-/// fetched. It expires at `INTRO_TTL` (15 s) if not resolved."*
+/// A `Claimed` is an owned, application-held object with no lifetime, parked
+/// across turns while a human is asked, a directory is queried, or a policy is
+/// fetched. It expires at `INTRO_TTL` (15 s) if not resolved.
 ///
-/// The clock that matters is **the initiation's**, not the read's: §6.3 says a
-/// consumed chain's mid-state *"expires 15 s after the initiation that fed it"*,
+/// The clock that matters is **the initiation's**, not the read's: a consumed
+/// chain's mid-state expires 15 s after the initiation that fed it (AD-3(3)),
 /// and `IntroEntry::deadline` gets that for free because a consumed chain is
 /// never refreshed again. So this reads both chains at `t0 + 10 s` and then
 /// takes the pair at 15 s **from `t0`** — with only 5 s having passed since the
@@ -381,12 +383,12 @@ fn noisy_target(listener: &Node) -> TestPublicKey {
 /// A build that (re)stamps the age key at `read_identity()` gives this chain a
 /// deadline of `t0 + 25 s`. It is therefore **still alive** at `t0 + 15.1 s`,
 /// and the second half goes red. Every "hold a `Claimed` for fifteen seconds"
-/// test written from the story alone waits 15 s *from the read*, lands at
+/// test written from the description alone waits 15 s *from the read*, lands at
 /// `t0 + 25 s`, and passes against both builds. The 10 s offset is the entire
 /// test.
 ///
-/// Also separated: a sweep that skips consumed entries (the mid-state — §17.5's
-/// *"live key material"*, and the thing holding the endpoint's static provider —
+/// Also separated: a sweep that skips consumed entries (the mid-state — live
+/// key material, and the thing holding the endpoint's static provider —
 /// would then be immortal), and an `AuthError::Expired` wired to the wrong
 /// variant. The first half excludes the mirror-image build that expires consumed
 /// chains the moment they are consumed.
@@ -445,7 +447,7 @@ async fn s8_a_claimed_expires_fifteen_seconds_after_the_initiation_that_fed_it()
                  answer AuthError::Expired; it answered {other:?}"
             ),
             Ok(_) => panic!(
-                "S8/§6.3: the mid-state expires 15 s after **the initiation \
+                "S8: the mid-state expires 15 s after **the initiation \
                  that fed it**, not 15 s after read_identity(). This chain was \
                  read at t0+10 s and was still authenticable at \
                  t0+{:?} — five seconds after its initiation's deadline. A \
@@ -466,7 +468,7 @@ async fn s8_a_claimed_expires_fifteen_seconds_after_the_initiation_that_fed_it()
 ///
 /// The listener holds one parked `Intro` and **nothing else** — no connection,
 /// no pending dial of its own, no timestamp-guard orphan — so
-/// `core::Endpoint::deadline()`'s three-family min (§16.5: pendings, parked
+/// `core::Endpoint::deadline()`'s three-family min (pendings, parked
 /// intros, guard orphans) has exactly one term in it. The dialler's path is
 /// blocked, so not one datagram crosses the fabric between the park and the
 /// observation.
@@ -482,17 +484,13 @@ async fn s8_a_claimed_expires_fifteen_seconds_after_the_initiation_that_fed_it()
 ///
 /// Drop the parked intros' term from `deadline()` and the driver sleeps on
 /// `Timeout(None)` for ever on a quiet endpoint: the entry becomes immortal.
-/// **Measured, at this base commit: three `core::tests` unit tests catch that
-/// mutant and not one of the 226 pre-existing integration tests does** — the
-/// flow tests all keep a connection alive, and its keepalive timer sweeps the
-/// intro queue as a side effect, so the missing arm never shows. That is ruling
-/// 265's park defect — *"no timer armed at all"* — one timer family over, and
-/// the core-seam tests that catch it are exactly the ones working rule 12 warns
-/// about: true lemmas about a state the shell never reaches. This is the
-/// construction that reaches it.
+/// Three `core::tests` unit tests catch that mutant, but the integration flow
+/// tests did not when it was measured — they all keep a connection alive, and
+/// its keepalive timer sweeps the intro queue as a side effect, so the missing
+/// arm never shows. The core-seam tests that catch it are true lemmas about a
+/// state the shell never reaches; this is the construction that reaches it.
 ///
-/// Two-sided for the reason working rule 9 gives, and the reason was **measured
-/// rather than reasoned**: with only the `Expired` half, a mutant shortening
+/// Two-sided because, with only the `Expired` half, a mutant shortening
 /// `INTRO_TTL` to 10 s left this test green.
 #[tokio::test(start_paused = true)]
 async fn s24_the_intro_expiry_fires_on_an_armed_timer_with_no_traffic_to_carry_it() {
@@ -546,11 +544,11 @@ async fn s24_the_intro_expiry_fires_on_an_armed_timer_with_no_traffic_to_carry_i
             .map_err(|e| e.into_error());
         assert!(
             matches!(expired, Err(IntroError::Expired)),
-            "S24: INTRO_TTL is one of the five timers the story requires to \
+            "S24: INTRO_TTL is one of the five timers required to \
              resolve in virtual time with no kernel. On an endpoint with no \
              connection, no pending and no traffic, the parked intro is the \
-             **only** term in §16.5's deadline min — so an entry still present \
-             {EDGE:?} past {TTL:?} means that term is missing and the \
+             **only** term in the endpoint's deadline min — so an entry still \
+             present {EDGE:?} past {TTL:?} means that term is missing and the \
              driver never armed anything. It answered {expired:?}"
         );
     })
@@ -564,7 +562,7 @@ async fn s24_the_intro_expiry_fires_on_an_armed_timer_with_no_traffic_to_carry_i
 /// A flood source: 256 distinct IPs × 4 ports each.
 ///
 /// The **dedup** key is the full `SocketAddr` and the **cap** key is the IP
-/// (§6.3's two keys, two scopes), so four ports on one IP park as four entries
+/// (two keys, two scopes), so four ports on one IP park as four entries
 /// under one source cap — `INTRO_MAX_PER_SOURCE` exactly, with nothing evicted.
 /// 256 × 4 is `INTRO_QUEUE_CAP`, written out rather than derived so the shape of
 /// the flood is visible.
@@ -587,26 +585,25 @@ fn flood_source(n: usize) -> SocketAddr {
 ///
 /// The flood is one real msg1 lifted off the tap and re-injected from 1024
 /// distinct sources. That is not a shortcut: mac1 keys on the **responder's**
-/// static (§4.3, public data), so those bytes are genuinely mac1-valid from any
-/// address on the internet, and §6.3's honesty clause says so in terms —
-/// *"minting mac1-valid initiations costs an attacker only bandwidth, and no
-/// spoofing capability is needed to occupy slots (distinct source ports are
-/// distinct sources)"*. This is the attack as specified.
+/// static (public data), so those bytes are genuinely mac1-valid from any
+/// address on the internet: minting mac1-valid initiations costs an attacker
+/// only bandwidth, and no spoofing capability is needed to occupy slots
+/// (distinct source ports are distinct sources). This is the attack.
 ///
 /// # The builds this separates
 ///
 /// * **an eager read on the flood path** — the responder would spend 1024 DH;
-///   the 0-DH assertion is §6.1's stage 0 and fails.
+///   the 0-DH assertion fails.
 /// * **a cap that is not 1024** — the surfaced count fails, against a literal.
 /// * **a queue that refuses at full occupancy instead of evicting** — the
-///   overflow batch fails, and §6.3's evict-oldest is what keeps a genuine peer
+///   overflow batch fails, and evict-oldest is what keeps a genuine peer
 ///   reachable during a flood.
 /// * **a queue with no global cap at all** — the overflow batch alone does not
 ///   see it (an uncapped queue admits the eight just as happily), so the eight
-///   oldest holders are checked for ruling 261's `IntroError::Evicted`
+///   oldest holders are checked for `IntroError::Evicted`
 ///   afterwards. That is the assertion that separates *enforced* from *absent*.
 /// * **a build where queue pressure stalls or kills a live session** — the data
-///   assertions fail, which is S10's sentence entire.
+///   assertions fail, which is what S10 states.
 /// * **the degenerate build that ignores the flood completely** — "the
 ///   connection still works" is trivially true of it, which is exactly why the
 ///   1024-count and the 0-DH assertions are taken *first*. Without them this
@@ -614,8 +611,8 @@ fn flood_source(n: usize) -> SocketAddr {
 #[tokio::test(start_paused = true)]
 async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_is_saturated() {
     local(async {
-        // Slice S3 (ruling 302; ruling 308, answer 2): an explicit bucket
-        // larger than the flood, so §6.3's queue is what this test exercises.
+        // An explicit token bucket larger than the flood, so the intro queue
+        // is what this test exercises.
         let pair = Pair::seeded_with(
             0x5138_0010,
             Config::new()
@@ -667,7 +664,7 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
                 .await
                 .unwrap_or_else(|_| {
                     panic!(
-                        "§6.3: {n} of 1024 mac1-valid initiations from distinct \
+                        "{n} of 1024 mac1-valid initiations from distinct \
                          sources surfaced before the queue stopped admitting. \
                          INTRO_QUEUE_CAP is 1024 and the flood is 256 IPs × 4 \
                          ports = the per-source cap exactly, so nothing here \
@@ -680,11 +677,10 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
         assert_eq!(held.len(), 1024, "the queue admitted the full cap");
         assert_eq!(
             INTRO_QUEUE_CAP, 1024,
-            "§6.3's ratified cap moved. The count above is written as a literal \
-             on purpose (ruling 271's valve-pin lesson) — a test written in \
-             terms of the constant drifts with it and stops pinning anything. \
-             If this is a deliberate change it needs a ruling, not an updated \
-             expectation"
+            "the queue cap moved. The count above is written as a literal \
+             on purpose — a test written in terms of the constant drifts with \
+             it and stops pinning anything. If this is a deliberate change, \
+             change the literal on purpose too"
         );
 
         // Nothing beyond the cap is admitted while every slot is held.
@@ -692,18 +688,18 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
             tokio::time::timeout(Duration::from_millis(1), pair.b.endpoint.accept())
                 .await
                 .is_err(),
-            "§6.3: a 1025th introduction surfaced with all 1024 slots held and \
+            "a 1025th introduction surfaced with all 1024 slots held and \
              no further arrivals injected"
         );
 
         assert_eq!(
             pair.b.dhs.get(),
             dhs_before,
-            "§6.1: stage 0 is **0 DH**. A flood of 1024 initiations spent DH on \
+            "stage 0 is **0 DH**. A flood of 1024 initiations spent DH on \
              the responder, which is the flood turning into a CPU attack"
         );
 
-        // ── S10's sentence: the session is untouched ─────────────────
+        // ── S10: the session is untouched ─────────────────────────
         write_all(&mut sa, b"during-a", "a->b under saturation").await;
         read_exact_eq(&mut rb, b"during-a", "a->b under saturation").await;
         write_all(&mut sb, b"during-b", "b->a under saturation").await;
@@ -711,10 +707,10 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
         assert!(
             ca.is_established() && cb.is_established(),
             "S10: the established connection did not survive a saturated intro \
-             queue — §17.5: established connections \"hold no queue slot\""
+             queue — established connections hold no queue slot"
         );
 
-        // ── At full occupancy, §6.3 evicts rather than refuses ───────
+        // ── At full occupancy, the queue evicts rather than refuses ──
         for n in 0..8usize {
             let fresh = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, n as u8)), 4444);
             pair.net.inject(fresh, b_addr, &msg1);
@@ -724,7 +720,7 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
                 .await
                 .unwrap_or_else(|_| {
                     panic!(
-                        "§6.3 rule 3: at full occupancy an arrival evicts the \
+                        "at full occupancy an arrival evicts the \
                          oldest unconsumed entry — it is not refused. Arrival \
                          {n} of 8 from a fresh source never surfaced, which \
                          means a full queue locks a genuine peer out for the \
@@ -739,13 +735,13 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
         // been admitted alongside them. Without this the overflow assertion
         // does not separate "the global cap is enforced" from "there is no
         // global cap": both admit the eight. All 1024 were parked in one
-        // virtual instant, so ruling 69's age key ties and `IntroId` breaks
+        // virtual instant, so the age key ties and `IntroId` breaks
         // them ascending — the eight oldest are the eight surfaced first.
         //
-        // `Evicted` and not `Expired` is ruling 261 (2026/08/18), which split
-        // the two precisely so an application can tell *"you are at your
-        // intro-queue cap"* from a 15 s timeout: nothing here has aged at all,
-        // and the whole flood happens in one instant of virtual time.
+        // `Evicted` and not `Expired`: the two are distinct precisely so an
+        // application can tell *"you are at your intro-queue cap"* from a
+        // 15 s timeout: nothing here has aged at all, and the whole flood
+        // happens in one instant of virtual time.
         for (n, displaced) in held.drain(0..8).enumerate() {
             let answer = tokio::time::timeout(PATIENCE, displaced.read_identity())
                 .await
@@ -754,14 +750,14 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
             match answer {
                 Err(IntroError::Evicted) => {}
                 Err(IntroError::Expired) => panic!(
-                    "ruling 261: entry {n} was displaced under §6.3's global cap \
+                    "entry {n} was displaced under the global cap \
                      and reported Expired — a 15 s timeout for something that \
                      happened in one instant under queue pressure, which is the \
-                     defect that ruling split the variant to remove"
+                     defect the separate Evicted variant exists to remove"
                 ),
                 Err(other) => panic!("displaced entry {n} answered {other:?}"),
                 Ok(_) => panic!(
-                    "§6.3 rule 3: eight arrivals at full occupancy must evict \
+                    "eight arrivals at full occupancy must evict \
                      eight entries. Entry {n} — one of the eight oldest, and so \
                      one of the eight victims — is still readable, so the queue \
                      admitted 1032 against a cap of 1024 and the global cap is \
@@ -784,7 +780,7 @@ async fn s10_an_established_connection_keeps_moving_data_while_the_intro_queue_i
 // S10 — the parked-entry memory bound
 // ══════════════════════════════════════════════════════════════════════
 
-/// hiss's suspended mid-state for an identity — the quantity S10 publishes.
+/// hiss's suspended mid-state for an identity — the quantity S10 bounds.
 ///
 /// `core::endpoint::staged::MidState<I>` is `pub(crate)`, but every piece it is
 /// spelled from is public: `Identity`'s `Suite`/`Provider` and
@@ -794,31 +790,29 @@ type MidState<I> = <<I as Identity>::Suite as Handshake>::Msg1Intro<<I as Identi
 
 /// **S10's dimensional clause.**
 ///
-/// *"the cost to hold a parked entry is bounded (measured mid-state 784 B on
-/// P-256, so 1024 parked ≈ 0.77 MiB)"*. `SPEC.md` §A.1 is where the 784 comes
-/// from: *"Mid-state size, measured (reference suite, `EphemeralOnly<StdRng>`):
-/// 784 B on P-256 … of which ~320 B is the provider itself."*
+/// The cost to hold a parked entry is bounded: a measured mid-state of 784 B
+/// on P-256 (reference suite, `EphemeralOnly<StdRng>`), of which about 320 B
+/// is the provider itself, so 1024 parked is about 0.77 MiB.
 ///
 /// # Both sides, and the lower one is the one doing the work
 ///
-/// The upper bound is the story's figure. The **lower** bound is working rule 9:
+/// The upper bound is the pinned figure. The **lower** bound matters as much:
 /// an upper bound on a size is satisfied for free by any refactor that turns
 /// `Msg1Intro` into a handle into a side table — the assertion would stay green
-/// while the memory moved somewhere the queue cap does not bound. §17.5 prices a
-/// live mid-state at *"≈ 0.5–1 KB live key material each"*, so 512 B is the
-/// spec's own floor and the right side to assert from.
+/// while the memory moved somewhere the queue cap does not bound. A live
+/// mid-state is about 0.5–1 KB of live key material, so 512 B is the right
+/// floor to assert from.
 ///
 /// # Why `size_of` and not a measured heap
 ///
 /// The mid-state is what `ChainState::Claimed` boxes, so its `size_of` **is** the
 /// allocation. `IntroEntry<I>` itself is `pub(crate)` and cannot be named from an
-/// integration test — see this slice's report for its measured size and for the
-/// §6.3/§17.5 discrepancy that measurement turned up.
+/// integration test.
 #[test]
 fn s10_the_parked_mid_state_holds_the_published_memory_bound() {
-    /// The story's published mid-state figure, as a literal.
+    /// The pinned mid-state figure, as a literal.
     const PUBLISHED: usize = 784;
-    /// §17.5's own floor for a live mid-state — 0.5 KB.
+    /// The floor for a live mid-state — 0.5 KB.
     const FLOOR: usize = 512;
 
     let shipping = size_of::<MidState<slither::identity::SoftwareIdentity<Suite>>>();
@@ -831,17 +825,16 @@ fn s10_the_parked_mid_state_holds_the_published_memory_bound() {
         assert!(
             measured <= PUBLISHED,
             "S10: the parked mid-state for {what} measures {measured} B against \
-             the {PUBLISHED} B STORIES.md publishes (SPEC.md §A.1). 1024 parked \
-             is then {} B, over the ~0.77 MiB the story commits to. A figure in \
-             an approved story is a claim about this build — either the growth \
-             is a defect or the story needs a ruling",
+             the {PUBLISHED} B pinned. 1024 parked is then {} B, over the \
+             ~0.77 MiB bound. Either the growth is a defect or the pinned \
+             figure must change",
             measured * 1024
         );
         assert!(
             measured >= FLOOR,
-            "S10: the mid-state for {what} measures {measured} B, under §17.5's \
-             own \"≈ 0.5–1 KB live key material each\". This type is supposed to \
-             hold the endpoint's static provider (~320 B of the published 784) \
+            "S10: the mid-state for {what} measures {measured} B, under the \
+             expected 0.5–1 KB of live key material. This type is supposed to \
+             hold the endpoint's static provider (~320 B of the pinned 784) \
              and the es-derived keys — a value this small means the bound above \
              is being taken on the wrong type and is measuring nothing"
         );
@@ -849,21 +842,21 @@ fn s10_the_parked_mid_state_holds_the_published_memory_bound() {
 
     assert!(
         1024 * shipping <= 1024 * PUBLISHED,
-        "S10: 1024 parked mid-states is {} B, over the story's {} B",
+        "S10: 1024 parked mid-states is {} B, over the pinned {} B",
         1024 * shipping,
         1024 * PUBLISHED
     );
 
-    // The two ratified constants the bound is quoted against, as literals.
+    // The two constants the bound is quoted against, as literals.
     assert_eq!(
         INTRO_QUEUE_CAP, 1024,
-        "§6.3's queue cap is what turns a per-entry size into the story's \
-         0.77 MiB. If it moved, the published aggregate moved with it"
+        "the queue cap is what turns a per-entry size into the 0.77 MiB \
+         aggregate. If it moved, the aggregate moved with it"
     );
     assert_eq!(
         INTRO_TTL, TTL,
-        "§6.3's 15 s TTL is S8's expiry and S24's 15 s row, and §6.3's honesty \
-         clause prices the flood at 1024/15 s ≈ 68 packets/second off exactly \
+        "the 15 s TTL is S8's expiry and S24's 15 s row, and the flood costs \
+         1024/15 s ≈ 68 packets/second to sustain, off exactly \
          these two numbers. Every INTRO_TTL arithmetic in this file is only a \
          pin because this assertion exists"
     );

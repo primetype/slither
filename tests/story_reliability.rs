@@ -1,28 +1,24 @@
-//! **Reliability — S12 (the loss half) and S28.**
+//! **Reliability: streams over a lossy path, and delivery confirmation.**
 //!
-//! | Story | What it is |
-//! |---|---|
-//! | **S12** *(maintainer's #5)* | open a stream, write, the peer reads the same bytes in the same order with no gaps or duplicates, `finish()` delivers the FIN, the reader observes end-of-stream. **Survives loss, reordering and duplication on the path.** |
-//! | **S28** | the application can await **transport-level acknowledgement** of what it sent, then `close()` without loss. |
+//! * A stream survives loss. The application opens a stream and writes; the
+//!   peer reads the same bytes in the same order with no gaps or duplicates,
+//!   `finish()` delivers the FIN, and the reader observes end-of-stream, even
+//!   with loss, reordering and duplication on the path. Test names start
+//!   with `s12_`.
+//! * The application can await **transport-level acknowledgement** of what
+//!   it sent, then `close()` without loss. Test names start with `s28_`.
+//! * Two tests at the end, named `e5a_` and `e5b_`, pin the probe backoff
+//!   ladder (E5a) and the survival envelope at 50 % loss (E5b).
 //!
-//! Slice 4b closed only S12's loss-free half, and its test says so in its
-//! own name (`s12_loss_free_…`). This file closes the other half: every
-//! test here injects loss, and the loss is **proved to have happened**.
+//! The loss-free half of the stream behaviour is covered elsewhere, and its
+//! test says so in its own name (`s12_loss_free_…`). This file covers the
+//! other half: every test here injects loss, and the loss is **proved to
+//! have happened**.
 //!
-//! # Authorship (CLAUDE.md working rule 6)
+//! The harness names come from `tests/story_streams.rs` and from
+//! `src/testutil/mod.rs`'s public surface.
 //!
-//! Written by the **blind test author for slice 5b**, from `STORIES.md`
-//! (S12 at 240–247, S28 at 438–453), `SPEC.md` §12/§13/§14/§16.2 and
-//! `.slices/05-reliability/CONTRACT-5b.md` **alone**, while a second agent
-//! wrote `src/shell/` and `src/core/` concurrently and blind to this file.
-//! No line of the 5b implementation was read. The harness names are slice
-//! 0+3's, taken from `tests/story_streams.rs` and from
-//! `src/testutil/mod.rs`'s public surface; the two `acked()` verbs are
-//! spelled exactly as `CONTRACT-5b.md` §2.5 spells them — **if a name
-//! below does not compile, the contract and the implementation disagree,
-//! and that is the finding, not a rename to be made here.**
-//!
-//! # Working rule 9 — the loss must be *proved*, not merely configured
+//! # The loss must be *proved*, not merely configured
 //!
 //! *A bound is only a test if the degenerate case violates it.* "Every
 //! byte arrived" passes a build with no loss injected at all, so a loss
@@ -41,9 +37,9 @@
 //! `FlakyPolicy::lossy(rate)` is used for the soak dimension but **never**
 //! as a test's only source of loss: the tap is written *above* the loss
 //! draw, so a probabilistic drop is invisible to every counter the public
-//! API exposes. See `.slices/05-reliability/TESTS-5b.md` §4.
+//! API exposes.
 //!
-//! # Paused clock, never a sleep (§16.10)
+//! # Paused clock, never a sleep
 //!
 //! [`settle`] gives both drivers a turn and advances **no** virtual time.
 //! `tokio::time::timeout` is the instrument that does: [`within`] /
@@ -77,7 +73,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// recovery.
 ///
 /// A PTO with no RTT sample yet is `K_INITIAL_RTT + 4·rttvar +
-/// MAX_ACK_DELAY` = 333 + 666 + 25 ≈ 1 024 ms, and §13.3 doubles it per
+/// MAX_ACK_DELAY` = 333 + 666 + 25 ≈ 1 024 ms, and it doubles per
 /// unanswered probe, so three probes cost ≈ 7 s of virtual time. Twelve
 /// seconds covers that; it is deliberately **under `DEAD_TIMEOUT`** (25 s),
 /// because a budget past the death would let a test that meant to observe
@@ -174,7 +170,7 @@ fn blackholed(pair: &Pair) -> usize {
     pair.net.sends() - pair.net.tap().len()
 }
 
-/// Write the whole buffer, looping over partial writes as §16.2 requires.
+/// Write the whole buffer, looping over partial writes.
 async fn write_all(s: &mut TestSendStream, buf: &[u8], what: &str) {
     let mut done = 0usize;
     while done < buf.len() {
@@ -183,7 +179,7 @@ async fn write_all(s: &mut TestSendStream, buf: &[u8], what: &str) {
             .unwrap_or_else(|e| panic!("{what}: write failed with {e:?}"));
         assert!(
             n >= 1,
-            "{what}: §16.2 — `Ok(0)` means only that `buf` was empty; a blocked \
+            "{what}: `Ok(0)` means only that `buf` was empty; a blocked \
              write is `Pending`"
         );
         assert!(
@@ -204,7 +200,7 @@ async fn read_to_end(r: &mut TestRecvStream, what: &str) -> Vec<u8> {
             Ok(Some(n)) => {
                 assert!(
                     n >= 1,
-                    "{what}: §16.2 — `Ok(Some(0))` means only that `buf` was empty; \
+                    "{what}: `Ok(Some(0))` means only that `buf` was empty; \
                      no data available is `Pending`"
                 );
                 out.extend_from_slice(&buf[..n]);
@@ -212,7 +208,7 @@ async fn read_to_end(r: &mut TestRecvStream, what: &str) -> Vec<u8> {
             Ok(None) => break,
             Err(e) => panic!(
                 "{what}: expected a clean end of stream, got {e:?}. A \
-                 `ConnectionLost` here is **ruling 128's post-death drain**, not \
+                 `ConnectionLost` here is the **post-death drain**, not \
                  this story: data that arrived before the death stays readable, \
                  and this read happens after the sender closed."
             ),
@@ -232,7 +228,7 @@ async fn read_to_end(r: &mut TestRecvStream, what: &str) -> Vec<u8> {
 /// Returns the highest index in the window, for the post-hoc assertion
 /// that the wire actually reached it (`sent_from(&tap, who) > last`).
 /// Without that assertion the drops are configured but not *shown*, which
-/// is the working-rule-9 failure this whole file is built to avoid.
+/// is the failure this whole file is built to avoid.
 fn arm_drops(
     tap: &Tap,
     wire: &slither::testutil::SharedWire,
@@ -244,7 +240,7 @@ fn arm_drops(
     let base = sent_from(tap, who);
     // Field assignment, not a struct literal: `FlakyPolicy` has one
     // private field (`failing`), so `FlakyPolicy { .. }` and functional
-    // update are both unavailable outside the crate — see TESTS-5b.md §3.
+    // update are both unavailable outside the crate.
     policy.drop_at = (base + skip..base + skip + count).collect();
     wire.set_policy(policy);
     base + skip + count - 1
@@ -259,16 +255,17 @@ fn min_packets(len: usize) -> usize {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// S12 — loss recovery: intact, in order, exactly once
+// Loss recovery: intact, in order, exactly once
 // ══════════════════════════════════════════════════════════════════════
 
-/// **S12 — a bulk stream survives loss, reordering and duplication.**
+/// **A bulk stream survives loss, reordering and duplication.**
 ///
-/// > The peer reads the same bytes in the same order with no gaps or
-/// > duplicates, `finish()` delivers the FIN, the reader observes
-/// > end-of-stream. **Survives loss, reordering and duplication.**
+/// The peer reads the same bytes in the same order with no gaps or
+/// duplicates, `finish()` delivers the FIN, the reader observes
+/// end-of-stream, and all of it survives loss, reordering and duplication.
 ///
-/// The one test that closes the story. Slice 4b's `s12_loss_free_…` runs
+/// This test closes the loss half of the stream behaviour. The
+/// `s12_loss_free_…` test runs
 /// the same shape with the loss knob at zero, deliberately; this one turns
 /// it on, on **both** directions of the path, and additionally destroys a
 /// window of A's datagrams by index so that the recovery under test is not
@@ -279,20 +276,20 @@ fn min_packets(len: usize) -> usize {
 /// * **A build with no retransmission at all.** The six index-dropped
 ///   datagrams are gone for ever; the reader never reaches its EOF and
 ///   [`read_to_end`] panics out of [`recovering`] rather than hanging the
-///   suite. This is the assertion the whole slice exists for.
-/// * **A build that retransmits by packet rather than by frame** (§13.5:
-///   *"Frames, never packets"*), or that re-seals a lost range at the
-///   wrong offset: the payload is offset-derived, so the **content**
+///   suite. This is the assertion the whole file exists for.
+/// * **A build that retransmits by packet rather than by frame** (a
+///   retransmission re-sends frames, never packets), or that re-seals a lost
+///   range at the wrong offset: the payload is offset-derived, so the **content**
 ///   assertion fires even where the length is right.
 /// * **A build that re-delivers a retransmitted range the receiver already
 ///   holds.** Caught by the length assertion, which is made *before* the
 ///   content assertion so the two failures do not report identically.
 ///   Duplication is set to 5 % as well, but note the two are different
-///   organs: a duplicated *datagram* dies at §7.2's replay window, a
-///   retransmitted *range* arrives under a fresh counter and reaches
-///   §9.5's overlap rule. Only the latter is new in slice 5.
-/// * **A build with no loss injected at all** — working rule 9's own
-///   failure mode. Caught by the `sent_from` assertion below: unless A's
+///   organs: a duplicated *datagram* dies at the replay window, a
+///   retransmitted *range* arrives under a fresh counter and reaches the
+///   stream's overlap rule. Only the latter is new with retransmission.
+/// * **A build with no loss injected at all** — the failure mode this file
+///   is built to avoid. Caught by the `sent_from` assertion below: unless A's
 ///   wire reached the last index in the drop window, the six drops did not
 ///   happen and this test proved nothing. A name is not a pin.
 /// * **A non-sticky end of stream.** The second `read()` after `Ok(None)`
@@ -303,8 +300,8 @@ fn min_packets(len: usize) -> usize {
 /// 192 KiB is ~168 datagrams — enough that jitter permutes whole
 /// congestion windows and enough that loss detection runs many times —
 /// and it is comfortably **below** `INITIAL_MAX_STREAM_DATA` (262 144), so
-/// nothing here stalls on credit. S17 owns flow control; a test that mixed
-/// them could not say which failed.
+/// nothing here stalls on credit. Flow control has its own tests; a test that
+/// mixed them could not say which failed.
 #[tokio::test(start_paused = true)]
 async fn s12_a_bulk_stream_survives_loss_reordering_and_duplication() {
     local(async {
@@ -313,20 +310,19 @@ async fn s12_a_bulk_stream_survives_loss_reordering_and_duplication() {
         let tap = pair.net.tap();
 
         // Installed **after** establishment: a handshake that has to survive
-        // a lost msg1 is slice 2's story, and folding it in here would make
-        // an S12 red ambiguous between two slices.
+        // a lost msg1 is a separate story, and folding it in here would make
+        // a failure of this test ambiguous.
         //
         // `jitter > 0` is where reordering lives: two datagrams whose draws
         // cross swap. 15 ms of jitter on a 20 ms base is enough to reorder
         // within a congestion window and — deliberately — enough to provoke
-        // §13.2's *spurious* loss detection, which is a state slice 4 could
-        // not reach at all.
+        // *spurious* loss detection, a state the loss-free test cannot reach.
         let flaky = FlakyPolicy::lossy(0.10)
             .with_delay(Duration::from_millis(20), Duration::from_millis(15))
             .with_duplication(0.05);
         // Six guaranteed drops on the sender's wire, four sends into the
         // transfer. B's wire gets the same probabilistic treatment, so ACKs
-        // are lost too — the path is lossy in both directions, as S12 says.
+        // are lost too — the path is lossy in both directions.
         let last_dropped = arm_drops(
             &tap,
             &pair.a.wire,
@@ -341,7 +337,7 @@ async fn s12_a_bulk_stream_survives_loss_reordering_and_duplication() {
         let want = payload(LEN);
 
         let mut send = within(ca.open_uni(), "open_uni").await.expect("open_uni");
-        write_all(&mut send, &want, "S12 bulk write").await;
+        write_all(&mut send, &want, "bulk write").await;
 
         // Claimed before the FIN, so the assertion below is about the FIN
         // and not about whether an unclaimed stream survives.
@@ -352,20 +348,20 @@ async fn s12_a_bulk_stream_survives_loss_reordering_and_duplication() {
         recovering(send.finish(), "finish").await.expect("finish");
         settle().await;
 
-        let got = read_to_end(&mut recv, "S12 read to end").await;
-        assert_same_bytes(&got, &want, "S12 stream contents across a lossy path");
+        let got = read_to_end(&mut recv, "read to end").await;
+        assert_same_bytes(&got, &want, "stream contents across a lossy path");
 
-        // End of stream is **sticky** (§16.2, ruling 121).
+        // End of stream is **sticky**.
         assert!(
             matches!(
-                recovering(recv.read(&mut [0u8; 64]), "S12 second read").await,
+                recovering(recv.read(&mut [0u8; 64]), "second read").await,
                 Ok(None)
             ),
-            "§16.2: every read after the end of stream is `Ok(None)` — a \
+            "every read after the end of stream is `Ok(None)` — a \
              non-sticky build hangs a reader that loops until it sees it twice"
         );
 
-        // ── working rule 9: the loss is *shown*, not assumed ────────────
+        // ── the loss is *shown*, not assumed ───────────────────────────
         let a_sends = sent_from(&tap, pair.a.addr());
         assert!(
             a_sends > last_dropped,
@@ -387,15 +383,15 @@ async fn s12_a_bulk_stream_survives_loss_reordering_and_duplication() {
     .await;
 }
 
-/// **S12 — the first data of the connection is lost, and only the PTO can
+/// **The first data of the connection is lost, and only the PTO can
 /// rescue it.**
 ///
-/// §13.2's loss detection is **ack-driven**: *"A tracked packet is
-/// declared lost when a later packet in its space is acked and …"*. With
+/// Loss detection is **ack-driven**: a tracked packet is declared lost when
+/// a later packet in its space is acked and further conditions hold. With
 /// no ACK in hand it declares nothing, whatever its timers say. The state
 /// this test builds is exactly that one — every datagram carrying the
 /// stream is destroyed, so the peer has nothing to acknowledge and nothing
-/// can come back. §13.3's `Pto` is the only machine left that can act,
+/// can come back. The `Pto` timer is the only machine left that can act,
 /// and it must be **armed while ≥ 1 ack-eliciting packet is in the sent
 /// map**, not merely as a fallback when a `Loss` timer is absent.
 ///
@@ -410,8 +406,8 @@ async fn s12_a_bulk_stream_survives_loss_reordering_and_duplication() {
 ///
 /// * **A build that arms `Pto` only when a `Loss` timer is absent, or that
 ///   never arms it on an empty ack history.** Nothing is ever
-///   acknowledged while the path is down, so §13.2's walk never runs;
-///   without a probe the sender is silent for ever and the peer's read
+///   acknowledged while the path is down, so the ack-driven loss walk never
+///   runs; without a probe the sender is silent for ever and the peer's read
 ///   times out inside [`recovering`].
 /// * **A build with no loss at all.** [`blackholed`] must have grown
 ///   across the window — the counters show the datagrams left the wire and
@@ -421,12 +417,11 @@ async fn s12_a_bulk_stream_survives_loss_reordering_and_duplication() {
 ///   and the connection must still be alive: both `closed()` futures are
 ///   polled.
 ///
-/// The test deliberately does **not** pin *which* of §13.4's two arms the
-/// probe takes — *"pending retransmittable frames oldest-first if any,
-/// else a bare `PING`"*. Either recovers: the frames directly, or the PING
-/// by drawing an ACK whose `largest` puts the outstanding packets over
-/// §13.2's threshold. Pinning one reading would be pinning an ambiguity
-/// (see TESTS-5b.md §3).
+/// The test deliberately does **not** pin *which* of the probe's two arms is
+/// taken: pending retransmittable frames oldest-first if any, else a bare
+/// `PING`. Either recovers: the frames directly, or the PING by drawing an
+/// ACK whose `largest` puts the outstanding packets over the loss
+/// threshold. Pinning one would pin an ambiguity.
 #[tokio::test(start_paused = true)]
 async fn s12_a_stream_lost_before_anything_was_acked_is_rescued_by_the_pto() {
     local(async {
@@ -447,9 +442,9 @@ async fn s12_a_stream_lost_before_anything_was_acked_is_rescued_by_the_pto() {
 
         let mut send = within(ca.open_uni(), "open_uni").await.expect("open_uni");
         write_all(&mut send, &want, "pre-blackhole write").await;
-        // The driver must run **inside** the blackhole window. Ruling 114
-        // says a mutating call seals what the ledger admits; it does not say
-        // the datagram has left. Without this the sealed datagrams would all
+        // The driver must run **inside** the blackhole window. A mutating
+        // call seals what the ledger admits; it does not mean the datagram
+        // has left. Without this the sealed datagrams would all
         // be sent after the heal, nothing would be lost, and the test would
         // claim a blackhole it never made.
         settle().await;
@@ -461,19 +456,19 @@ async fn s12_a_stream_lost_before_anything_was_acked_is_rescued_by_the_pto() {
             lost_now > lost_before,
             "the blackhole destroyed nothing: `Network::sends()` and the tap moved \
              together, so every datagram this stream sealed left the fabric \
-             intact and there is no loss for §13 to recover from"
+             intact and there is no loss to recover from"
         );
 
         pair.net.heal_path(pair.a.addr(), pair.b.addr());
 
         // Nothing is retried by the test: no further write, no `settle` loop
-        // that could smuggle in fresh traffic. From here only §13.3's probe
+        // that could smuggle in fresh traffic. From here only the PTO probe
         // can move this connection.
         let mut recv = recovering(cb.accept_uni(), "accept_uni after the blackhole")
             .await
             .expect("accept_uni");
         let got = read_to_end(&mut recv, "the PTO-rescued stream").await;
-        assert_same_bytes(&got, &want, "§13.3: the probe recovered the whole stream");
+        assert_same_bytes(&got, &want, "the probe recovered the whole stream");
 
         assert!(
             lost_now - lost_before >= min_packets(want.len()),
@@ -488,7 +483,7 @@ async fn s12_a_stream_lost_before_anything_was_acked_is_rescued_by_the_pto() {
         let mut cb_closed = pin!(cb.closed());
         assert!(
             poll_once(ca_closed.as_mut()).await.is_pending(),
-            "§13.3 / ruling 33: an unanswered probe train ends at `DEAD_TIMEOUT` \
+            "an unanswered probe train ends at `DEAD_TIMEOUT` \
              ({DEAD_TIMEOUT:?}), not at the first probe"
         );
         assert!(poll_once(cb_closed.as_mut()).await.is_pending());
@@ -496,23 +491,23 @@ async fn s12_a_stream_lost_before_anything_was_acked_is_rescued_by_the_pto() {
     .await;
 }
 
-/// **S12 — the ACKs are lost, not the data.**
+/// **The ACKs are lost, not the data.**
 ///
 /// The one shape `FlakyWire` *can* express that isolates the return path:
 /// in a unidirectional bulk transfer the receiver sends nothing but
 /// acknowledgements, so `block_path(b → a)` is "drop the ACKs" exactly
-/// (`FlakyWire` cannot drop by **content** — see TESTS-5b.md §4.1). The
-/// data arrives; the sender never learns it did.
+/// (`FlakyWire` cannot drop by **content**). The data arrives; the sender
+/// never learns it did.
 ///
-/// This is the state that produces the receiver-side hazard slice 5
-/// introduces and slice 4 could not reach: **a range retransmitted to a
-/// peer that already has it**, arriving under a *fresh* packet counter, so
-/// §7.2's replay window does not filter it and §9.5's overlap rule must.
+/// This is the state that produces a receiver-side hazard the loss-free
+/// tests cannot reach: **a range retransmitted to a peer that already has
+/// it**, arriving under a *fresh* packet counter, so the replay window does
+/// not filter it and the stream's overlap rule must.
 ///
 /// # BROKEN BUILD
 ///
 /// * **A sender that stops when the ACKs stop.** With `bytes_in_flight`
-///   never draining, a build without §13.3's probe simply goes quiet and
+///   never draining, a build without the PTO probe simply goes quiet and
 ///   never delivers chunk 3 after the heal.
 /// * **A receiver that appends an overlapping retransmission** instead of
 ///   ignoring the bytes it already holds: the length assertion fires
@@ -552,7 +547,7 @@ async fn s12_a_stream_completes_when_the_acknowledgements_are_lost() {
         write_all(&mut send, &chunk2, "chunk 2 (acknowledgement blackholed)").await;
         settle().await;
 
-        // Let §13.3 fire at least once while the return path is down. This
+        // Let the PTO fire at least once while the return path is down. This
         // is where `settle()` is not enough: it yields, it does not advance
         // the paused clock, and a timer that never comes due never fires.
         // 1.5 s clears an un-sampled PTO (≈1 024 ms) as well as a sampled
@@ -576,7 +571,7 @@ async fn s12_a_stream_completes_when_the_acknowledgements_are_lost() {
             let mut cb_closed = pin!(cb.closed());
             assert!(
                 poll_once(ca_closed.as_mut()).await.is_pending(),
-                "§18.1: a silent return path is not a connection error before \
+                "a silent return path is not a connection error before \
                  `DEAD_TIMEOUT`"
             );
             assert!(poll_once(cb_closed.as_mut()).await.is_pending());
@@ -595,19 +590,19 @@ async fn s12_a_stream_completes_when_the_acknowledgements_are_lost() {
         assert_same_bytes(
             &got,
             &want,
-            "§9.5: a range the peer already holds may be retransmitted, and must \
+            "a range the peer already holds may be retransmitted, and must \
              not be delivered twice",
         );
     })
     .await;
 }
 
-/// **S12 — the probe train backs off, and the transfer completes when the
+/// **The probe train backs off, and the transfer completes when the
 /// path heals.**
 ///
-/// §13.3: the PTO is *"doubled per consecutive unanswered probe
-/// (`2^pto_count`)"*, and `pto_count` *"resets to 0 whenever **any packet
-/// is newly acknowledged**"* — acknowledged, not *sent*. The distinction
+/// The PTO is doubled per consecutive unanswered probe (`2^pto_count`), and
+/// `pto_count` resets to 0 whenever **any packet is newly acknowledged** —
+/// acknowledged, not *sent*. The distinction
 /// is invisible to any assertion about completion, which is why this test
 /// asserts on the **probe schedule**.
 ///
@@ -620,12 +615,12 @@ async fn s12_a_stream_completes_when_the_acknowledgements_are_lost() {
 /// steps gives the probe instants to that resolution — which is ample
 /// against intervals that must double.
 ///
-/// **[ruling 223]** That identity holds only while A owes nothing else
-/// that would leave on this path, and it is a **precondition the body
-/// establishes**, not a property of the fabric. §7.3's path validation is
-/// the case that broke it: B's standing `PATH_CHALLENGE` (ruling 208)
-/// obliges A to emit a `PATH_RESPONSE`, which this counter cannot tell
-/// from a probe. The body quiesces that exchange before blocking the path.
+/// That identity holds only while A owes nothing else that would leave
+/// on this path, and it is a **precondition the body establishes**, not a
+/// property of the fabric. Path validation is the case that breaks it:
+/// B's standing `PATH_CHALLENGE` obliges A to emit a `PATH_RESPONSE`, which
+/// this counter cannot tell from a probe. The body quiesces that exchange
+/// before blocking the path.
 /// Anything else that makes A send without being a probe belongs in the
 /// same quiesce, and the symptom to recognise is **several samples on one
 /// instant**, which reads out as a 0 ns interval.
@@ -637,13 +632,12 @@ async fn s12_a_stream_completes_when_the_acknowledgements_are_lost() {
 ///   completes the transfer after the heal — so completion asserts
 ///   nothing. Caught by the interval assertion, from the side that
 ///   separates it: **not all intervals equal**, and the later interval at
-///   least half again the earlier. This is slice 2a's jitter defect in a
-///   new costume, where "no interval exceeds base + jitter" passed a core
-///   with no jitter at all.
+///   least half again the earlier. A bound like "no interval exceeds base +
+///   jitter" would pass a core with no jitter at all.
 /// * **A build that never probes.** Fewer than three samples; the count
 ///   assertion names it.
 /// * **A build that probes for ever without dying** is *not* separated
-///   here, and deliberately: `DEAD_TIMEOUT` is ruling 33's, tested at S25.
+///   here, and deliberately: `DEAD_TIMEOUT` is tested elsewhere.
 #[tokio::test(start_paused = true)]
 async fn s12_the_probe_train_backs_off_and_the_transfer_completes_on_heal() {
     local(async {
@@ -664,32 +658,29 @@ async fn s12_the_probe_train_backs_off_and_the_transfer_completes_on_heal() {
             .await
             .expect("accept_uni");
 
-        // **[ruling 223]** Quiesce §7.3's path validation before the window
-        // opens, or its traffic is counted as probes.
+        // Quiesce path validation before the window opens, or its traffic
+        // is counted as probes.
         //
-        // B accepted this connection, so §7.3 armed a budget against A's
-        // address and B owes a `PATH_CHALLENGE` until A answers it (ruling
-        // 208). Every challenge that reaches A obliges A to emit a
+        // B accepted this connection, so it armed a path-validation budget
+        // against A's address and B owes a `PATH_CHALLENGE` until A answers
+        // it. Every challenge that reaches A obliges A to emit a
         // `PATH_RESPONSE` — an `a → b` datagram that is **not** a probe, and
         // one this test would count as a probe if it left during the window.
         //
         // `settle()` cannot flush that exchange: it yields, it does not
-        // advance the paused clock, so with a 10 ms fabric delay and §12.4's
+        // advance the paused clock, so with a 10 ms fabric delay and the
         // 25 ms delayed-ACK timer the challenge is still in flight here.
-        // Measured on the build that failed: the first `advance(5ms)` below
-        // released it, three `a → b` datagrams landed on one instant, and
-        // both intervals read 0 ns.
+        // Without this, the first `advance(5ms)` below releases it, three
+        // `a → b` datagrams land on one instant, and both intervals read
+        // 0 ns.
         //
         // Advancing until the exchange completes validates B's address while
         // the path is still healthy, after which B owes nothing, A answers
         // nothing, and `blackholed` is A's probe count again. **No assertion
-        // below is weakened** — this removes a confound from the premise,
-        // which is the same repair ruling 219 made to the mobility fixture
-        // for the same reason.
+        // below is weakened** — this removes a confound from the premise.
         //
-        // This is the hazard the window comment below already names for
-        // §7.5's keepalive, arriving from a direction that comment could not
-        // have anticipated: the keepalive was kept out by *sizing*, and no
+        // This is the same kind of hazard the window comment below names for
+        // the keepalive, but the keepalive is kept out by *sizing*, and no
         // window size excludes this one, because path validation is owed
         // from the first packet of the connection rather than after 10 s.
         for _ in 0..8 {
@@ -706,18 +697,18 @@ async fn s12_the_probe_train_backs_off_and_the_transfer_completes_on_heal() {
         let start = tokio::time::Instant::now();
         let step = Duration::from_millis(5);
         // 8 s of virtual time. Chunk 1 was acknowledged before the
-        // blackhole, so §13.1 has a sample and the PTO is ≈85 ms — three
-        // probes inside 600 ms. The window is sized for the *un*-sampled
+        // blackhole, so the RTT estimator has a sample and the PTO is
+        // ≈85 ms — three probes inside 600 ms. The window is sized for the *un*-sampled
         // regime anyway (1 024 + 2 048 + 4 096 ms), so a build that takes
         // no RTT sample from an acked data packet still reports a probe
         // schedule rather than a bare "no probes".
         //
         // Two ceilings bound it, and 8 s is under both: `DEAD_TIMEOUT`
-        // (25 s), which ruling 33 arms at the **first** probe, and
-        // `KEEPALIVE_TIMEOUT` (10 s) — past which §7.5's keepalive would
+        // (25 s), which is armed at the **first** probe, and
+        // `KEEPALIVE_TIMEOUT` (10 s) — past which the keepalive would
         // start contributing blackholed sends that are not probes and
-        // silently corrupt this count. §7.5 is slice 7's, so it cannot
-        // fire today; the window is chosen so that it never will.
+        // silently corrupt this count. The window is chosen so that it
+        // never fires.
         let samples = 1600usize;
 
         let mut probe_times: Vec<Duration> = Vec::new();
@@ -737,7 +728,7 @@ async fn s12_the_probe_train_backs_off_and_the_transfer_completes_on_heal() {
 
         assert!(
             probe_times.len() >= 3,
-            "§13.3: with nothing acknowledged and packets outstanding the PTO must \
+            "with nothing acknowledged and packets outstanding the PTO must \
              arm and re-arm; only {} probe(s) left the wire in {:?} of virtual \
              time. A build that disarms the probe when the path goes quiet stops \
              here.",
@@ -749,7 +740,7 @@ async fn s12_the_probe_train_backs_off_and_the_transfer_completes_on_heal() {
         let later = probe_times[2] - probe_times[1];
         assert!(
             later > first,
-            "§13.3: consecutive unanswered probes double — the intervals were \
+            "consecutive unanswered probes double — the intervals were \
              {first:?} then {later:?}. All-equal intervals are what a build whose \
              `pto_count` resets on its own *sends* produces, and that build \
              completes the transfer after the heal exactly like a correct one, so \
@@ -757,7 +748,7 @@ async fn s12_the_probe_train_backs_off_and_the_transfer_completes_on_heal() {
         );
         assert!(
             later * 2 >= first * 3,
-            "§13.3: the second interval should be about twice the first \
+            "the second interval should be about twice the first \
              (`2^pto_count`); got {first:?} then {later:?}"
         );
 
@@ -769,20 +760,19 @@ async fn s12_the_probe_train_backs_off_and_the_transfer_completes_on_heal() {
         let got = read_to_end(&mut recv, "the transfer after the blackhole healed").await;
         let mut want = chunk1.clone();
         want.extend_from_slice(&chunk2);
-        assert_same_bytes(&got, &want, "§13: the blackholed range is retransmitted");
+        assert_same_bytes(&got, &want, "the blackholed range is retransmitted");
     })
     .await;
 }
 
-/// **S12/S13 — a stream that is retransmitting does not starve its
-/// sibling.**
+/// **A stream that is retransmitting does not starve its sibling.**
 ///
-/// S12 says the transfer survives loss; S13 says *"loss on one does not
-/// stall another"*. Slice 4b's S13 test builds a **permanent** hole and
-/// asserts a sibling still completes — but under slice 4 there was no
-/// retransmission to compete with. The question this test asks did not
-/// exist before slice 5: when the sender has both a **retransmission
-/// queue** and a large backlog on stream A, does stream B ever get a turn?
+/// A transfer survives loss, and loss on one stream must not stall another.
+/// The loss-free test of sibling streams builds a **permanent** hole and
+/// asserts a sibling still completes — but there is no retransmission to
+/// compete with there. This test asks: when the sender has both a
+/// **retransmission queue** and a large backlog on stream A, does stream B
+/// ever get a turn?
 ///
 /// The measurement is the completion **order**, taken from the paused
 /// clock inside each reader, not from the test's own sequencing — a
@@ -792,9 +782,8 @@ async fn s12_the_probe_train_backs_off_and_the_transfer_completes_on_heal() {
 /// # BROKEN BUILD
 ///
 /// * **A build that re-queues a lost range at the head of the rotation**
-///   (`push_front` where `push_back` belongs — ruling 114 used exactly
-///   this mutation): A monopolises the sender, B's 2 KiB lands only after
-///   A's 96 KiB and the instant comparison inverts.
+///   (`push_front` where `push_back` belongs): A monopolises the sender, B's
+///   2 KiB lands only after A's 96 KiB and the instant comparison inverts.
 /// * **A build with no rotation at all** — strict FIFO over the send
 ///   queue — fails the same assertion, and fails it *before* B's stream is
 ///   even visible at the peer, so the second `accept_uni` is where it
@@ -853,7 +842,7 @@ async fn s12_a_retransmitting_stream_does_not_starve_its_sibling() {
         assert_eq!(
             r_a.id(),
             a_send.id(),
-            "ruling 112: the first `accept_uni` yields the first stream opened"
+            "the first `accept_uni` yields the first stream opened"
         );
         assert_eq!(r_b.id(), b_send.id());
 
@@ -877,7 +866,7 @@ async fn s12_a_retransmitting_stream_does_not_starve_its_sibling() {
 
         assert!(
             b_done.1 < a_done.1,
-            "S13: stream B carries 2 KiB and stream A 96 KiB with a twelve-packet \
+            "stream B carries 2 KiB and stream A 96 KiB with a twelve-packet \
              hole to retransmit — B must finish first. B finished at {:?} and A at \
              {:?}, which is what a sender that services A's retransmission queue \
              to exhaustion before rotating produces.",
@@ -897,36 +886,33 @@ async fn s12_a_retransmitting_stream_does_not_starve_its_sibling() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// S28 — delivery confirmation
+// Delivery confirmation
 // ══════════════════════════════════════════════════════════════════════
 
-/// **S28 — `write; finish; acked(); close()` does not lose its tail.**
+/// **`write; finish; acked(); close()` does not lose its tail.**
 ///
-/// > The application can await transport-level acknowledgement of what it
-/// > has sent, then `close()` without loss.
+/// The application can await transport-level acknowledgement of what it has
+/// sent, then `close()` without loss.
 ///
-/// The farewell message, ruling 47's whole subject. §15.2 is deliberately
-/// **unchanged** — `close()` still drops stream, recovery and congestion
-/// state immediately — so the only thing standing between a lossy path and
-/// a silently truncated last message is this verb.
+/// This is the farewell message. `close()` drops stream, recovery and
+/// congestion state immediately, so the only thing standing between a lossy
+/// path and a silently truncated last message is this verb.
 ///
 /// # BROKEN BUILD
 ///
-/// * **`acked()` resolves on `finish()`** — the tempting one-liner, and
-///   the exact pre-ruling-47 behaviour. The two index-dropped datagrams
-///   are still outstanding when `close()` lands, §15.2 frees the recovery
-///   state, they are never retransmitted, and **the peer's read is
-///   short** — it never reaches its EOF and [`read_to_end`] fails inside
-///   [`recovering`]. *The assertion is on the peer's bytes, not on
-///   `acked()` returning*; a build that returns `Ok(())` for the wrong
-///   reason is caught only there.
+/// * **`acked()` resolves on `finish()`** — the tempting one-liner, and it loses the tail. The two
+///   index-dropped datagrams are still outstanding when `close()` lands, `close()` frees the
+///   recovery state, they are never retransmitted, and **the peer's read is short** — it never
+///   reaches its EOF and [`read_to_end`] fails inside [`recovering`]. *The assertion is on the
+///   peer's bytes, not on `acked()` returning*; a build that returns `Ok(())` for the wrong reason
+///   is caught only there.
 /// * **`acked()` returns `WriteError::Finished`** because it was called
-///   after `finish()`. §16.2:4424 forbids it in terms — *"It is legal and
-///   expected after `finish()`, and never returns `WriteError::Finished`
-///   for that reason"* — and the `assert_eq!` names it.
+///   after `finish()`. `acked()` is legal and expected after `finish()`,
+///   and never returns `WriteError::Finished` for that reason; the
+///   `assert_eq!` names it.
 /// * **A build with no loss injected.** The drop window must have been
 ///   reached; otherwise the close could not have lost anything and the
-///   test would pass the pre-ruling-47 ordering too.
+///   test would pass a build that resolves at `finish()` too.
 #[tokio::test(start_paused = true)]
 async fn s28_a_stream_acked_before_the_close_does_not_lose_its_tail() {
     local(async {
@@ -951,11 +937,11 @@ async fn s28_a_stream_acked_before_the_close_does_not_lose_its_tail() {
         let want = payload(4096);
 
         let mut send = within(ca.open_uni(), "open_uni").await.expect("open_uni");
-        write_all(&mut send, &want, "S28 write").await;
+        write_all(&mut send, &want, "write").await;
         settle().await;
 
-        // Claimed before the close, so only ruling 128's *read* clause is
-        // in play below and not its accept latch.
+        // Claimed before the close, so only the *read* side of the death
+        // latch is in play below and not the accept side.
         let mut recv = recovering(cb.accept_uni(), "accept_uni")
             .await
             .expect("accept_uni");
@@ -965,11 +951,11 @@ async fn s28_a_stream_acked_before_the_close_does_not_lose_its_tail() {
         assert_eq!(
             recovering(send.acked(), "SendStream::acked").await,
             Ok(()),
-            "§16.2:4424 / ruling 47: `acked()` after `finish()` is legal and \
+            "`acked()` after `finish()` is legal and \
              expected, and never reports `WriteError::Finished`"
         );
 
-        // §15.2's licence to drop recovery state, exercised immediately.
+        // `close()` may drop recovery state, and does so immediately.
         ca.close(NO_ERROR, b"").await;
         settle().await;
 
@@ -977,7 +963,7 @@ async fn s28_a_stream_acked_before_the_close_does_not_lose_its_tail() {
         assert_same_bytes(
             &got,
             &want,
-            "S28: every byte written before `acked()` resolved is at the peer, \
+            "every byte written before `acked()` resolved is at the peer, \
              and the FIN with it",
         );
 
@@ -986,17 +972,17 @@ async fn s28_a_stream_acked_before_the_close_does_not_lose_its_tail() {
             a_sends > last_dropped,
             "A's wire reached index {a_sends}, short of the drop window ending at \
              {last_dropped}: nothing was destroyed, so `close()` had nothing to \
-             lose and this test would pass the pre-ruling-47 ordering"
+             lose and this test would pass a build that resolves at `finish()`"
         );
     })
     .await;
 }
 
-/// **S28 — `Connection::acked()` covers every stream, not the last one
+/// **`Connection::acked()` covers every stream, not the last one
 /// written.**
 ///
-/// §16.2:4428: the snapshot is *"every byte handed to the connection at
-/// the instant of the call, **across every stream**"*.
+/// The snapshot is every byte handed to the connection at the instant of
+/// the call, **across every stream**.
 ///
 /// # BROKEN BUILD
 ///
@@ -1049,7 +1035,7 @@ async fn s28_connection_acked_covers_every_stream_before_the_close() {
         assert_eq!(
             recovering(ca.acked(), "Connection::acked").await,
             Ok(()),
-            "rulings 47/54: the snapshot spans every stream, and both were \
+            "the snapshot spans every stream, and both were \
              written before the call"
         );
 
@@ -1059,12 +1045,12 @@ async fn s28_connection_acked_covers_every_stream_before_the_close() {
         assert_same_bytes(
             &read_to_end(&mut r1, "s1 after the close").await,
             &first,
-            "S28: stream 1 carried the injected hole and must still be whole",
+            "stream 1 carried the injected hole and must still be whole",
         );
         assert_same_bytes(
             &read_to_end(&mut r2, "s2 after the close").await,
             &second,
-            "S28: stream 2 as well",
+            "stream 2 as well",
         );
 
         let a_sends = sent_from(&tap, pair.a.addr());
@@ -1078,12 +1064,12 @@ async fn s28_connection_acked_covers_every_stream_before_the_close() {
     .await;
 }
 
-/// **S28 — an empty snapshot resolves at once, alive or dead.**
+/// **An empty snapshot resolves at once, alive or dead.**
 ///
-/// `CONTRACT-5b.md` §2.5: *"An **empty** snapshot (nothing ever written)
-/// resolves `Ok(())` on the first poll, on a live *or* dead
-/// connection."* The dead half is ruling 135 in its cheapest form — the
-/// death latch must not outrank a settled snapshot.
+/// An **empty** snapshot (nothing ever written) resolves `Ok(())` on the
+/// first poll, on a live *or* dead connection. The dead half is the death
+/// latch case in its cheapest form: the latch must not outrank a settled
+/// snapshot.
 ///
 /// # BROKEN BUILD
 ///
@@ -1093,7 +1079,7 @@ async fn s28_connection_acked_covers_every_stream_before_the_close() {
 ///   helper that also runs on idle connections, so it is not a contrived
 ///   input.
 /// * **A build that consults the death latch first** (the plain reading of
-///   ruling 124's order) returns `Err(ConnectionLost)` on the second half.
+///   the precedence order) returns `Err(ConnectionLost)` on the second half.
 ///   Asserting only the live half would pass it — which is why both halves
 ///   are here, on one connection, in one test.
 /// * **A build that resolves eventually rather than immediately** is
@@ -1114,7 +1100,7 @@ async fn s28_connection_acked_on_an_empty_snapshot_resolves_at_once_live_and_dea
             assert_eq!(
                 poll_once(live.as_mut()).await,
                 Poll::Ready(Ok(())),
-                "CONTRACT-5b §2.5: an empty snapshot is settled by definition and \
+                "an empty snapshot is settled by definition and \
                  resolves on the first poll"
             );
         }
@@ -1134,24 +1120,23 @@ async fn s28_connection_acked_on_an_empty_snapshot_resolves_at_once_live_and_dea
         assert_eq!(
             poll_once(dead.as_mut()).await,
             Poll::Ready(Ok(())),
-            "ruling 135: both `acked()` verbs answer from their settled snapshot \
+            "both `acked()` verbs answer from their settled snapshot \
              **before** the death latch. Nothing was ever written, so there is \
              nothing the death can have prevented — reporting `ConnectionLost` \
-             here is ruling 121's misreport with its sign flipped"
+             here is a misreport with its sign flipped"
         );
     })
     .await;
 }
 
-/// **S28 — a fully acknowledged transfer never reports `ConnectionLost`.**
+/// **A fully acknowledged transfer never reports `ConnectionLost`.**
 ///
-/// Ruling 135, and the reason it exists: *"The peer's ACK and its CLOSE
-/// can arrive in one driver pass"*. §16.2:4362 describes the receiving
-/// end of the same race — *"a sender that writes, finishes and drops its
-/// handles closes implicitly, its peer's driver processes the data and the
-/// CLOSE in one pass, and the peer's application is woken **after** the
-/// latch is set"* — and ruling 135 is that defect on the **sender's**
-/// side, reachable by the identical mechanism.
+/// The peer's ACK and its CLOSE can arrive in one driver pass. On the
+/// receiving side the same race looks like this: a sender that writes,
+/// finishes and drops its handles closes implicitly, its peer's driver
+/// processes the data and the CLOSE in one pass, and the peer's application
+/// is woken **after** the latch is set. This test covers the **sender's**
+/// side of that race, reachable by the identical mechanism.
 ///
 /// Here the peer reads everything, acknowledges everything, and closes.
 /// Both verbs are then asked, on a connection that is already dead.
@@ -1159,7 +1144,7 @@ async fn s28_connection_acked_on_an_empty_snapshot_resolves_at_once_live_and_dea
 /// # BROKEN BUILD
 ///
 /// * **A build that checks the death latch before the settled snapshot**
-///   — the plain reading of ruling 124's precedence order, and the one an
+///   — the plain reading of the precedence order, and the one an
 ///   implementer writes first — reports `Err(ConnectionLost)` over a
 ///   transfer that completed in full. The application's only recourse is
 ///   then to resend a message the peer already has.
@@ -1189,7 +1174,7 @@ async fn s28_a_fully_acknowledged_transfer_does_not_report_connection_lost() {
         // The peer acknowledged everything, then closed. No `settle()` sits
         // between the two on this side: the ACK and the CLOSE are given
         // every chance to reach A's driver in one pass, which is the race
-        // ruling 135 names.
+        // described above.
         cb.close(NO_ERROR, b"done").await;
         settle().await;
 
@@ -1204,26 +1189,26 @@ async fn s28_a_fully_acknowledged_transfer_does_not_report_connection_lost() {
         assert_eq!(
             within(send.acked(), "SendStream::acked after the death").await,
             Ok(()),
-            "ruling 135 / CONTRACT-5b §2.5 outcome 2: this half reached \
+            "this half reached \
              `DataRecvd` — every byte and the FIN acknowledged — and a stream \
              that completed did not un-complete when the connection died"
         );
         assert_eq!(
             within(ca.acked(), "Connection::acked after the death").await,
             Ok(()),
-            "ruling 135: the connection verb answers from the same settled \
+            "the connection verb answers from the same settled \
              snapshot, before the same latch"
         );
     })
     .await;
 }
 
-/// **S28 — an *un*acknowledged transfer on a dead connection reports the
+/// **An *un*acknowledged transfer on a dead connection reports the
 /// loss.**
 ///
-/// The other side of ruling 135, and the reason the test above is not
-/// passed by `Ok(())`-always. `CONTRACT-5b.md` §2.5 outcome 3: the death
-/// latch stands wherever the snapshot is **not** settled.
+/// The other side of the previous test, and the reason it is not passed by
+/// `Ok(())`-always: the death latch stands wherever the snapshot is
+/// **not** settled.
 ///
 /// # BROKEN BUILD
 ///
@@ -1232,9 +1217,9 @@ async fn s28_a_fully_acknowledged_transfer_does_not_report_connection_lost() {
 ///   the strictly more dangerous error of the two: it tells an application
 ///   its farewell message was received when the path was blackholed
 ///   throughout.
-/// * **A build that parks on a dead connection**: rulings 124/128 —
-///   *"Parking is never permitted on a dead connection"* — and [`within`]
-///   fails rather than hanging.
+/// * **A build that parks on a dead connection**: parking is never
+///   permitted on a dead connection, and [`within`] fails rather than
+///   hanging.
 ///
 /// Both `acked()` calls here are made **after** the latch is already set.
 /// The other order — parked first, death second — is
@@ -1277,7 +1262,7 @@ async fn s28_an_unacknowledged_transfer_on_a_dead_connection_reports_the_loss() 
                 code: NO_ERROR,
                 reason: b"bye".to_vec(),
             })),
-            "CONTRACT-5b §2.5 outcome 3: nothing was acknowledged, so the death \
+            "nothing was acknowledged, so the death \
              latch is the answer — and it must carry the peer's code and reason, \
              not a bare `TimedOut`"
         );
@@ -1287,30 +1272,23 @@ async fn s28_an_unacknowledged_transfer_on_a_dead_connection_reports_the_loss() 
                 code: NO_ERROR,
                 reason: b"bye".to_vec(),
             }),
-            "ruling 135 does not make `acked()` blind to the death — only to a \
-             death that arrived after the snapshot had already settled"
+            "`acked()` is not blind to the death — only to a death that arrived \
+             after the snapshot had already settled"
         );
     })
     .await;
 }
 
-/// **S28 — an `acked()` already parked when the connection dies wakes.**
+/// **An `acked()` already parked when the connection dies wakes.**
 ///
-/// The mirror of the test above, and the one the **binding contract's own
-/// waker list argues for**. `CONTRACT-5b.md` §2.5 parks
-/// `SendStream::acked()` in `blocked_ackers`, *"woken by
-/// `ConnEvent::StreamFinished { r }` and by `ConnEvent::StreamReset
-/// { r, .. }`"* — and **the death latch is not in that list**, while the
-/// sibling paragraph for `Connection::acked()` two entries below ends
-/// *"and on the latch"*. Working rule 8: a list is read as exhaustive
-/// whether or not it says so. Taken exhaustively, a `SendStream::acked()`
-/// that is already parked when the connection dies is woken by nothing,
-/// and rulings 124/128's *"Parking is never permitted on a dead
-/// connection"* is violated in the one direction no reader can escape —
-/// the application is asleep, not asking.
-///
-/// Reported in `TESTS-5b.md` §3 rather than resolved (working rule 3);
-/// this test is what a red would look like.
+/// The mirror of the test above: the death arrives while an `acked()` is
+/// already parked. `SendStream::acked()` parks in `blocked_ackers`, woken by
+/// `ConnEvent::StreamFinished { r }` and by `ConnEvent::StreamReset { r, .. }`.
+/// A build that wakes it by nothing else leaves it asleep for ever when the
+/// connection dies. Parking is never permitted on a dead connection, and
+/// this violation is the one no reader can escape: the application is
+/// asleep, not asking. `Connection::acked()` is also woken on the death
+/// latch.
 ///
 /// # BROKEN BUILD
 ///
@@ -1319,10 +1297,9 @@ async fn s28_an_unacknowledged_transfer_on_a_dead_connection_reports_the_loss() 
 ///   finished-and-acknowledged nor reset, and no further event will ever
 ///   arrive on a dead connection. [`within`] reports it instead of hanging
 ///   the suite.
-/// * **A build that resolves them `Ok(())`** — the ruling-135 over-reach —
-///   is caught by the exact error values: nothing was acknowledged, so
-///   the settled snapshot is empty of settled bytes and the latch is the
-///   answer.
+/// * **A build that resolves them `Ok(())`** — the over-reach — is caught by
+///   the exact error values: nothing was acknowledged, so the settled
+///   snapshot is empty of settled bytes and the latch is the answer.
 #[tokio::test(start_paused = true)]
 async fn s28_a_parked_acked_wakes_when_the_connection_dies() {
     local(async {
@@ -1362,8 +1339,8 @@ async fn s28_a_parked_acked_wakes_when_the_connection_dies() {
                 code: NO_ERROR,
                 reason: b"bye".to_vec(),
             })),
-            "CONTRACT-5b §2.5 lists `blocked_ackers`' wakers as `StreamFinished` \
-             and `StreamReset` and omits the latch — a parked `acked()` that the \
+            "`blocked_ackers` is woken by `StreamFinished` and `StreamReset`, and \
+             must also be woken by the latch — a parked `acked()` that the \
              death does not wake is a permanent hang, and it is the one shape the \
              application cannot poll its way out of"
         );
@@ -1373,25 +1350,24 @@ async fn s28_a_parked_acked_wakes_when_the_connection_dies() {
                 code: NO_ERROR,
                 reason: b"bye".to_vec(),
             }),
-            "the contract *does* say `settled_wakers` is woken on the latch — this \
+            "`settled_wakers` is woken on the latch — this \
              half is here so a red on the half above is unambiguous"
         );
     })
     .await;
 }
 
-/// **S28 — `SendStream::acked()` before `finish()` parks, and resolves
+/// **`SendStream::acked()` before `finish()` parks, and resolves
 /// after it.**
 ///
-/// Ruling 139(e): *"`SendStream::acked()` **before `finish()` parks and
-/// does not resolve**"*, because §16.2 requires *"every byte … **and its
-/// FIN**"* and a FIN that was never queued cannot be acknowledged. It is
-/// the one shape a caller writes by accident —
-/// `write(..).await; acked().await;` — and it looks like a hang.
+/// `SendStream::acked()` **before `finish()` parks and does not resolve**,
+/// because it waits for every byte **and the FIN**, and a FIN that was never
+/// queued cannot be acknowledged. It is the one shape a caller writes by
+/// accident — `write(..).await; acked().await;` — and it looks like a hang.
 ///
 /// **The park is asserted with a bounded [`is_pending`], never with a bare
-/// `await`**: a bare await against a build that honours 139(e) hangs the
-/// suite rather than reporting anything.
+/// `await`**: a bare await against a correct build hangs the suite rather
+/// than reporting anything.
 ///
 /// # BROKEN BUILD — and why both halves are needed
 ///
@@ -1402,9 +1378,8 @@ async fn s28_a_parked_acked_wakes_when_the_connection_dies() {
 /// * **A build that never resolves `acked()` at all** — or one that waits
 ///   for a `StreamFinished` it never subscribes to — passes the
 ///   `is_pending` half for the wrong reason entirely. Caught by the second
-///   half, on the same stream, in the same test. Working rule 9: the
-///   assertion has to come from the side that separates, and here that
-///   takes both sides.
+///   half, on the same stream, in the same test. The assertion has to come
+///   from the side that separates, and here that takes both sides.
 #[tokio::test(start_paused = true)]
 async fn s28_stream_acked_parks_before_finish_and_resolves_after_it() {
     local(async {
@@ -1425,7 +1400,7 @@ async fn s28_stream_acked_parks_before_finish_and_resolves_after_it() {
 
         assert!(
             is_pending(send.acked()).await,
-            "ruling 139(e): before `finish()` there is no FIN to acknowledge, so \
+            "before `finish()` there is no FIN to acknowledge, so \
              `acked()` parks — even with every written byte already acknowledged. \
              A build that resolves here tells `write().await; acked().await;` that \
              a stream it has not finished is safely delivered."
@@ -1435,7 +1410,7 @@ async fn s28_stream_acked_parks_before_finish_and_resolves_after_it() {
         assert_eq!(
             within(send.acked(), "acked after finish").await,
             Ok(()),
-            "§16.2:4424: and once the FIN *is* queued and acknowledged it \
+            "and once the FIN *is* queued and acknowledged it \
              resolves — the half that stops the park above being satisfied by a \
              build that never resolves at all"
         );
@@ -1451,13 +1426,12 @@ async fn s28_stream_acked_parks_before_finish_and_resolves_after_it() {
     .await;
 }
 
-/// **S28 — `acked()` reports the reset that abandoned its bytes.**
+/// **`acked()` reports the reset that abandoned its bytes.**
 ///
-/// §16.2:4425: *"It returns `Reset(code)` if the stream was reset before
-/// its data was acknowledged"*, and `CONTRACT-5b.md` §2.5 outcome 1 puts
-/// that first in ruling 124's precedence order. §9.6's abandoned bytes are
-/// never acknowledged, so the alternative to reporting the reset is
-/// waiting for ever.
+/// `acked()` returns `Reset(code)` if the stream was reset before its data
+/// was acknowledged, and that outranks the other outcomes. Bytes abandoned
+/// by a reset are never acknowledged, so the alternative to reporting the
+/// reset is waiting for ever.
 ///
 /// The forward path is blackholed for the whole test, so nothing *can* be
 /// acknowledged: the `Pending` observed before the reset is caused by the
@@ -1467,10 +1441,10 @@ async fn s28_stream_acked_parks_before_finish_and_resolves_after_it() {
 /// # BROKEN BUILD
 ///
 /// * **A build that only ever resolves `Ok`** hangs here, for ever, on
-///   bytes §9.6 guarantees will never be acknowledged.
+///   abandoned bytes that will never be acknowledged.
 /// * **A build that reports `WriteError::Finished`** — the handle *was*
-///   finished — is caught by the exact `assert_eq!`; §16.2 forbids that
-///   variant from this verb outright.
+///   finished — is caught by the exact `assert_eq!`; this verb never
+///   returns that variant.
 /// * **A build that reports `Ok(())` on a reset**, treating abandonment as
 ///   completion, tells the application its farewell message landed when it
 ///   was thrown away. Same `assert_eq!`, other side.
@@ -1512,36 +1486,34 @@ async fn s28_stream_acked_reports_the_reset_that_abandoned_its_bytes() {
         assert_eq!(
             within(send.acked(), "acked after reset").await,
             Err(WriteError::Reset(CODE)),
-            "§16.2:4425 / CONTRACT-5b §2.5 outcome 1: the reset outranks \
+            "the reset outranks \
              everything, carries the application's own code, and is never \
              `WriteError::Finished` — {CODE:#x} is deliberately not `0`, which is \
-             §16.2's drop default, so the two cannot be confused"
+             the drop default, so the two cannot be confused"
         );
     })
     .await;
 }
 
-/// **S28 — a reset inside the snapshot lets `Connection::acked()`
-/// resolve.**
+/// **A reset inside the snapshot lets `Connection::acked()` resolve.**
 ///
-/// §16.2:4431: the snapshot resolves when each byte is acknowledged *"**or
-/// abandoned by a reset** (§9.6: an abandoned byte is never acknowledged,
-/// and waiting on one would never terminate)"*. `SPEC.md`'s own test
-/// obligation for ruling 47 names this case explicitly: *"a stream reset
-/// inside the snapshot lets `acked()` resolve `Ok(())` rather than waiting
-/// on bytes that will never be acknowledged"*.
+/// The snapshot resolves when each byte is acknowledged **or abandoned by
+/// a reset**: an abandoned byte is never acknowledged, and waiting on one
+/// would never terminate. A stream reset inside the snapshot lets `acked()`
+/// resolve `Ok(())` rather than waiting on bytes that will never be
+/// acknowledged.
 ///
 /// The future is **held across the reset**, so this is one snapshot taken
 /// while the bytes were live and then abandoned — not a fresh snapshot
 /// taken after the reset, which a build could satisfy by simply omitting
-/// reset streams. It therefore also pins the wakeup: `CONTRACT-5b.md`
-/// §2.5 requires `settled_wakers` to be woken on **every** `StreamReset`.
+/// reset streams. It therefore also pins the wakeup: `settled_wakers` must
+/// be woken on **every** `StreamReset`.
 ///
 /// # BROKEN BUILD
 ///
 /// * **A build that waits for acknowledgement of abandoned bytes** never
-///   resolves; §9.6 guarantees those bytes are never acknowledged, so this
-///   is a permanent hang in an application's shutdown path.
+///   resolves; those bytes are never acknowledged, so this is a permanent
+///   hang in an application's shutdown path.
 /// * **A build that wakes `settled_wakers` only on `StreamFinished`**
 ///   leaves the future parked with its condition already true — the
 ///   subtler half, and the one the held future is here to catch.
@@ -1581,19 +1553,19 @@ async fn s28_connection_acked_resolves_when_a_stream_in_the_snapshot_is_reset() 
         assert_eq!(
             within(snapshot, "the held snapshot after both resets").await,
             Ok(()),
-            "§16.2:4431: every byte in the snapshot is now abandoned by a reset, \
+            "every byte in the snapshot is now abandoned by a reset, \
              which settles it — waiting on an abandoned byte never terminates"
         );
     })
     .await;
 }
 
-/// **S28 — `Connection::acked()` terminates while a bulk stream is still
+/// **`Connection::acked()` terminates while a bulk stream is still
 /// being written.**
 ///
-/// §16.2:4433: *"Bytes written **after** the call do not extend it, so
+/// Bytes written **after** the call do not extend the snapshot, so
 /// `acked()` terminates on a live connection even while a bulk stream is
-/// still being written."* This is the clause that makes the verb a
+/// still being written. This is the clause that makes the verb a
 /// *snapshot* rather than a quiescence check, and the one a plausible
 /// implementation gets wrong.
 ///
@@ -1614,8 +1586,8 @@ async fn s28_connection_acked_resolves_when_a_stream_in_the_snapshot_is_reset() 
 /// congestion window, on a reader that stopped draining — the "still being
 /// written" premise would be false and a re-read-each-poll build would
 /// terminate too, passing for free. So the writer's progress is counted
-/// and the test asserts it **moved across the call**. Working rule 9: a
-/// bound the degenerate case satisfies asserts nothing.
+/// and the test asserts it **moved across the call**. A bound the
+/// degenerate case satisfies asserts nothing.
 #[tokio::test(start_paused = true)]
 async fn s28_connection_acked_terminates_while_a_bulk_stream_is_still_being_written() {
     local(async {
@@ -1671,7 +1643,7 @@ async fn s28_connection_acked_terminates_while_a_bulk_stream_is_still_being_writ
         // A reader, so the writer keeps being *granted* credit: a writer
         // parked for ever on flow control is not "still being written", and
         // a re-read-at-each-poll build would terminate too — passing for
-        // free, which is working rule 9's failure.
+        // free.
         let reader = tokio::task::spawn_local(async move {
             let mut buf = vec![0u8; 8192];
             while let Ok(Some(_)) = r_bulk.read(&mut buf).await {
@@ -1690,7 +1662,7 @@ async fn s28_connection_acked_terminates_while_a_bulk_stream_is_still_being_writ
         assert_eq!(
             recovering(ca.acked(), "Connection::acked under a live writer").await,
             Ok(()),
-            "§16.2:4433: the snapshot is taken once — bytes written after the call \
+            "the snapshot is taken once — bytes written after the call \
              do not extend it. A build that re-reads every stream's offset at each \
              poll never resolves this."
         );
@@ -1718,24 +1690,19 @@ async fn s28_connection_acked_terminates_while_a_bulk_stream_is_still_being_writ
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// E5a / E5b — Appendix B's ladder and survival obligations (ruling 254)
+// E5a / E5b — the backoff ladder and the survival envelope
 // ══════════════════════════════════════════════════════════════════════
 //
-// > **The backoff ladder and the survival envelope** (§13.3, ruling 254):
-// > probe intervals under a black-holed path are **not all equal** and are
-// > **capped at 8 ×** the base PTO with the capped rung reached — both
-// > sides, so an always-at-base build and an uncapped build each fail; and
-// > at 50 % random loss a bounded transfer completes inside `DEAD_TIMEOUT`
-// > in ≥ 30 % of runs (the audit's E5a/E5b, discharged by the story
-// > suite).
-//
-// Written by round 40's blind test author from that obligation, §13.3 as
-// amended and rulings 249/254 — never from the implementation.
+// Probe intervals under a black-holed path are **not all equal** and are
+// **capped at 8 ×** the base PTO with the capped rung reached — both
+// sides, so an always-at-base build and an uncapped build each fail; and
+// at 50 % random loss a bounded transfer completes inside `DEAD_TIMEOUT`
+// in ≥ 30 % of runs.
 //
 // **Why the departures are read off `blackholed` and not off the tap.**
 // A blackholed send is counted by `Network::sends()` and is *absent* from
 // the tap, so the difference is a **counter-proved** loss (this file's own
-// doctrine, §"working rule 9" in the header). It has a second virtue here:
+// doctrine: the loss must be proved). It has a second virtue here:
 // under `block_path(a, b)` it counts **A's** datagrams only, so B's ACKs
 // and keepalives cannot be mistaken for probes. The tap cannot do that —
 // a blackholed datagram never reaches it, so `sent_from` sees nothing at
@@ -1754,8 +1721,8 @@ const LADDER_STEP: Duration = Duration::from_millis(2);
 ///
 /// Long enough for **six rungs on either ladder**, which is what makes the
 /// red land on the assertion rather than on the sample size: six rungs of
-/// the ratified ladder (`1+2+4+8+8+8 = 31 ×` a ~77 ms base) take ≈ 2.4 s,
-/// six of the pre-254 one (`1+2+4+8+16+32 = 63 ×`) take ≈ 4.9 s. Six
+/// the capped ladder (`1+2+4+8+8+8 = 31 ×` a ~77 ms base) take ≈ 2.4 s,
+/// six of a ladder capped at 2⁶ (`1+2+4+8+16+32 = 63 ×`) take ≈ 4.9 s. Six
 /// seconds covers both and is deliberately far inside `DEAD_TIMEOUT`, so
 /// nothing here observes a corpse.
 const LADDER_WINDOW: Duration = Duration::from_secs(6);
@@ -1770,7 +1737,7 @@ const LADDER_WINDOW: Duration = Duration::from_secs(6);
 /// the assertion has to separate.
 const RUNG_TOLERANCE: Duration = Duration::from_millis(24);
 
-/// The multipliers §13.3 says the announced probe cadence walks:
+/// The multipliers the announced probe cadence walks:
 /// `2^pto_count` capped at `PTO_BACKOFF_CAP` = 2³.
 ///
 /// Written out rather than derived from the constant. A test that imports
@@ -1783,7 +1750,7 @@ const LADDER: [u32; 6] = [1, 2, 4, 8, 8, 8];
 ///
 /// One direction is black-holed and the departure instants of A's
 /// datagrams are sampled in virtual time. The first departure is the
-/// stream data; every one after it is a §13.3 probe, because nothing else
+/// stream data; every one after it is a probe, because nothing else
 /// A owes can fire inside the window (its passive keepalive is 10 s out,
 /// and B's traffic is on the unblocked direction and never counted here).
 ///
@@ -1792,34 +1759,33 @@ const LADDER: [u32; 6] = [1, 2, 4, 8, 8, 8];
 /// * **A build that never backs off** announces the same interval for
 ///   ever: `[1,1,1,1,1,1]`. Caught by the multiplier vector and, stated
 ///   separately, by the *not all equal* assertion. This is the half a
-///   "no interval exceeds 8 ×" bound satisfies for free — working rule 9.
-/// * **A build with the pre-254 cap, or with no cap at all**, doubles past
+///   "no interval exceeds 8 ×" bound satisfies for free.
+/// * **A build with a cap of 2⁶, or with no cap at all**, doubles past
 ///   the ceiling: `[1,2,4,8,16,…]`. Caught by the multiplier vector and by
 ///   the *no rung exceeds 8 × base* assertion.
 /// * **A build that caps too early** — say at 4 × — gives `[1,2,4,4,4,4]`
 ///   and fails the vector at rung 3. The vector is asserted whole for this
 ///   reason: a pair of inequalities admits every ladder between them.
-/// * **A build with no loss at all** — the working-rule-9 failure this
-///   file exists to avoid. Caught by the `blackholed` counter, which must
-///   have grown once per sampled rung: if the datagrams reached the fabric
+/// * **A build with no loss at all** — the failure this file exists to
+///   avoid. Caught by the `blackholed` counter, which must have grown once
+///   per sampled rung: if the datagrams reached the fabric
 ///   there was nothing to probe about.
 ///
-/// The base is **measured, not assumed**: it is the first rung. §13.3's
+/// The base is **measured, not assumed**: it is the first rung. The formula
 /// `PTO = srtt + max(4·rttvar, K_GRANULARITY) + MAX_ACK_DELAY` is pinned
 /// by exact equality in the core's own tests, and re-deriving it here
 /// would make this test fail for that arithmetic rather than for the shape
 /// it is about. What is asserted is the sequence of **ratios**, which is
-/// the whole of §13.3's `2^pto_count`-capped-at-`PTO_BACKOFF_CAP`.
+/// the whole of `2^pto_count` capped at `PTO_BACKOFF_CAP`.
 ///
-/// The RTT is warmed first, with `Connection::acked()`, for the reason
-/// ruling 249 gives when it describes the same construction: a cold
-/// estimator puts the base at `K_INITIAL_RTT`-derived ~1 024 ms and the
+/// The RTT is warmed first, with `Connection::acked()`, for this reason: a
+/// cold estimator puts the base at `K_INITIAL_RTT`-derived ~1 024 ms and the
 /// later rungs of *either* ladder outside any window that stays inside
 /// `DEAD_TIMEOUT`. It buys a second thing, and the assertion below names
 /// it: awaiting an acknowledgement advances virtual time through a full
-/// round trip, which **quiesces §7.3's path validation** before the window
-/// opens — ruling 223's confound, where B's standing `PATH_CHALLENGE`
-/// makes A emit a `PATH_RESPONSE` that this counter would read as a probe.
+/// round trip, which **quiesces path validation** before the window
+/// opens — otherwise B's standing `PATH_CHALLENGE` makes A emit a
+/// `PATH_RESPONSE` that this counter would read as a probe.
 #[tokio::test(start_paused = true)]
 async fn e5a_the_probe_ladder_backs_off_and_holds_at_eight_times_the_base() {
     local(async {
@@ -1842,7 +1808,7 @@ async fn e5a_the_probe_ladder_backs_off_and_holds_at_eight_times_the_base() {
         assert_eq!(
             within(ca.acked(), "warm acked").await,
             Ok(()),
-            "fixture: the warm-up must be acknowledged, or §13.1 has no \
+            "fixture: the warm-up must be acknowledged, or the RTT estimator has no \
              sample and the ladder below is drawn on `K_INITIAL_RTT`"
         );
         let mut buf = vec![0u8; 4096];
@@ -1898,10 +1864,10 @@ async fn e5a_the_probe_ladder_backs_off_and_holds_at_eight_times_the_base() {
         let base = rungs[0];
         assert!(
             rungs.iter().all(|r| *r > Duration::ZERO),
-            "**ruling 223's confound.** Two departures on one instant read \
-             out as a 0 ns rung, and the usual cause is §7.3's path \
+            "Two departures on one instant read \
+             out as a 0 ns rung, and the usual cause is path \
              validation leaking into the window: B's standing \
-             `PATH_CHALLENGE` (ruling 208) obliges A to emit a \
+             `PATH_CHALLENGE` obliges A to emit a \
              `PATH_RESPONSE`, which this counter cannot tell from a probe. \
              The warm-up above quiesces that exchange by advancing virtual \
              time through a full acknowledged round trip — the same repair \
@@ -1924,25 +1890,25 @@ async fn e5a_the_probe_ladder_backs_off_and_holds_at_eight_times_the_base() {
         assert_eq!(
             multipliers[..LADDER.len()],
             LADDER,
-            "§13.3: the probe interval is `2^pto_count` capped at \
+            "the probe interval is `2^pto_count` capped at \
              `PTO_BACKOFF_CAP` = 2³. Base {base:?}, rungs {rungs:?}"
         );
 
         // The two halves stated on their own, because the vector above is
-        // one assertion and Appendix B asks for both sides by name.
+        // one assertion and both sides matter on their own.
         assert!(
             rungs[..LADDER.len()].iter().any(|r| *r != base),
-            "§13.3: *not all equal* — a build that never backs off announces \
+            "*not all equal* — a build that never backs off announces \
              the base interval for ever and probes a dead path ~13 times a \
              second. Rungs {rungs:?}"
         );
         let ceiling = base * 8 + RUNG_TOLERANCE;
         assert!(
             rungs.iter().all(|r| *r <= ceiling),
-            "§13.3's envelope: *the probe cadence never thins beyond 8 × \
-             PTO*. Base {base:?}, ceiling {ceiling:?}, rungs {rungs:?} — at \
-             the inherited 2⁶ the later rungs could not fire inside 25 s at \
-             any warm RTT, which is what ruling 254 measured"
+            "the probe cadence never thins beyond 8 × \
+             PTO. Base {base:?}, ceiling {ceiling:?}, rungs {rungs:?} — at \
+             a cap of 2⁶ the later rungs could not fire inside 25 s at \
+             any warm RTT"
         );
         assert_eq!(
             (multipliers[LADDER.len() - 1], multipliers[LADDER.len() - 2]),
@@ -1953,7 +1919,7 @@ async fn e5a_the_probe_ladder_backs_off_and_holds_at_eight_times_the_base() {
              Rungs {rungs:?}"
         );
 
-        // Working rule 9's other half for this file: the loss is *shown*.
+        // The loss is *shown*, not assumed.
         assert!(
             blackholed(&pair) >= before + 1 + marks.len(),
             "every rung above must correspond to a datagram the fabric \
@@ -1963,17 +1929,18 @@ async fn e5a_the_probe_ladder_backs_off_and_holds_at_eight_times_the_base() {
     .await;
 }
 
-/// How many independent runs [`e5b_a_transfer_at_fifty_per_cent_loss_completes_in_most_runs`]
-/// makes, and the floor it holds them to.
+/// How many independent runs
+/// [`e5b_a_transfer_at_fifty_per_cent_loss_completes_in_most_runs`] makes,
+/// and the floor it holds them to.
 ///
-/// Twenty runs, six completions. §13.3's obligation is *"≥ 30 % of runs"*,
-/// and 6/20 is the smallest integer count that clears it. Twenty is chosen
-/// to make the bound *meaningful in both directions*: ruling 254 measured
-/// **8/8** completions at the ratified cap, so a conforming build clears
-/// six with an enormous margin and this test is not a coin flip; while the
-/// pre-254 build it measured *timed out* at this loss rate, and would have
-/// to get six of twenty seeds unusually right to survive. Each run is a
-/// few seconds of **virtual** time on a paused clock.
+/// Twenty runs, six completions. The floor is ≥ 30 % of runs, and 6/20 is
+/// the smallest integer count that clears it. Twenty is chosen to make the
+/// bound *meaningful in both directions*: a conforming build completed 8/8
+/// in measurement, so it clears six with an enormous margin and this test is
+/// not a coin flip; while a build with a cap of 2⁶ *timed out* at this loss
+/// rate, and would have to get six of twenty seeds unusually right to
+/// survive. Each run is a few seconds of **virtual** time on a paused
+/// clock.
 const E5B_RUNS: usize = 20;
 const E5B_FLOOR: usize = 6;
 
@@ -1981,29 +1948,27 @@ const E5B_FLOOR: usize = 6;
 /// completion is about **loss recovery** rather than about bandwidth.
 ///
 /// 32 KiB is ~28 datagrams and is far below `INITIAL_MAX_STREAM_DATA`, so
-/// nothing here stalls on credit — S17 owns flow control and a test that
-/// mixed them could not say which failed.
+/// nothing here stalls on credit — flow control has its own tests and a test
+/// that mixed them could not say which failed.
 ///
-/// The size is calibrated, not picked: measured on the pre-254 build at
-/// this loss rate and delay, 16 KiB completes 13/20 (a floor of 30 % it
+/// The size is calibrated, not picked: measured on a build with a cap of 2⁶
+/// at this loss rate and delay, 16 KiB completes 13/20 (a floor of 30 % it
 /// passes, so it pins nothing) and 64 KiB completes 0/20 but with the
 /// failing runs having delivered a *median 38 %* of their bytes — bytes,
 /// not stalls, are the binding constraint there, and a bound no build can
-/// clear is as empty as one every build clears. At 32 KiB the pre-254
+/// clear is as empty as one every build clears. At 32 KiB that
 /// build completes **3/20** with the failing runs at a median 45 % and a
 /// long tail at 77–95 %: the runs are stalled, not starved, which is the
-/// regime §13.3's envelope is a statement about.
+/// regime the survival envelope is a statement about.
 const E5B_LEN: usize = 32 * 1024;
 
-/// One-way path delay for E5b: 100 ms RTT, so §13.3's base PTO is ≈ 325 ms.
+/// One-way path delay for E5b: 100 ms RTT, so the base PTO is ≈ 325 ms.
 ///
-/// This is the quantity that makes the cap operational rather than an
-/// overflow guard, and it is why the constant's magnitude is a *tuning*
-/// decision (ruling 254 corrects §13.3's *"the cap is an overflow guard,
-/// not a death sentence"* for exactly this reason). At 2⁶ the ladder
-/// spends its last three rungs at 5.2 s, 10.4 s and 20.8 s — 36 s of
-/// waiting inside a 25 s death window, so one deep stall ends the
-/// transfer. At 2³ the same three rungs are 2.6 s each.
+/// This is the quantity that makes the cap operational: the constant's
+/// magnitude is a *tuning* decision, not merely an overflow guard. At 2⁶ the
+/// ladder spends its last three rungs at 5.2 s, 10.4 s and 20.8 s — 36 s of
+/// waiting inside a 25 s death window, so one deep stall ends the transfer.
+/// At 2³ the same three rungs are 2.6 s each.
 const E5B_ONE_WAY: Duration = Duration::from_millis(50);
 
 /// One E5b run. Returns whether the transfer completed, **byte-exact,
@@ -2015,8 +1980,8 @@ async fn transfer_at_half_loss(seed: u64) -> (bool, usize) {
     let (ca, cb) = pair.establish().await;
 
     // The loss is installed **after** establishment on purpose: a handshake
-    // that has to survive 50 % loss is slice 2's story, and folding it in
-    // would make an E5b red ambiguous between two slices.
+    // that has to survive 50 % loss is a separate story, and folding it in
+    // would make an E5b failure ambiguous.
     let policy = FlakyPolicy::lossy(0.5).with_delay(E5B_ONE_WAY, Duration::ZERO);
     pair.a.wire.set_policy(policy.clone());
     pair.b.wire.set_policy(policy);
@@ -2027,8 +1992,8 @@ async fn transfer_at_half_loss(seed: u64) -> (bool, usize) {
     };
 
     // The reader's running total, so a failed run can say whether it was
-    // *stalled* or *starved* — the difference between the regime §13.3's
-    // envelope is about and a bound no cap could clear.
+    // *stalled* or *starved* — the difference between the regime the
+    // survival envelope is about and a bound no cap could clear.
     let delivered = Rc::new(Cell::new(0usize));
     let counter = Rc::clone(&delivered);
 
@@ -2068,27 +2033,26 @@ async fn transfer_at_half_loss(seed: u64) -> (bool, usize) {
 
 /// **E5b — the survival envelope.**
 ///
-/// > under sustained random loss the probe cadence never thins beyond
-/// > 8 × PTO, so completion degrades gracefully toward the `DEAD_TIMEOUT`
-/// > verdict rather than cliffing — an Appendix B obligation pins … a
-/// > ≥ 30 % completion floor at 50 % loss.
+/// Under sustained random loss the probe cadence never thins beyond
+/// 8 × PTO, so completion degrades gracefully toward the `DEAD_TIMEOUT`
+/// verdict rather than cliffing: the floor is ≥ 30 % completion at 50 %
+/// loss.
 ///
 /// Twenty seeded runs at 50 % loss in **both** directions; at least six
-/// must deliver all 16 KiB byte-exact inside `DEAD_TIMEOUT`.
+/// must deliver all 32 KiB byte-exact inside `DEAD_TIMEOUT`.
 ///
 /// # BROKEN BUILD
 ///
-/// * **The pre-254 cap (2⁶).** This is the measurement that produced
-///   ruling 254: *"at ≥ 50 % sustained loss the sender reaps `TimedOut` at
-///   ~33 s — the 64 × cap walks the probe interval past `DEAD_TIMEOUT`'s
+/// * **A cap of 2⁶.** At ≥ 50 % sustained loss the sender reaps `TimedOut`
+///   at ~33 s: the 64 × cap walks the probe interval past `DEAD_TIMEOUT`'s
 ///   useful window, so the train stops probing at a survivable cadence
-///   exactly when survival is the question."* The ladder walks out of the
+///   exactly when survival is the question. The ladder walks out of the
 ///   window rather than out of the connection: by the sixth rung the
 ///   sender is waiting tens of seconds between probes on a path whose
 ///   death clock is 25 s, so most runs die with the transfer unfinished
 ///   and the count falls far below six.
-/// * **A build with no backoff at all** passes this floor and fails E5a —
-///   which is why the two obligations are separate tests and neither is
+/// * **A build with no backoff at all** passes this floor and fails E5a (the
+///   ladder test) — which is why the two are separate tests and neither is
 ///   sufficient alone.
 /// * **A build that reports success without delivering the bytes.** Each
 ///   run compares the payload, which is offset-derived, so a truncated or
@@ -2113,14 +2077,14 @@ async fn e5b_a_transfer_at_fifty_per_cent_loss_completes_in_most_runs() {
         }
         assert!(
             completed >= E5B_FLOOR,
-            "§13.3's survival envelope: {completed} of {E5B_RUNS} bounded \
+            "survival envelope: {completed} of {E5B_RUNS} bounded \
              transfers completed inside `DEAD_TIMEOUT` at 50 % loss, and the \
-             Appendix B floor is {E5B_FLOOR} (≥ 30 %). Per-run outcome — \
+             floor is {E5B_FLOOR} (≥ 30 %). Per-run outcome — \
              `ok`, or the share of the payload that had reached the reader \
-             when the window closed: {outcomes:?}. Ruling 254 measured this \
-             exact shape: the 2⁶ cap *walks the probe interval past \
+             when the window closed: {outcomes:?}. The failure to expect is \
+             a 2⁶ cap, which walks the probe interval past \
              `DEAD_TIMEOUT`'s useful window, so the train stops probing at a \
-             survivable cadence exactly when survival is the question*. A row \
+             survivable cadence exactly when survival is the question. A row \
              of high percentages is that failure — transfers stalled a few \
              packets from the end, waiting out a 10 s or 20 s rung. A row of \
              low ones would mean something else entirely and this bound \

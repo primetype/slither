@@ -1,7 +1,5 @@
-//! Slice 3a acceptance tests for [`Connection`].
-//!
-//! Written by TEST-A **from `SPEC.md` and `STORIES.md` alone**, in parallel
-//! with the implementation and without reading it (CLAUDE.md working rule 6).
+//! Acceptance tests for [`Connection`]: the session layer, the frame layer
+//! as far as the connection core uses it, teardown, and the poll contract.
 //!
 //! # How these tests are built, and why
 //!
@@ -10,37 +8,36 @@
 //! [`Connection`] holding a real hiss session; its peer is the *other* half
 //! of the same handshake, held raw by the harness so a test can seal an
 //! arbitrary frame stream and open whatever slither sends back. That makes
-//! every §8 assertion a wire assertion: a codec that round-trips its own
-//! private `Frame` type but writes the wrong bytes fails here.
+//! every frame-layer assertion a wire assertion: a codec that round-trips its
+//! own private `Frame` type but writes the wrong bytes fails here.
 //!
 //! Two exceptions are unavoidable and are marked where they occur — the
-//! §8.7 ack-eliciting classifier and the §16.5 timer table are, by
-//! `PLAN.md` §9's own argument (T3, T6), *unreachable* through the
-//! connection's behaviour in slice 3, because slice 3 arms one timer and
-//! builds only "never"-class frames. Those two are unit tests against the
-//! names `PLAN.md` §2.1/§9 gives the modules. **If integration renames
-//! them, rename the call — never the assertion.**
+//! ack-eliciting classifier of the retransmission classes and the timer
+//! table of the timer contract. At this level the connection arms one timer
+//! and builds only "never"-class frames, so these two are *unreachable*
+//! through the connection's behaviour. They are unit tests against the
+//! module names. **If a module is renamed, rename the call — never the
+//! assertion.**
 //!
 //! # Organisation
 //!
 //! - `harness` — the two-session fixture and the hand-rolled wire
-//! - `counter` — §7.1 the counter is the packet number
-//! - `replay` — §7.2 the anti-replay window
-//! - `liveness` — §7.4's two seal paths and the install pin
-//! - `ratchet` — §7.7 the epoch ratchet (S23)
-//! - `one_session` — §7.8
-//! - `exhaustion` — §7.9
-//! - `codec` — §8 the four frames slice 3a has
-//! - `teardown` — §15 CLOSE, closing, draining, the registry
-//! - `poll_contract` — §16.4
-//! - `timers` — §16.5
-//! - `seal_order` — §16.7 plan-seal-commit
+//! - `counter` — the counter is the packet number
+//! - `replay` — the anti-replay window
+//! - `liveness` — the two seal paths and the install pin
+//! - `ratchet` — the epoch ratchet
+//! - `one_session` — one session per connection
+//! - `exhaustion` — nonce exhaustion
+//! - `codec` — the frame layer, for the four frames this core emits
+//! - `teardown` — CLOSE, closing, draining, the registry
+//! - `poll_contract` — the poll contract
+//! - `timers` — the timer contract
+//! - `seal_order` — plan-seal-commit
 //!
-//! # What slice 3a is owed by later slices
+//! # What this file does not cover
 //!
-//! Recorded at the end of the file in `owed`, as doc comments on
-//! `#[ignore]`-free compile-time notes, so a half-assertion never reads as
-//! a pin.
+//! Recorded at the end of the file in the `owed` module, as doc comments on
+//! constants, so a half-assertion never reads as a pin.
 
 #![allow(clippy::items_after_statements)]
 
@@ -77,8 +74,8 @@ type Id = CountingIdentity<Suite>;
 /// Everything one `poll_output()` loop produced, plus the deadline it ended
 /// on.
 ///
-/// Collected into a `Vec` rather than matched one at a time because §16.4
-/// makes **generation order** normative: `outs[0]` before `outs[1]` is
+/// Collected into a `Vec` rather than matched one at a time because the poll
+/// contract makes **generation order** normative: `outs[0]` before `outs[1]` is
 /// testing a rule, not an implementation detail.
 #[derive(Debug, Default)]
 struct Drained {
@@ -149,7 +146,7 @@ impl Drained {
 /// The raw half of the session the connection under test is talking to.
 ///
 /// This is the *peer*: a bare hiss datagram pair plus the two indices, held
-/// outside any `Connection` so a test can seal a frame stream slice 3a has
+/// outside any `Connection` so a test can seal a frame stream this core has
 /// no verb for (PING, ACK, an unknown type) and open whatever comes back.
 struct Peer {
     seal: <Suite as SessionKeys>::Seal,
@@ -165,10 +162,10 @@ struct Peer {
 }
 
 impl Peer {
-    /// Seal `plaintext` into a complete §3.4 Data packet addressed to the
+    /// Seal `plaintext` into a complete Data packet addressed to the
     /// connection under test.
     ///
-    /// §3.4: the 14 header bytes **are** the associated data, verbatim.
+    /// The 14 header bytes **are** the associated data, verbatim.
     fn seal(&mut self, plaintext: &[u8]) -> Vec<u8> {
         let counter = self.seal.next_counter();
         let mut dgram = data_header(self.peer_index, counter);
@@ -186,14 +183,14 @@ impl Peer {
     /// Seal `plaintext` so that it lands on exactly `counter`, burning (and
     /// discarding) the packets in between.
     ///
-    /// hiss owns the counter and only ever moves it forward (§7.1), so a
+    /// hiss owns the counter and only ever moves it forward, so a
     /// test that needs a packet at a chosen counter has to seal it *when*
     /// that counter comes up and hold the bytes. Discarded packets are
     /// never delivered, so the receiver never sees them.
     fn seal_at(&mut self, counter: u64, plaintext: &[u8]) -> Vec<u8> {
         assert!(
             counter >= self.seal.next_counter(),
-            "the counter only goes forward (§7.1)"
+            "the counter only goes forward"
         );
         while self.seal.next_counter() < counter {
             let _ = self.seal(&padding(1));
@@ -206,12 +203,12 @@ impl Peer {
     /// assertion most callers actually want.
     fn open(&mut self, dgram: &[u8]) -> Vec<u8> {
         let (header, body) = dgram.split_at(DATA_HEADER_LEN);
-        assert_eq!(header[0], PKT_DATA, "§3.4 packet type");
-        assert_eq!(header[1], VERSION, "§3.4 version");
+        assert_eq!(header[0], PKT_DATA, "Data packet type");
+        assert_eq!(header[1], VERSION, "Data packet version");
         assert_eq!(
             u32::from_le_bytes(header[2..6].try_into().unwrap()),
             self.our_index,
-            "§3.4 receiver_index routes to the peer's own index"
+            "receiver_index routes to the peer's own index"
         );
         let counter = u64::from_le_bytes(header[6..14].try_into().unwrap());
         let mut out = vec![0u8; body.len()];
@@ -223,14 +220,14 @@ impl Peer {
         out
     }
 
-    /// The counter in a datagram's cleartext header (§3.4, §7.1).
+    /// The counter in a datagram's cleartext header.
     fn counter_of(dgram: &[u8]) -> u64 {
         u64::from_le_bytes(dgram[6..14].try_into().expect("data header"))
     }
 }
 
-/// §3.4's 14 cleartext bytes: `type ‖ version ‖ receiver_index ‖ counter`,
-/// the multi-byte fields little-endian (§3.1, ruling 64).
+/// The Data packet's 14 cleartext bytes: `type ‖ version ‖ receiver_index ‖
+/// counter`, the multi-byte fields little-endian.
 ///
 /// Written out by hand rather than through `DataHeader` so that a change to
 /// the header layout has to break a *test* that states the layout, not just
@@ -254,7 +251,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Drain to the terminal `Timeout` (§16.4). The bound is not
+    /// Drain to the terminal `Timeout`. The bound is not
     /// decoration: a core that re-emits for ever fails here as a named
     /// panic rather than as a CI hang.
     fn drain(&mut self) -> Drained {
@@ -268,7 +265,7 @@ impl Fixture {
                 other => d.outs.push(other),
             }
         }
-        panic!("poll_output() did not reach the terminal Timeout in 100_000 outputs (§16.4)");
+        panic!("poll_output() did not reach the terminal Timeout in 100_000 outputs");
     }
 
     /// `handle_datagram` from the peer's address, then drain.
@@ -302,10 +299,10 @@ impl Fixture {
 
     /// The counter hiss will use for this connection's **next** seal.
     ///
-    /// Read straight through §16.4's `session()` accessor and
+    /// Read straight through the `session()` accessor and
     /// `EstablishedSession::seal`, both already public in `core::mod`. No
-    /// test-only accessor is needed for it, which is what makes §16.7's
-    /// "sealing is synchronous" observable at all (T4).
+    /// test-only accessor is needed for it, which is what makes
+    /// "sealing is synchronous" observable at all.
     fn next_counter(&self) -> u64 {
         self.conn
             .session()
@@ -335,8 +332,8 @@ fn t0() -> Instant {
 /// `&`-only, so there is no way to get a *sealable* peer out of the
 /// endpoint path. This is the same crypto by the same calls.
 fn handshake(epoch: NonZeroU64) -> (EstablishedSession<Suite>, Peer) {
-    // Fixed indices: nothing in §7–§15 is keyed on their values, and fixed
-    // values make a routing mistake read as a routing mistake.
+    // Fixed indices: nothing in the session or teardown behaviour is keyed on their
+    // values, and fixed values make a routing mistake read as a routing mistake.
     const A_INDEX: u32 = 0x1111_1111; // the connection under test
     const B_INDEX: u32 = 0x2222_2222; // the peer
 
@@ -395,7 +392,7 @@ fn handshake(epoch: NonZeroU64) -> (EstablishedSession<Suite>, Peer) {
     )
 }
 
-/// The default epoch size, §7.7's ratified constant.
+/// The default epoch size.
 fn default_epoch() -> NonZeroU64 {
     NonZeroU64::new(REKEY_EPOCH_MSGS).expect("REKEY_EPOCH_MSGS is nonzero")
 }
@@ -403,17 +400,17 @@ fn default_epoch() -> NonZeroU64 {
 /// An established connection plus its peer, installed at `now`.
 ///
 /// Built through **`connecting()` + `handle_endpoint_event(now, Install)`**
-/// — §16.4's `connect()` path — rather than through
+/// — the `connect()` path — rather than through
 /// `Connection::established`, for one reason worth stating: `established()`
-/// takes **no `Instant`**, and §7.4 requires the liveness clock to be
+/// takes **no `Instant`**, and the liveness clock must be
 /// "pinned, and pinned *armed*" at install. Only this path has an instant
-/// to pin it to. See `owed::ESTABLISHED_HAS_NO_INSTANT`.
+/// to pin it to.
 fn established_at(now: Instant) -> Fixture {
     established_at_with_epoch(now, default_epoch())
 }
 
-/// As [`established_at`], at a caller-chosen epoch size (§7.7, ruling 82's
-/// test-only facility).
+/// As [`established_at`], at a caller-chosen epoch size (a test-only
+/// facility).
 fn established_at_with_epoch(now: Instant, epoch: NonZeroU64) -> Fixture {
     let (session, peer) = handshake(epoch);
     let our_index = session.our_index;
@@ -436,17 +433,17 @@ fn established_at_with_epoch(now: Instant, epoch: NonZeroU64) -> Fixture {
         d.events()
             .iter()
             .any(|e| matches!(e, ConnEvent::Established)),
-        "§16.4: the install emits Established"
+        "the install emits Established"
     );
     assert!(
         f.conn.is_established(),
-        "§16.4: the install establishes the connection"
+        "the install establishes the connection"
     );
     f
 }
 
 /// The `accept()`-shaped constructor: a connection that was **born**
-/// established (§16.4 — "`accept()` returns a fully established connection
+/// established ("`accept()` returns a fully established connection
 /// — never followed by an `Install`").
 fn accepted_at(now: Instant) -> Fixture {
     let (session, peer) = handshake(default_epoch());
@@ -462,7 +459,7 @@ fn accepted_at(now: Instant) -> Fixture {
 }
 
 /// A `connect()`-shaped connection: created **before** its session exists,
-/// as §16.4's `Install` path requires.
+/// as the `Install` path requires.
 fn connecting() -> Connection<Suite> {
     Connection::connecting([0x5au8; 32])
 }
@@ -479,14 +476,14 @@ fn drain_bare(conn: &mut Connection<Suite>) -> Drained {
             other => d.outs.push(other),
         }
     }
-    panic!("poll_output() did not reach the terminal Timeout in 100_000 outputs (§16.4)");
+    panic!("poll_output() did not reach the terminal Timeout in 100_000 outputs");
 }
 
 /// One nanosecond — the unit every "not one instant before" boundary is
-/// written in. Slice 1's lesson was a boundary tested on one side only.
+/// written in. A boundary tested on one side only proves little.
 const NS: Duration = Duration::from_nanos(1);
 
-// ── frame-stream builders (§8.1, §8.4) ────────────────────────────────
+// ── frame-stream builders ──────────────────────────────────────────────
 //
 // Every builder writes bytes, not a `Frame`. The point is that a codec that
 // agrees with itself still has to agree with these.
@@ -499,7 +496,7 @@ fn vi(v: u64) -> Vec<u8> {
 
 /// A varint value forced into a **longer than minimal** encoding.
 ///
-/// §8.1: "A sender emits the minimal encoding; a receiver accepts any
+/// Varints: "A sender emits the minimal encoding; a receiver accepts any
 /// length (a non-minimal encoding is valid, as in QUIC)."
 fn vi_padded(v: u64, len: usize) -> Vec<u8> {
     let (prefix, bytes) = match len {
@@ -558,7 +555,7 @@ struct ParsedClose {
 /// Parse a frame stream that slither produced, as a peer would.
 ///
 /// Deliberately a *separate* implementation from the one under test, and
-/// deliberately strict: it accepts only the four frames slice 3a has, so a
+/// deliberately strict: it accepts only the four frames this core has, so a
 /// packet carrying anything else fails here loudly instead of being
 /// skipped.
 fn parse_frames(mut p: &[u8]) -> Vec<PeerFrame> {
@@ -607,7 +604,7 @@ fn parse_frames(mut p: &[u8]) -> Vec<PeerFrame> {
             }));
             p = &p[len..];
         } else {
-            panic!("slither emitted frame type {ty:#x}, which slice 3a has no business sending");
+            panic!("slither emitted frame type {ty:#x}, which this core has no business sending");
         }
     }
     out
@@ -643,17 +640,17 @@ fn one_close(peer: &mut Peer, dgram: &[u8]) -> ParsedClose {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §16.4 — the poll contract
+// The poll contract
 // ═══════════════════════════════════════════════════════════════════════
 
 mod poll_contract {
     use super::*;
 
-    /// §16.4: *"every mutating call … is followed by draining
+    /// *"Every mutating call … is followed by draining
     /// `poll_output()` to the terminal `Timeout(Option<Instant>)`."*
     ///
-    /// Scripted over **every** mutating verb the connection core has in
-    /// slice 3a, because the contract is universal and a core that
+    /// Scripted over **every** mutating verb the connection core has,
+    /// because the contract is universal and a core that
     /// terminates for three of four is a core with one path that hangs the
     /// driver. `Fixture::drain` panics at 100 000 outputs, so a core that
     /// re-emits for ever fails here by name rather than as a CI hang.
@@ -705,7 +702,7 @@ mod poll_contract {
         let _ = drain_bare(&mut bare);
     }
 
-    /// §16.4: the drain is exhaustive. A second drain with no mutating call
+    /// The drain is exhaustive. A second drain with no mutating call
     /// in between must produce nothing but the sentinel — an output cannot
     /// be handed out twice.
     ///
@@ -730,7 +727,7 @@ mod poll_contract {
         );
     }
 
-    /// §16.4: *"Output ordering within one drain preserves generation
+    /// *"Output ordering within one drain preserves generation
     /// order — a transmit and the event it caused come out in that order.
     /// Normative."*
     ///
@@ -751,11 +748,11 @@ mod poll_contract {
             .expect("the Closed event");
         assert!(
             tx < ev,
-            "§16.4: the transmit precedes the event it caused ({tx} vs {ev})"
+            "the transmit precedes the event it caused ({tx} vs {ev})"
         );
     }
 
-    /// §16.4: an `Install` "targets only a `connect()`-created connection
+    /// An `Install` "targets only a `connect()`-created connection
     /// awaiting completion, **exactly once**", and the accessors report the
     /// transition.
     ///
@@ -770,7 +767,7 @@ mod poll_contract {
 
         assert!(!conn.is_established(), "not established before the install");
         assert!(conn.session().is_none(), "no session before the install");
-        assert_eq!(conn.sub_seed(), &[0xa5u8; 32], "§16.6's sub-seed is held");
+        assert_eq!(conn.sub_seed(), &[0xa5u8; 32], "the sub-seed is held");
 
         conn.handle_endpoint_event(
             t,
@@ -787,7 +784,7 @@ mod poll_contract {
             .iter()
             .filter(|e| matches!(e, ConnEvent::Established))
             .count();
-        assert_eq!(established, 1, "§16.4: exactly one install, one event");
+        assert_eq!(established, 1, "exactly one install, one event");
         assert!(conn.is_established());
         assert_eq!(
             conn.session().expect("a session").our_index,
@@ -797,12 +794,12 @@ mod poll_contract {
         assert_eq!(
             conn.sub_seed(),
             &[0xa5u8; 32],
-            "§16.6: the sub-seed survives the install — it is the connection's, not the session's"
+            "the sub-seed survives the install — it is the connection's, not the session's"
         );
     }
 
     /// A connection created by `connect()` has no session, so a datagram
-    /// aimed at it can only be noise. §3.1's silent drop applies: no error,
+    /// aimed at it can only be noise. It is dropped silently: no error,
     /// no trace, no output — and, above all, no panic.
     ///
     /// Catches: an `unwrap()` on `self.session` in `handle_datagram`.
@@ -818,7 +815,7 @@ mod poll_contract {
     }
 
     /// A datagram shorter than a Data header, and one that is not a Data
-    /// packet at all, are both silent drops (§3.1) on an *established*
+    /// packet at all, are both silent drops on an *established*
     /// connection too.
     ///
     /// Catches: slicing `datagram[..DATA_HEADER_LEN]` without a length
@@ -847,15 +844,15 @@ mod poll_contract {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.1 — the counter is the packet number
+// The counter is the packet number
 // ═══════════════════════════════════════════════════════════════════════
 
 mod counter {
     use super::*;
 
-    /// §7.1: *"the counter runs from 0 at establishment and never
+    /// *"The counter runs from 0 at establishment and never
     /// restarts"*. The first seal of a connection's life is counter 0, and
-    /// slice 3a's first seal is the CLOSE.
+    /// this core's first seal is the CLOSE.
     ///
     /// Catches: a core that reserves counter 0, or that starts the space at
     /// 1 to keep 0 as a sentinel.
@@ -863,18 +860,18 @@ mod counter {
     fn the_first_seal_of_a_connection_is_counter_zero() {
         let t = t0();
         let mut f = established_at(t);
-        assert_eq!(f.next_counter(), 0, "§7.1: the space starts at 0");
+        assert_eq!(f.next_counter(), 0, "the space starts at 0");
 
         let d = f.close(t, 0, b"bye");
         let tx = d.one_transmit();
         assert_eq!(
             Peer::counter_of(&tx.data),
             0,
-            "§7.1: the first seal burns counter 0"
+            "the first seal burns counter 0"
         );
     }
 
-    /// §7.1: *"Every seal — payload, control, keepalive — burns the next
+    /// *"Every seal — payload, control, keepalive — burns the next
     /// counter"*, monotonically and without reuse.
     ///
     /// The separating side matters: a build that re-sealed the same CLOSE
@@ -901,19 +898,19 @@ mod counter {
         assert_eq!(
             counters,
             vec![0, 1, 2],
-            "§7.1: monotonic, contiguous, never reused"
+            "monotonic, contiguous, never reused"
         );
         // And every one of them opens under the peer's key at that counter,
         // which is the real claim: the header counter *is* the AEAD nonce.
         assert_eq!(f.next_counter(), 3, "three seals, three counters");
     }
 
-    /// §7.1: the counter "rides in cleartext because the receiver decrypts
-    /// with it", and §3.4 makes the 14 header bytes the associated data
+    /// The counter "rides in cleartext because the receiver decrypts
+    /// with it", and the 14 header bytes are the associated data
     /// verbatim.
     ///
     /// Catches: a header built with our own index instead of the peer's
-    /// (the failure §3.4's own module docs warn about, which produces no
+    /// (a failure the header module's docs warn about, which produces no
     /// type error), and a counter written big-endian.
     #[test]
     fn the_close_packet_routes_and_opens_under_the_peers_key() {
@@ -921,17 +918,14 @@ mod counter {
         let mut f = established_at(t);
         let tx = f.close(t, 0x11, b"bye").one_transmit();
 
-        assert_eq!(tx.to, f.peer.addr, "§15.2: to the session's address");
-        assert!(
-            tx.data.len() <= MAX_DATAGRAM,
-            "§8.6/§3.5: never above the MTU"
-        );
+        assert_eq!(tx.to, f.peer.addr, "to the session's address");
+        assert!(tx.data.len() <= MAX_DATAGRAM, "never above the MTU");
         assert_eq!(tx.data[0], PKT_DATA);
         assert_eq!(tx.data[1], VERSION);
         assert_eq!(
             u32::from_le_bytes(tx.data[2..6].try_into().unwrap()),
             f.peer.our_index,
-            "§3.4: receiver_index is the *peer's* index, little-endian"
+            "receiver_index is the *peer's* index, little-endian"
         );
         // The decisive part: it opens, at that counter, under that AD.
         let close = one_close(&mut f.peer, &tx.data);
@@ -941,7 +935,7 @@ mod counter {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.2 — the anti-replay window
+// The anti-replay window
 // ═══════════════════════════════════════════════════════════════════════
 
 mod replay {
@@ -949,7 +943,7 @@ mod replay {
 
     /// The oracle every window test below uses: a CLOSE frame is delivered
     /// **iff** the packet carrying it was authenticated and window-fresh.
-    /// A dropped packet produces nothing at all (§7.2: "dropped after
+    /// A dropped packet produces nothing at all ("dropped after
     /// decryption *without delivery*").
     fn probe(code: u64) -> Vec<u8> {
         close_frame(code, b"probe")
@@ -961,7 +955,7 @@ mod replay {
             .any(|l| matches!(l, ConnectionLost::PeerClosed { code: c, .. } if *c == code))
     }
 
-    /// §7.2: a duplicate is dropped after decryption, without delivery.
+    /// A duplicate is dropped after decryption, without delivery.
     ///
     /// Catches: no replay check at all. The separating half is the *first*
     /// delivery — a build that dropped everything would pass the "the
@@ -983,13 +977,13 @@ mod replay {
         assert!(f.conn.is_established(), "and did not kill the connection");
     }
 
-    /// §7.2: *"a counter more than 2048 behind the greatest is dropped"* —
+    /// *"A counter more than 2048 behind the greatest is dropped"* —
     /// so `greatest − REPLAY_WINDOW` is **not** more than 2048 behind and
     /// must be delivered.
     ///
-    /// T15's accepted side. Testing only the dropped side leaves the whole
-    /// window collapsible to a much smaller one with nothing red — slice
-    /// 1's one-sided-boundary lesson.
+    /// The accepted side of the window edge. Testing only the dropped side
+    /// leaves the whole window collapsible to a much smaller one with nothing
+    /// red.
     #[test]
     fn a_counter_exactly_the_window_behind_the_greatest_is_delivered() {
         let t = t0();
@@ -1003,13 +997,13 @@ mod replay {
         let d = f.feed(t, &edge);
         assert!(
             was_delivered(&d, 0x21),
-            "greatest − {window} must be delivered (§7.2), got {:?}",
+            "greatest − {window} must be delivered, got {:?}",
             d.outs
         );
     }
 
-    /// §7.2's dropped side: one counter further back is *more than* 2048
-    /// behind, and is dropped without delivery.
+    /// The dropped side: one counter further back is *more than* 2048 behind,
+    /// and is dropped without delivery.
     ///
     /// Catches: an off-by-one that widens the window, and (paired with the
     /// test above) any resizing of it in either direction.
@@ -1026,7 +1020,7 @@ mod replay {
         let d = f.feed(t, &past);
         assert!(
             !was_delivered(&d, 0x22),
-            "greatest − {} must be dropped (§7.2)",
+            "greatest − {} must be dropped",
             window + 1
         );
         assert!(d.is_silent(), "and dropped silently, got {:?}", d.outs);
@@ -1052,8 +1046,8 @@ mod replay {
         assert!(f.feed(t, &edge).is_silent(), "the edge is accepted");
 
         // Now the same counter again: it is a duplicate, and duplicates are
-        // dropped. Observable through the linger reply rule, which owes a
-        // reply only to a *window-fresh* packet (§15.2).
+        // dropped. Observable through the linger reply, which owes a
+        // reply only to a *window-fresh* packet.
         let d0 = f.close(t, 0, b"bye");
         assert_eq!(d0.transmits().len(), 1, "the local CLOSE");
         let at = t + CLOSE_REPLY_MIN_INTERVAL + Duration::from_millis(1);
@@ -1064,10 +1058,10 @@ mod replay {
         );
     }
 
-    /// §7.2: *"The replay check is strictly **post-AEAD**: check-then-mark
+    /// *"The replay check is strictly **post-AEAD**: check-then-mark
     /// only after `decrypt_at` authenticates."*
     ///
-    /// T14, and the whole of §7.2's ordering rule in one test. A build that
+    /// This is the whole ordering rule in one test. A build that
     /// marks before decrypting has already burned counter *c* when the
     /// genuine packet arrives, and drops it.
     ///
@@ -1096,11 +1090,11 @@ mod replay {
         let d = f.feed(t + Duration::from_millis(1), &genuine);
         assert!(
             was_delivered(&d, 0x23),
-            "the genuine packet at the same counter must still be delivered (§7.2)"
+            "the genuine packet at the same counter must still be delivered"
         );
     }
 
-    /// §7.2 sizing: 2048 counters of reordering memory, so an ordinary
+    /// Sizing: 2048 counters of reordering memory, so an ordinary
     /// out-of-order burst is delivered whole and in any order.
     ///
     /// Catches: a window that only accepts strictly-increasing counters —
@@ -1123,32 +1117,32 @@ mod replay {
         let d = f.feed(t, &decisive);
         assert!(
             was_delivered(&d, 0x24),
-            "a counter below the greatest and inside the window is delivered (§7.2)"
+            "a counter below the greatest and inside the window is delivered"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.4 — the liveness half slice 3a cannot avoid
+// Liveness — the half this core cannot avoid
 // ═══════════════════════════════════════════════════════════════════════
 
 mod liveness {
     use super::*;
-    // Slice 7's passive keepalive arms inside this module's subject (§7.5),
-    // and one test now names its deadline.
+    // The passive keepalive arms inside this module's subject, and one test
+    // names its deadline.
     use crate::constants::KEEPALIVE_TIMEOUT;
 
-    /// §7.4: *"At install the clock is pinned, and it is pinned **armed**.
+    /// *"At install the clock is pinned, and it is pinned **armed**.
     /// A newly installed session sets both `last_authenticated_recv` and
     /// `last_send` to the install instant and starts with the death
     /// deadline **already armed**."*
     ///
-    /// §16.5: *"the cores expose exact deadlines."* Slice 3a arms exactly
+    /// *"The cores expose exact deadlines."* This core arms exactly
     /// one other timer (`CloseLinger`) and it is not armed here, so the
     /// announced deadline is the liveness deadline, exactly.
     ///
-    /// Catches: a clock started unarmed — the build §7.4 says would hold a
-    /// half-open session "forever", since §7.6 is deleted and liveness is
+    /// Catches: a clock started unarmed — that build would hold a half-open
+    /// session "forever", since there is no re-handshake rekey and liveness is
     /// the only reaper.
     #[test]
     fn a_new_session_arms_the_death_clock_at_install() {
@@ -1158,23 +1152,21 @@ mod liveness {
         assert_eq!(
             d.deadline,
             Some(t + DEAD_TIMEOUT),
-            "§7.4: armed at install, anchored at the install instant"
+            "armed at install, anchored at the install instant"
         );
     }
 
-    /// §7.4's half-open session, reaped in silence.
+    /// A half-open session is reaped in silence.
     ///
     /// The two-sided boundary: alive one nanosecond before, dead after.
     /// Testing only the death leaves a build that dies immediately, or at
     /// any earlier instant, entirely green.
     ///
-    /// **Spec gap, closed.** §7.4 once stated the death condition as
-    /// strictly `>` while §16.5 says an armed deadline fires "no earlier
-    /// than `D`" — disagreeing about the single instant
-    /// `install + DEAD_TIMEOUT`. Ruling 85 (2026/08/15) settled §7.4 at
-    /// `>=`; there is no contested instant. This test still asserts the
+    /// The death condition is `>=`, matching the timer rule (an armed
+    /// deadline fires "no earlier than `D`"), so there is no contested instant
+    /// at `install + DEAD_TIMEOUT`. This test still asserts the
     /// uncontested instants only — tightening it to the exact deadline is
-    /// available, not owed. See `owed::LIVENESS_EXACT_INSTANT`.
+    /// possible.
     #[test]
     fn a_half_open_session_is_reaped_in_silence_and_not_one_nanosecond_early() {
         let t = t0();
@@ -1186,26 +1178,23 @@ mod liveness {
             "not dead before DEAD_TIMEOUT, got {:?}",
             early.outs
         );
-        assert!(
-            early.transmits().is_empty(),
-            "§15.4: liveness transmits nothing"
-        );
+        assert!(early.transmits().is_empty(), "liveness transmits nothing");
 
         let d = f.timeout(t + DEAD_TIMEOUT + NS);
         assert_eq!(
             d.closed(),
             vec![ConnectionLost::TimedOut],
-            "§15.4: the liveness row surfaces TimedOut"
+            "the liveness row surfaces TimedOut"
         );
         assert!(
             d.transmits().is_empty(),
-            "§15.4: liveness transmits *nothing* — no CLOSE, no probe"
+            "liveness transmits *nothing* — no CLOSE, no probe"
         );
     }
 
-    /// **Ruling 81's no-linger half.** Liveness has no post-mortem, so
+    /// **The no-linger half.** Liveness has no post-mortem, so
     /// `Closed` is followed by `Retired` **within the same drain**, and in
-    /// that order (§16.4: state removal precedes emission is the timer
+    /// that order (state removal precedes emission is the timer
     /// rule; generation order is the drain rule).
     ///
     /// Catches: a build that retires on a `CloseLinger` it never armed
@@ -1217,7 +1206,7 @@ mod liveness {
         let mut f = established_at(t);
         let d = f.timeout(t + DEAD_TIMEOUT + NS);
 
-        assert_eq!(d.retired(), vec![f.our_index], "§16.4: Retired is a MUST");
+        assert_eq!(d.retired(), vec![f.our_index], "Retired is a MUST");
         let closed = d
             .position(|o| matches!(o, ConnOutput::Event(ConnEvent::Closed(_))))
             .expect("Closed");
@@ -1231,15 +1220,15 @@ mod liveness {
         assert_eq!(d.deadline, None, "nothing is armed after the death");
     }
 
-    /// §7.2: *"Liveness and roaming are driven only by packets that are
+    /// *"Liveness and roaming are driven only by packets that are
     /// both authenticated and window-marked."*
     ///
     /// A datagram that routes by `receiver_index` but fails the AEAD is
     /// neither, so it must not defer the death by one nanosecond.
     ///
     /// Catches: an implementation that anchors liveness in
-    /// `handle_datagram` before `decrypt_at` — the same ordering bug §7.2's
-    /// post-AEAD rule forbids, seen from the liveness side.
+    /// `handle_datagram` before `decrypt_at` — the same ordering bug the post-AEAD rule
+    /// forbids, seen from the liveness side.
     #[test]
     fn an_unauthenticated_datagram_never_refreshes_liveness() {
         let t = t0();
@@ -1266,12 +1255,12 @@ mod liveness {
         );
     }
 
-    /// §7.4: the death clock "is reset by every authenticated, window-fresh
-    /// receive", and §7.4's condition has a **second conjunct** — "at least
+    /// The death clock "is reset by every authenticated, window-fresh
+    /// receive", and the death condition has a **second conjunct** — "at least
     /// one **arming** send has occurred since that last authenticated
-    /// receive". Slice 3a has no arming send at all: its only seals are
-    /// CLOSE, which is neither marking (§7.4's quiet set) nor ack-eliciting
-    /// (§8.3). So a connection that receives and does not close cannot die
+    /// receive". This core has no arming send at all: its only seals are
+    /// CLOSE, which is neither marking nor ack-eliciting.
+    /// So a connection that receives and does not close cannot die
     /// of liveness.
     ///
     /// Catches: a liveness rule that ignores the second conjunct and simply
@@ -1294,12 +1283,10 @@ mod liveness {
             d.outs
         );
 
-        // **[amended by slice 7 — §7.5, ruling 40]** The original second
-        // half asserted the connection was *still* alive past the new
-        // anchor's deadline, because no arming send had happened since
-        // (§7.4's second conjunct). Slice 7 makes that premise
-        // unconstructible on a live connection: the receive above puts
-        // `R > S`, which arms §7.5's passive keepalive at
+        // Past the new anchor's deadline the connection is dead. One might expect
+        // it to survive, because no arming send has happened since (the second
+        // conjunct), but that premise cannot be built on a live connection: the
+        // receive above puts `R > S`, which arms the passive keepalive at
         // `S + KEEPALIVE_TIMEOUT`, and the keepalive is a **marking** send —
         // *"arming enables death, never defers it"*. So an arming send does
         // follow, at `S + KEEPALIVE_TIMEOUT`, and the connection dies at the
@@ -1312,23 +1299,23 @@ mod liveness {
         assert_eq!(
             d.closed(),
             vec![ConnectionLost::TimedOut],
-            "§7.4 + §7.5: the keepalive is the arming send, and death lands at the new anchor"
+            "the keepalive is the arming send, and death lands at the new anchor"
         );
     }
 
-    /// §16.5: *"`Liveness` … is **disarmed** and re-anchored by every
+    /// *"`Liveness` … is **disarmed** and re-anchored by every
     /// [authenticated, window-fresh] receive."*
     ///
     /// The announced deadline is the observable form of that sentence.
-    /// Kept as its own test, and its own claim, because it rests on §16.5's
-    /// arming clause rather than on §7.4's death condition: a build that
+    /// Kept as its own test, and its own claim, because it rests on the arming
+    /// clause for the liveness timer rather than on the death condition: a build that
     /// announces `receive + DEAD_TIMEOUT` but declines to die there is
     /// behaviourally close and still wrong, and this is the assertion that
     /// separates them.
     ///
-    /// **Slice-scoped.** Slice 7 arms `Keepalive` at this moment (§7.5), so
-    /// the expected value here becomes the keepalive deadline rather than
-    /// `None`. That is a change of arming, not of this rule.
+    /// The passive keepalive is armed at this moment, so the expected value
+    /// here is the keepalive deadline rather than `None`. That is a matter of
+    /// arming, not of this rule.
     #[test]
     fn a_fresh_receive_disarms_the_liveness_deadline() {
         let t = t0();
@@ -1340,36 +1327,34 @@ mod liveness {
         assert_ne!(
             d.deadline,
             Some(r + DEAD_TIMEOUT),
-            "§16.5: a receive disarms Liveness; it does not re-arm it"
+            "a receive disarms Liveness; it does not re-arm it"
         );
-        // **[amended by slice 7 — the author's own note above]** *"Slice 7
-        // arms `Keepalive` at this moment (§7.5), so the expected value here
-        // becomes the keepalive deadline rather than `None`. That is a
-        // change of arming, not of this rule."* `S` is still the install —
+        // The passive keepalive is armed at this moment, so the expected value
+        // is the keepalive deadline rather than `None`. `S` is still the install —
         // the receive moved `R`, not `S` — so the beacon is due at
         // `t + KEEPALIVE_TIMEOUT`, which is this receive's own instant.
         assert_eq!(
             d.deadline,
             Some(t + KEEPALIVE_TIMEOUT),
-            "slice 7 arms exactly one thing here: §7.5's passive keepalive"
+            "exactly one thing is armed here: the passive keepalive"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.7 — the epoch ratchet. **This is S23.**
+// The epoch ratchet
 // ═══════════════════════════════════════════════════════════════════════
 
 mod ratchet {
     use super::*;
 
-    /// §7.7's constant, pinned **independently of the boundary
+    /// The epoch size constant, pinned **independently of the boundary
     /// behaviour**.
     ///
-    /// Ruling 82: "a configurable epoch pins the boundary *behaviour* and a
-    /// separate constant test pins the *value* — independently, which is
-    /// the stronger arrangement, since a single test crossing a real
-    /// boundary would pass just as well against a wrong constant."
+    /// A configurable epoch pins the boundary *behaviour* and a separate
+    /// constant test pins the *value* — independently, which is the stronger
+    /// arrangement, since a single test crossing a real boundary would pass
+    /// just as well against a wrong constant.
     ///
     /// Catches: a default epoch of 1024, or of `u64::MAX` (no ratchet at
     /// all), neither of which any behavioural test below can see.
@@ -1378,12 +1363,12 @@ mod ratchet {
         assert_eq!(
             Config::new().epoch_size(),
             NonZeroU64::new(REKEY_EPOCH_MSGS).expect("nonzero"),
-            "§7.7: `REKEY_EPOCH_MSGS` otherwise (ruling 82)"
+            "`REKEY_EPOCH_MSGS` otherwise"
         );
-        assert_eq!(REKEY_EPOCH_MSGS, 65_536, "§7.7: 2¹⁶ messages per epoch");
+        assert_eq!(REKEY_EPOCH_MSGS, 65_536, "2¹⁶ messages per epoch");
     }
 
-    /// **T1 — the pair is the pin.** §7.7: *"The receiver retains the
+    /// **The pair is the pin.** *"The receiver retains the
     /// current and immediately preceding epoch keys (straggler tolerance:
     /// one epoch back); anything older is refused."*
     ///
@@ -1407,7 +1392,7 @@ mod ratchet {
         let mut f = established_at_with_epoch(t, epoch);
 
         // Held: one packet in epoch 0, one in epoch 1. Both carry a CLOSE,
-        // which is the only decisive "this was delivered" signal slice 3a
+        // which is the only decisive "this was delivered" signal this core
         // has.
         let e0 = f.peer.seal_at(1, &close_frame(0x40, b"e0"));
         let e1 = f.peer.seal_at(8, &close_frame(0x41, b"e1"));
@@ -1416,12 +1401,12 @@ mod ratchet {
         // Commit epoch 2 — a jump of exactly `MAX_EPOCH_JUMP`.
         assert!(f.feed(t, &e2).is_silent(), "epoch 2 opens and is silent");
 
-        // e−2: refused, and refused *silently* — §7.7's "generic decryption
+        // e−2: refused, and refused *silently* — a "generic decryption
         // failure at the hiss surface", not a protocol violation.
         let d = f.feed(t, &e0);
         assert!(
             d.closed().is_empty(),
-            "a packet two epochs back must not open (§7.7), got {:?}",
+            "a packet two epochs back must not open, got {:?}",
             d.outs
         );
         assert!(d.is_silent(), "and must be a silent drop, got {:?}", d.outs);
@@ -1433,18 +1418,18 @@ mod ratchet {
             d.closed()
                 .iter()
                 .any(|l| matches!(l, ConnectionLost::PeerClosed { code: 0x41, .. })),
-            "§7.7: one epoch back is retained (straggler tolerance), got {:?}",
+            "one epoch back is retained (straggler tolerance), got {:?}",
             d.outs
         );
     }
 
-    /// **S23** — "a long-lived connection rekeys itself without the user
-    /// noticing": the ratchet advances "with no handshake, no round trip
-    /// and no application-visible event."
+    /// A long-lived connection rekeys itself without the user noticing: the
+    /// ratchet advances with no handshake, no round trip and no
+    /// application-visible event.
     ///
     /// Catches: an implementation that emits *anything* at the boundary —
-    /// an event, a transmit, a deadline change. §7.7's implementation
-    /// obligation is a negative one and this is its assertion.
+    /// an event, a transmit, a deadline change. The obligation here
+    /// is a negative one and this is its assertion.
     #[test]
     fn crossing_an_epoch_boundary_is_invisible() {
         let t = t0();
@@ -1473,18 +1458,18 @@ mod ratchet {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.8 — one session per connection
+// One session per connection
 // ═══════════════════════════════════════════════════════════════════════
 
 mod one_session {
     use super::*;
 
-    /// §7.8: *"A connection has **exactly one session** for its whole
+    /// *"A connection has **exactly one session** for its whole
     /// life … the counter runs from 0 at establishment and never
-    /// restarts"* (§7.1).
+    /// restarts"*.
     ///
     /// Catches: a core that keeps per-session state alongside
-    /// per-connection state, and re-zeroes the wrong one. In slice 3a the
+    /// per-connection state, and re-zeroes the wrong one. In this core the
     /// observable form is that the counter space and the session's indices
     /// are the same objects before and after a full round of traffic.
     #[test]
@@ -1500,24 +1485,23 @@ mod one_session {
         assert_eq!(f.next_counter(), 0, "receives burn no send counters");
 
         let tx = f.close(t, 0, b"bye").one_transmit();
-        assert_eq!(Peer::counter_of(&tx.data), 0, "§7.1: still starting at 0");
+        assert_eq!(Peer::counter_of(&tx.data), 0, "still starting at 0");
         assert_eq!(
             f.conn.session().expect("session").our_index,
             index,
-            "§7.8: the same session throughout"
+            "the same session throughout"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §7.9 — nonce exhaustion
+// Nonce exhaustion
 // ═══════════════════════════════════════════════════════════════════════
 //
 // **Interface request, not a discovery.** ~1.8 × 10¹⁹ seals is not a test,
 // and hiss's counter setter is `#[cfg(test)]` *inside hiss*, so no consumer
-// can reach it. `PLAN.md` §9 T7 therefore calls for a `#[cfg(test)]`
-// seal-failure injection point and does not name it. The name used below is
-// TEST-A's proposal: `Connection::fail_next_seal_for_test()`, on the
+// can reach it. A `#[cfg(test)]` seal-failure injection point is therefore needed.
+// The one used below is `Connection::fail_next_seal_for_test()`, on the
 // connection because that is the only object a test holds. **If the
 // implementation named it differently, rename the call — the three
 // assertions are the test.**
@@ -1525,12 +1509,12 @@ mod one_session {
 mod exhaustion {
     use super::*;
 
-    /// §7.9: *"A seal failure is never silent and can never strand frames
-    /// (plan-seal-commit, §16.7): it moves the connection to
+    /// *"A seal failure is never silent and can never strand frames
+    /// (plan-seal-commit): it moves the connection to
     /// `ConnectionLost::NonceExhausted` — connection death, with no rekey
-    /// escape."* §16.7: *"On seal failure nothing moved."*
+    /// escape."* And: *"On seal failure nothing moved."*
     ///
-    /// **Three assertions, because one is not enough.** T7's broken
+    /// **Three assertions, because one is not enough.** The broken
     /// versions are (a) the seal error is swallowed and (b) the commit
     /// happens before the seal:
     ///
@@ -1538,10 +1522,10 @@ mod exhaustion {
     /// 2. **nothing is transmitted** — kills a build that emits the packet
     ///    it failed to seal;
     /// 3. **nothing moved**: the send counter is unchanged — kills (b), and
-    ///    is the only place in slice 3a where commit-after-seal is
+    ///    is the only place in this core where commit-after-seal is
     ///    observable at all.
     ///
-    /// Ruling 81 puts nonce exhaustion in the **no-linger** class, so
+    /// Nonce exhaustion is in the **no-linger** class, so
     /// `Retired` follows in the same drain.
     #[test]
     fn a_seal_failure_kills_the_connection_and_moves_nothing() {
@@ -1555,47 +1539,47 @@ mod exhaustion {
         assert_eq!(
             d.closed(),
             vec![ConnectionLost::NonceExhausted],
-            "§7.9: the seal failure is never silent"
+            "the seal failure is never silent"
         );
         assert!(
             d.transmits().is_empty(),
-            "§16.7: nothing was sealed, so nothing may be transmitted"
+            "nothing was sealed, so nothing may be transmitted"
         );
-        // Phrased as a `!=` on purpose. §7.9's death may drop the session
-        // (ruling 81 puts it in the no-linger class), so `Some(before)` is
+        // Phrased as a `!=` on purpose. Nonce exhaustion's death may drop the session
+        // (nonce exhaustion is in the no-linger class), so `Some(before)` is
         // not a safe expectation — but `Some(before + 1)` is exactly the
         // commit-before-seal build, and this assertion is never vacuous.
         assert_ne!(
             f.conn.session().map(|s| s.seal.next_counter()),
             Some(before + 1),
-            "§16.7: on seal failure nothing moved — the counter must not have advanced"
+            "on seal failure nothing moved — the counter must not have advanced"
         );
         assert_eq!(
             d.retired(),
             vec![f.our_index],
-            "ruling 81: no linger, so Retired lands in the same drain"
+            "no linger, so Retired lands in the same drain"
         );
         assert_eq!(d.deadline, None, "and no linger deadline is armed");
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §8 — the frame layer
+// The frame layer
 // ═══════════════════════════════════════════════════════════════════════
 
 mod codec {
     use super::*;
 
-    /// §15.3's `PROTOCOL_VIOLATION`.
+    /// The `PROTOCOL_VIOLATION` error code.
     const PROTOCOL_VIOLATION: u64 = 0x01;
 
-    /// Deliver `frames` to a fresh connection and assert §8.2's structural
+    /// Deliver `frames` to a fresh connection and assert the structural
     /// class fires: **the** signalled death — CLOSE with
     /// `PROTOCOL_VIOLATION`, `ConnectionLost::ProtocolViolation { code }`
-    /// locally, and the closing state (§15.2).
+    /// locally, and the closing state.
     ///
     /// Every structural case below runs through this one function, so the
-    /// full §8.2 consequence is asserted for each rather than only the
+    /// full consequence is asserted for each rather than only the
     /// convenient half.
     fn assert_structural_failure(frames: &[u8], what: &str) {
         let t = t0();
@@ -1607,36 +1591,31 @@ mod codec {
             vec![ConnectionLost::ProtocolViolation {
                 code: PROTOCOL_VIOLATION
             }],
-            "§8.2/§15.2: {what} is a signalled death, got {:?}",
+            "{what} is a signalled death, got {:?}",
             d.outs
         );
         let tx = d.one_transmit();
         let close = one_close(&mut f.peer, &tx.data);
         assert_eq!(
             close.code, PROTOCOL_VIOLATION,
-            "§8.2: CLOSE carries PROTOCOL_VIOLATION (0x01) for {what}"
+            "CLOSE carries PROTOCOL_VIOLATION (0x01) for {what}"
         );
         assert_eq!(
             d.deadline,
             Some(t + CLOSE_LINGER),
-            "§15.2: a violation lingers as for a local close"
+            "a violation lingers as for a local close"
         );
-        assert!(
-            d.retired().is_empty(),
-            "ruling 81: the linger has not expired yet"
-        );
+        assert!(d.retired().is_empty(), "the linger has not expired yet");
     }
 
     /// Deliver `frames` to a fresh connection and assert it survives,
-    /// saying nothing **beyond the ACK §12 owes**.
+    /// saying nothing **beyond the ACK it owes**.
     ///
-    /// This asserted `transmits().is_empty()` until slice 5. That was right
-    /// while §12 did not exist and became false the moment it did: an
-    /// ack-eliciting arrival now owes an ACK, and §12.4 emits it at once
-    /// for the second such packet or an out-of-order one. The assertion is
-    /// **narrowed rather than dropped** — what these tests are for is that
-    /// a PADDING/PING/unknown-shaped arrival produces nothing *else*, and
-    /// that survives §12 intact. A bare `transmits().len() <= 1` would not:
+    /// An ack-eliciting arrival owes an ACK, and the delayed-ACK rule emits it
+    /// at once for the second such packet or an out-of-order one, so the
+    /// assertion is **narrowed rather than absolute**: what these tests are for
+    /// is that a PADDING/PING/unknown-shaped arrival produces nothing *else*,
+    /// and that still holds. A bare `transmits().len() <= 1` would not:
     /// it would pass a build that answered a PING with a CLOSE.
     fn assert_harmless(frames: &[u8], what: &str) {
         let t = t0();
@@ -1644,7 +1623,7 @@ mod codec {
         let d = f.deliver(t, frames);
         assert!(
             d.closed().is_empty(),
-            "§8: {what} must not kill the connection, got {:?}",
+            "{what} must not kill the connection, got {:?}",
             d.outs
         );
         for tr in d.transmits() {
@@ -1652,22 +1631,22 @@ mod codec {
             for frame in parse_frames(&pt) {
                 assert!(
                     matches!(frame, PeerFrame::Ack { .. } | PeerFrame::Padding),
-                    "§8: {what} owes nothing but §12's ACK, got {frame:?}"
+                    "{what} owes nothing but its ACK, got {frame:?}"
                 );
             }
         }
         assert!(f.conn.is_established());
     }
 
-    // ── PADDING (§8.4) ────────────────────────────────────────────────
+    // ── PADDING ────────────────────────────────────────────────
 
-    /// §8.4: PADDING is *"a single `0x00` byte, no fields; **any number may
+    /// PADDING is *"a single `0x00` byte, no fields; **any number may
     /// appear anywhere**."*
     ///
-    /// Slice 3a's frame set is small enough that a parser could plausibly
+    /// This core's frame set is small enough that a parser could plausibly
     /// treat `0x00` as "no frame" and stop, or as an unknown type and kill
-    /// the connection. Both are §8.2 violations of the opposite kind, and
-    /// both are caught here.
+    /// the connection. Both are mistakes of the opposite kind to a
+    /// structural failure, and both are caught here.
     #[test]
     fn padding_alone_is_harmless() {
         assert_harmless(&padding(1), "one PADDING byte");
@@ -1689,17 +1668,16 @@ mod codec {
         assert_harmless(&s, "PADDING wrapped around PING and ACK");
     }
 
-    // ── PING and ACK (§8.4) ───────────────────────────────────────────
+    // ── PING and ACK ───────────────────────────────────────────
 
-    /// §8.4: PING is "the type byte alone". It is ack-eliciting, but §12's
-    /// ACK generation is slice 5, so slice 3a answers nothing.
+    /// PING is "the type byte alone". It is ack-eliciting, so it owes an ACK and
+    /// nothing else.
     #[test]
     fn a_ping_is_accepted_and_answered_with_nothing_in_slice_3a() {
         assert_harmless(&ping(), "a PING");
     }
 
-    /// §8.4's ACK layout, decoded and — per this slice's scope — **not
-    /// acted on**.
+    /// The ACK layout, decoded and — at this level — **not acted on**.
     #[test]
     fn a_well_formed_ack_is_decoded_and_not_acted_on() {
         assert_harmless(&ack(0, 0, 0, &[]), "an ACK covering counter 0");
@@ -1709,20 +1687,20 @@ mod codec {
         );
     }
 
-    /// §8.4: *"Semantic no-op (frame ignored whole, traced): `largest`
-    /// above the highest counter this session has sealed (§12.5)."*
+    /// *"Semantic no-op (frame ignored whole, traced): `largest`
+    /// above the highest counter this session has sealed."*
     ///
-    /// Slice 3a has sealed nothing at all when this arrives, so *every*
+    /// This core has sealed nothing at all when this arrives, so *every*
     /// `largest` is above it. That must be an ignore, not a death.
     ///
-    /// Catches: a build that promotes §12.5's no-op to §8.2's structural
-    /// class — which would make the very first ACK any peer sends fatal.
+    /// Catches: a build that promotes this no-op to the
+    /// structural class — which would make the very first ACK any peer sends fatal.
     #[test]
     fn an_ack_largest_above_anything_sealed_is_ignored_not_fatal() {
         assert_harmless(&ack(1_000_000, 0, 0, &[]), "an ACK from the future");
     }
 
-    /// §8.4: *"Structural errors: `range_count` > `MAX_ACK_RANGES` (64)."*
+    /// *"Structural errors: `range_count` > `MAX_ACK_RANGES` (64)."*
     /// Both sides of the boundary, because a one-sided test leaves the cap
     /// free to move down.
     #[test]
@@ -1740,7 +1718,7 @@ mod codec {
         );
     }
 
-    /// §8.4: *"any range descending below counter zero"* is structural.
+    /// *"Any range descending below counter zero"* is structural.
     ///
     /// `largest = 5`, `first_range = 10` puts the range's floor at −5.
     ///
@@ -1755,10 +1733,10 @@ mod codec {
     /// The structural check precedes the semantic one, which is what
     /// **parse**-then-apply means: this ACK is *both* structurally invalid
     /// (65 ranges) and semantically a no-op (`largest` above anything
-    /// sealed). §8.2 says the structural class wins.
+    /// sealed). The structural class wins.
     ///
-    /// Catches: an implementation that tests §12.5's `largest` first and
-    /// returns early, never reaching the range-count check — a build that
+    /// Catches: an implementation that tests whether `largest` is above anything
+    /// sealed first and returns early, never reaching the range-count check — a build that
     /// passes both single-fault tests above.
     #[test]
     fn a_structural_ack_error_beats_the_semantic_no_op() {
@@ -1769,16 +1747,16 @@ mod codec {
         );
     }
 
-    // ── the structural class (§8.2) ───────────────────────────────────
+    // ── the structural class ───────────────────────────────────
 
-    /// §8.2's first named case: an unknown frame type.
+    /// The first structural case: an unknown frame type.
     #[test]
     fn an_unknown_frame_type_is_a_structural_failure() {
         assert_structural_failure(&vi(0x3f), "a 1-byte unknown type");
         assert_structural_failure(&vi(0x7f), "a 2-byte unknown type");
     }
 
-    /// §8.3: *"`0x05` is *reserved*, not implemented: like any unknown
+    /// *"`0x05` is *reserved*, not implemented: like any unknown
     /// type, receiving it is a structural failure."*
     ///
     /// Catches: a decoder that reserves a `Frame::StopSending` arm now and
@@ -1792,7 +1770,7 @@ mod codec {
         );
     }
 
-    /// §8.2: a truncated frame. The CLOSE announces five reason bytes and
+    /// A truncated frame. The CLOSE announces five reason bytes and
     /// supplies two.
     #[test]
     fn a_truncated_frame_is_a_structural_failure() {
@@ -1803,7 +1781,7 @@ mod codec {
         assert_structural_failure(&s, "a CLOSE whose reason is short");
     }
 
-    /// §8.2: a varint overrunning the plaintext. `0x80` opens a four-byte
+    /// A varint overrunning the plaintext. `0x80` opens a four-byte
     /// varint and only two bytes follow.
     ///
     /// Catches: a decoder that reads past the slice, or that pads the tail
@@ -1814,7 +1792,7 @@ mod codec {
         assert_structural_failure(&[0xc0], "an 8-byte varint with 1 byte left");
     }
 
-    /// §8.2: a **length field** overrunning the plaintext, which is a
+    /// A **length field** overrunning the plaintext, which is a
     /// different case from a truncated varint: every varint here is
     /// complete and it is `reason_len` that lies.
     #[test]
@@ -1826,7 +1804,7 @@ mod codec {
         assert_structural_failure(&s, "a CLOSE whose reason_len overruns");
     }
 
-    /// §8.4: *"Structural error: `reason_len` > 256."* Both sides.
+    /// *"Structural error: `reason_len` > 256."* Both sides.
     ///
     /// At exactly `CLOSE_REASON_MAX` the frame is valid and the connection
     /// dies of `PeerClosed` instead — which is the assertion that stops the
@@ -1843,7 +1821,7 @@ mod codec {
                 code: 9,
                 reason: reason.clone()
             }],
-            "§8.4: exactly CLOSE_REASON_MAX is valid"
+            "exactly CLOSE_REASON_MAX is valid"
         );
 
         let over = vec![b'r'; CLOSE_REASON_MAX + 1];
@@ -1853,9 +1831,9 @@ mod codec {
         );
     }
 
-    /// **T2 — parse-then-apply, and the only test that can separate it.**
+    /// **Parse-then-apply, and the only test that can separate it.**
     ///
-    /// §8.2: *"**Parse the whole plaintext first, then apply.** … Nothing
+    /// *"**Parse the whole plaintext first, then apply.** … Nothing
     /// from the packet is applied."*
     ///
     /// One packet, two frames: a perfectly valid CLOSE followed by an
@@ -1864,7 +1842,7 @@ mod codec {
     /// `ProtocolViolation { code: 0x01 }`. A **streaming** parse-and-apply
     /// loop applies the CLOSE first and surfaces
     /// `PeerClosed { code: 0x42, .. }`. Two different variants out of one
-    /// packet — decisive, and constructible with only slice 3a's frames.
+    /// packet — decisive, and constructible with only this core's frames.
     ///
     /// The plain "an unknown frame type is fatal" test above passes the
     /// streaming build too; this one does not.
@@ -1881,7 +1859,7 @@ mod codec {
             vec![ConnectionLost::ProtocolViolation {
                 code: PROTOCOL_VIOLATION
             }],
-            "§8.2: nothing from the packet is applied — not even a valid CLOSE"
+            "nothing from the packet is applied — not even a valid CLOSE"
         );
         let close = one_close(&mut f.peer, &d.one_transmit().data);
         assert_eq!(
@@ -1903,13 +1881,13 @@ mod codec {
         assert_structural_failure(&s, "an unknown type ahead of a valid CLOSE");
     }
 
-    // ── §8.1 varints ──────────────────────────────────────────────────
+    // ── varints ────────────────────────────────────────────────────────────
 
-    /// §8.1: *"a receiver accepts any length (a non-minimal encoding is
-    /// valid, as in QUIC)."* Appendix B lists it explicitly.
+    /// *"A receiver accepts any length (a non-minimal encoding is
+    /// valid, as in QUIC)."*
     ///
-    /// Every field of the CLOSE — the **type byte included**, which §8.1
-    /// says is itself a varint — is written non-minimally here.
+    /// Every field of the CLOSE — the **type byte included**, which is itself a
+    /// varint — is written non-minimally here.
     ///
     /// Catches: a decoder that special-cases the frame type as a `u8`, and
     /// one that rejects a non-canonical encoding on principle.
@@ -1929,11 +1907,11 @@ mod codec {
                 code: 7,
                 reason: b"hi".to_vec()
             }],
-            "§8.1: a non-minimal encoding decodes to the same value"
+            "a non-minimal encoding decodes to the same value"
         );
     }
 
-    /// §8.1's ceiling, on the wire: `2⁶² − 1` is representable and must
+    /// The varint ceiling, on the wire: `2⁶² − 1` is representable and must
     /// arrive unchanged.
     ///
     /// Catches: a decoder that masks to 32 bits, or that loses the top two
@@ -1950,11 +1928,11 @@ mod codec {
                 code: max,
                 reason: vec![]
             }],
-            "§8.1: varints cap at 2⁶² − 1 and carry it exactly"
+            "varints cap at 2⁶² − 1 and carry it exactly"
         );
     }
 
-    /// §8.1's width boundaries, exercised through a real field rather than
+    /// The varint width boundaries, exercised through a real field rather than
     /// through the varint unit tests: 63/64, 16 383/16 384 and
     /// 2³⁰−1/2³⁰ are where the encoding changes width.
     #[test]
@@ -1969,25 +1947,24 @@ mod codec {
                     code,
                     reason: vec![]
                 }],
-                "§8.1: code {code} must survive its encoding width"
+                "code {code} must survive its encoding width"
             );
         }
     }
 
-    // ── §8.2's empty plaintext, and §8.6's bound ──────────────────────
+    // ── the empty plaintext, and the per-seal size bound ───────────────────
 
-    /// §8.2: *"An empty plaintext is the keepalive and never reaches this
-    /// layer (§7.5)."*
+    /// *"An empty plaintext is the keepalive and never reaches this
+    /// layer."*
     ///
     /// Catches: a parser that requires at least one frame, which turns
-    /// every keepalive slice 7 sends into a `PROTOCOL_VIOLATION` — a bug
-    /// that would be invisible until slice 7 and fatal there.
+    /// every keepalive a peer sends into a `PROTOCOL_VIOLATION`.
     #[test]
     fn an_empty_plaintext_is_not_a_frame_error() {
         assert_harmless(&[], "an empty plaintext (the keepalive)");
     }
 
-    /// §8.6: *"Every slither seal is at most `MAX_PLAINTEXT` + 16 = 1186 B"*
+    /// *"Every slither seal is at most `MAX_PLAINTEXT` + 16 = 1186 B"*
     /// — so a full-size frame stream is ordinary, not exceptional.
     #[test]
     fn a_full_size_plaintext_is_accepted() {
@@ -1996,22 +1973,22 @@ mod codec {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §15 — CLOSE, the closing and draining states, the registry
+// CLOSE, the closing and draining states, the registry
 // ═══════════════════════════════════════════════════════════════════════
 
 mod teardown {
     use super::*;
 
-    /// §15.3.
+    /// Error codes.
     const NO_ERROR: u64 = 0x00;
     const PROTOCOL_VIOLATION: u64 = 0x01;
 
-    /// §15.2's local-close row, whole: *"emit CLOSE (sealed `seal_quiet`)
-    /// and enter **closing** for `CLOSE_LINGER`"*, and §15.4's local
+    /// The local-close row, whole: *"emit CLOSE (sealed `seal_quiet`)
+    /// and enter **closing** for `CLOSE_LINGER`"*, and the local
     /// surface, `LocallyClosed`.
     ///
     /// Catches: a close that emits nothing; one that emits an
-    /// unauthenticated close packet (§15.1: "the reserved cleartext close
+    /// unauthenticated close packet ("the reserved cleartext close
     /// packet type `0x04` stays dead"); one that reports `PeerClosed` for
     /// our own close; and one that forgets to arm the linger.
     #[test]
@@ -2021,8 +1998,8 @@ mod teardown {
         let d = f.close(t, NO_ERROR, b"bye");
 
         let tx = d.one_transmit();
-        assert_eq!(tx.to, f.peer.addr, "§15.2: to the session's address");
-        assert_eq!(tx.data[0], PKT_DATA, "§15.1: authenticated, in-seal only");
+        assert_eq!(tx.to, f.peer.addr, "to the session's address");
+        assert_eq!(tx.data[0], PKT_DATA, "authenticated, in-seal only");
 
         let close = one_close(&mut f.peer, &tx.data);
         assert_eq!(close.code, NO_ERROR);
@@ -2031,17 +2008,17 @@ mod teardown {
         assert_eq!(
             d.deadline,
             Some(t + CLOSE_LINGER),
-            "§15.2: closing for CLOSE_LINGER"
+            "closing for CLOSE_LINGER"
         );
     }
 
-    /// **Ruling 81, the half that matters.** *"`Retired` … fires when the
-    /// connection's state is **actually dropped** — not when its death is
-    /// announced. … The linger must keep receiving to reply … while
-    /// `Retired` drops the `receiver_index` route that receiving needs.
-    /// Emitting it at the death would delete the mechanism."*
+    /// **The half that matters.** `Retired` fires when the connection's state
+    /// is **actually dropped** — not when its death is announced. The linger
+    /// must keep receiving to reply, while `Retired` drops the
+    /// `receiver_index` route that receiving needs. Emitting it at the death
+    /// would delete the mechanism.
     ///
-    /// T5's two broken versions are (a) `Retired` never emitted and
+    /// The two broken versions are (a) `Retired` never emitted and
     /// (b) emitted in the same drain as `Closed`, killing the linger. A
     /// count-only assertion ("exactly one `Retired`") passes (b) and pins
     /// nothing, so this test asserts from the separating side twice: a
@@ -2052,7 +2029,7 @@ mod teardown {
         let t = t0();
         let mut f = established_at(t);
         let d = f.close(t, NO_ERROR, b"bye");
-        assert!(d.retired().is_empty(), "not at the death (ruling 81)");
+        assert!(d.retired().is_empty(), "not at the death");
 
         let at = t + CLOSE_REPLY_MIN_INTERVAL + Duration::from_millis(1);
         let dgram = f.peer.seal(&padding(1));
@@ -2060,7 +2037,7 @@ mod teardown {
         assert_eq!(
             d.transmits().len(),
             1,
-            "§15.2: the linger still owes a reply — this is what Retired would delete"
+            "the linger still owes a reply — this is what Retired would delete"
         );
         assert!(d.retired().is_empty(), "and still no Retired");
 
@@ -2068,16 +2045,16 @@ mod teardown {
         assert_eq!(
             d.retired(),
             vec![f.our_index],
-            "ruling 81: Retired at the CloseLinger expiry, carrying our index"
+            "Retired at the CloseLinger expiry, carrying our index"
         );
         assert!(
             d.closed().is_empty(),
-            "§16.4/Q3: Closed is emitted exactly once, and it already was"
+            "Closed is emitted exactly once, and it already was"
         );
         assert_eq!(d.deadline, None, "all state is dropped");
     }
 
-    /// §16.5's `CloseLinger`, from both sides of its deadline.
+    /// The `CloseLinger` timer, from both sides of its deadline.
     ///
     /// Catches: an expiry computed from the wrong anchor, and one that
     /// fires early. Testing only "it retires at 5 s" leaves a build that
@@ -2105,7 +2082,7 @@ mod teardown {
         assert_eq!(d.retired(), vec![f.our_index]);
     }
 
-    /// §16.5: *"`handle_timeout` is idempotent: each due timer is stopped
+    /// *"`handle_timeout` is idempotent: each due timer is stopped
     /// before its logic runs, so spurious or repeated calls no-op."*
     ///
     /// Called **twice with no drain in between**, which is the shape that
@@ -2122,7 +2099,7 @@ mod teardown {
         assert_eq!(
             d.retired(),
             vec![f.our_index],
-            "§16.5: exactly one Retired for two due calls"
+            "exactly one Retired for two due calls"
         );
 
         let after = f.timeout(t + CLOSE_LINGER + Duration::from_secs(1));
@@ -2133,12 +2110,12 @@ mod teardown {
         );
     }
 
-    /// §15.2's receive row: *"surface `PeerClosed { code, reason }`, emit
+    /// The receive row: *"surface `PeerClosed { code, reason }`, emit
     /// **nothing**, hold a brief drain for the same `CLOSE_LINGER`
     /// (discarding late packets, no replies), then drop all state."*
     ///
     /// Catches: a receive path that replies to a CLOSE (the 1 Hz ping-pong
-    /// §15.2 exists to prevent), and one that drops state immediately,
+    /// the draining state exists to prevent), and one that drops state immediately,
     /// which would let a retransmitted CLOSE reach a nonexistent route.
     #[test]
     fn a_received_close_surfaces_peer_closed_transmits_nothing_and_drains() {
@@ -2153,16 +2130,16 @@ mod teardown {
                 reason: b"peer's reason".to_vec()
             }]
         );
-        assert!(d.transmits().is_empty(), "§15.2: emit **nothing**");
+        assert!(d.transmits().is_empty(), "emit **nothing**");
         assert_eq!(d.deadline, Some(t + CLOSE_LINGER), "the drain is armed");
-        assert!(d.retired().is_empty(), "ruling 81: not at the death");
+        assert!(d.retired().is_empty(), "not at the death");
 
         // Late packets are discarded, with no reply.
         let dgram = f.peer.seal(&padding(1));
         let late = f.feed(t + Duration::from_secs(2), &dgram);
         assert!(
             late.transmits().is_empty(),
-            "§15.2: draining never replies, got {:?}",
+            "draining never replies, got {:?}",
             late.transmits()
         );
 
@@ -2170,17 +2147,15 @@ mod teardown {
         assert_eq!(d.retired(), vec![f.our_index], "then drop all state");
     }
 
-    /// **T13.1** — §15.2: *"Replies are capped at one CLOSE per second."*
+    /// *"Replies are capped at one CLOSE per second."*
     ///
     /// Ten authenticated, window-fresh packets inside one second produce
     /// **exactly one** reply — and *at least* one, which is the half that
     /// separates the cap from "never replies".
     ///
-    /// The window starts at `t + 2 s`, which predates ruling 83
-    /// (2026/08/15): §15.2 now states the opening CLOSE is not a reply and
+    /// The window starts at `t + 2 s`. The opening CLOSE is not a reply and
     /// the rate clock is unset at `close()`, so the offset is an inert
-    /// hedge, not a correctness requirement. Kept as-is; the exact-origin
-    /// pin lives with `owed::CLOSE_RATE_CLOCK_ORIGIN`'s discharge.
+    /// hedge, not a correctness requirement.
     #[test]
     fn the_linger_replies_at_most_once_per_second_under_a_flood() {
         let t = t0();
@@ -2198,7 +2173,7 @@ mod teardown {
         }
         assert_eq!(
             replies, 1,
-            "§15.2: ten fresh packets in 90 ms owe exactly one reply"
+            "ten fresh packets in 90 ms owe exactly one reply"
         );
     }
 
@@ -2228,13 +2203,13 @@ mod teardown {
         assert_eq!(
             d.transmits().len(),
             1,
-            "§15.2: ≤ 1 per second is a rate — the next second owes another"
+            "≤ 1 per second is a rate — the next second owes another"
         );
         let close = one_close(&mut f.peer, &d.one_transmit().data);
         assert_eq!(close.code, NO_ERROR, "and it repeats our code and reason");
     }
 
-    /// **T13.2** — §15.2: the reply is sent *"to the **session's endpoint
+    /// The reply is sent *"to the **session's endpoint
     /// address** (the closing state does not roam; never to the triggering
     /// packet's source)."*
     ///
@@ -2254,10 +2229,10 @@ mod teardown {
         let d = f.feed_from(t + Duration::from_secs(2), elsewhere, &dgram);
 
         let tx = d.one_transmit();
-        assert_eq!(tx.to, f.peer.addr, "§15.2: the closing state does not roam");
+        assert_eq!(tx.to, f.peer.addr, "the closing state does not roam");
     }
 
-    /// **T13.3** — §15.2: a reply is owed *"only to an authenticated,
+    /// A reply is owed *"only to an authenticated,
     /// window-fresh inbound packet — never to a packet that merely routed
     /// by `receiver_index`, which an off-path forger who observed the
     /// cleartext index could mint."*
@@ -2277,7 +2252,7 @@ mod teardown {
         let d = f.feed(t + Duration::from_secs(2), &forged);
         assert!(
             d.transmits().is_empty(),
-            "§15.2: an off-path forger draws nothing, got {:?}",
+            "an off-path forger draws nothing, got {:?}",
             d.transmits()
         );
 
@@ -2290,9 +2265,9 @@ mod teardown {
         );
     }
 
-    /// §15.2's "window-fresh" half, which is a separate requirement from
+    /// The "window-fresh" half, which is a separate requirement from
     /// "authenticated": a **replayed** packet is genuine and still owes no
-    /// reply (§7.2: "No replayed packet ever moves the endpoint or
+    /// reply ("No replayed packet ever moves the endpoint or
     /// refreshes liveness").
     ///
     /// Catches: a linger that replies on `decrypt_at` success alone,
@@ -2325,7 +2300,7 @@ mod teardown {
         );
     }
 
-    /// §15.2: *"A CLOSE **received** while closing moves the connection to
+    /// *"A CLOSE **received** while closing moves the connection to
     /// the reply-free draining behaviour: two closing endpoints go quiet
     /// rather than ping-ponging replies at 1 Hz for the linger."*
     ///
@@ -2342,7 +2317,7 @@ mod teardown {
         let d = f.deliver(at, &close_frame(3, b"you too"));
         assert!(
             d.transmits().is_empty(),
-            "§15.2: no reply to the peer's CLOSE, got {:?}",
+            "no reply to the peer's CLOSE, got {:?}",
             d.transmits()
         );
 
@@ -2353,16 +2328,16 @@ mod teardown {
         );
         assert!(
             d.transmits().is_empty(),
-            "§15.2: reply-free from then on, got {:?}",
+            "reply-free from then on, got {:?}",
             d.transmits()
         );
     }
 
-    /// **Q2** — the linger is *not* restarted by a CLOSE received while
+    /// The linger is *not* restarted by a CLOSE received while
     /// closing.
     ///
-    /// §15.2 says the draining behaviour holds "for **the same**
-    /// `CLOSE_LINGER`" and §16.5's governing principle is "state removal
+    /// The draining behaviour holds "for **the same**
+    /// `CLOSE_LINGER`", and the governing principle of the timers is "state removal
     /// precedes emission". A restart would let an authenticated peer hold
     /// our post-mortem state open indefinitely by re-CLOSEing at 4.9 s.
     ///
@@ -2378,7 +2353,7 @@ mod teardown {
         assert_eq!(
             d.deadline,
             Some(t + CLOSE_LINGER),
-            "Q2: the original deadline stands"
+            "the original deadline stands"
         );
 
         let d = f.timeout(t + CLOSE_LINGER);
@@ -2389,7 +2364,7 @@ mod teardown {
         );
     }
 
-    /// **Q3** — `Closed(_)` is emitted **exactly once** per connection.
+    /// `Closed(_)` is emitted **exactly once** per connection.
     ///
     /// This is the invariant the shell's `closed()` latch rests on, and the
     /// reason entering closing must disarm every timer but `CloseLinger`.
@@ -2415,11 +2390,11 @@ mod teardown {
         assert_eq!(
             seen,
             vec![ConnectionLost::LocallyClosed],
-            "Q3: one death, one event, and it is the *first* cause"
+            "one death, one event, and it is the *first* cause"
         );
     }
 
-    /// **Q3/U10** — entering closing disarms every timer but
+    /// Entering closing disarms every timer but
     /// `CloseLinger`.
     ///
     /// Constructed so the two deadlines are genuinely in conflict: the
@@ -2455,13 +2430,13 @@ mod teardown {
         assert_eq!(d.retired(), vec![f.our_index], "the linger still expires");
     }
 
-    /// §15.2/§15.4: a protocol violation is a **signalled** death, and its
-    /// local surface is `ProtocolViolation { code }` — *"a dedicated
+    /// A protocol violation is a **signalled** death, and
+    /// its local surface is `ProtocolViolation { code }` — *"a dedicated
     /// variant, not `LocallyClosed`"*.
     ///
     /// Catches: reporting `LocallyClosed` for a peer-caused death, which
-    /// §15.2 calls out as "opposite causes with opposite operational
-    /// responses".
+    /// is a different cause needing a different operational response ("opposite
+    /// causes with opposite operational responses").
     #[test]
     fn a_violation_surfaces_protocol_violation_not_locally_closed() {
         let t = t0();
@@ -2476,12 +2451,12 @@ mod teardown {
         );
         assert!(
             !d.closed().contains(&ConnectionLost::LocallyClosed),
-            "§15.2: not LocallyClosed"
+            "not LocallyClosed"
         );
     }
 
-    /// §15.3: *"≥ `0x10` | application | application-defined codes via
-    /// `close()`"*, and §8.4's byte layout carries them verbatim.
+    /// *"≥ `0x10` | application | application-defined codes via
+    /// `close()`"*, and the CLOSE frame carries them verbatim.
     ///
     /// Catches: a `close()` that remaps or clamps the application's code,
     /// and one that swaps `error_code` and `reason_len` in the frame.
@@ -2496,12 +2471,12 @@ mod teardown {
             let mut f = established_at(t);
             let tx = f.close(t, code, b"application reason").one_transmit();
             let close = one_close(&mut f.peer, &tx.data);
-            assert_eq!(close.code, code, "§15.3: the application's code, exactly");
+            assert_eq!(close.code, code, "the application's code, exactly");
             assert_eq!(close.reason, b"application reason");
         }
     }
 
-    /// §8.4: *"`close()` truncates its `reason` to `CLOSE_REASON_MAX` … an
+    /// *"`close()` truncates its `reason` to `CLOSE_REASON_MAX` … an
     /// implementation must not be able to **produce** the over-length case
     /// it must kill on receipt."*
     ///
@@ -2529,24 +2504,23 @@ mod teardown {
         over.push(b'!');
         let tx = f.close(t, NO_ERROR, &over).one_transmit();
         let close = one_close(&mut f.peer, &tx.data);
-        assert_eq!(close.reason.len(), CLOSE_REASON_MAX, "§8.4: truncated");
+        assert_eq!(close.reason.len(), CLOSE_REASON_MAX, "truncated");
         assert_eq!(
             close.reason,
             over[..CLOSE_REASON_MAX],
-            "§8.4: truncated at the tail, not the head"
+            "truncated at the tail, not the head"
         );
     }
 
-    /// **Ruling 81's "teardown before a session exists"** and `PLAN.md`
-    /// U8: a `connect()`-created connection can be closed before its
-    /// install. There is no seal capability, so no CLOSE can be emitted and
+    /// **Teardown before a session exists:** a `connect()`-created connection can be closed before
+    /// its install. There is no seal capability, so no CLOSE can be emitted and
     /// there is nothing to linger for.
     ///
     /// **Not asserted here: `Retired`'s payload.** `ToEndpoint::Retired`
     /// carries `our_index: u32`, and a connection with no session has no
-    /// session index — §17.3 mints one only at the handshake. Ruling 81
-    /// names this case, §16.4 gives the variant no other shape, and nothing
-    /// says which value it carries. See `owed::RETIRED_WITHOUT_A_SESSION`.
+    /// session index — an index is minted only at the handshake. The variant
+    /// has no other shape, and nothing says which value it carries.
+    /// See `owed::RETIRED_WITHOUT_A_SESSION`.
     #[test]
     fn a_close_before_the_session_exists_transmits_nothing_and_does_not_linger() {
         let t = t0();
@@ -2557,7 +2531,7 @@ mod teardown {
         assert_eq!(
             d.closed(),
             vec![ConnectionLost::LocallyClosed],
-            "§15.4: the local surface is LocallyClosed"
+            "the local surface is LocallyClosed"
         );
         assert!(
             d.transmits().is_empty(),
@@ -2565,18 +2539,18 @@ mod teardown {
         );
         assert_eq!(
             d.deadline, None,
-            "ruling 81: no linger — there is nothing to linger for"
+            "no linger — there is nothing to linger for"
         );
         if let (Some(c), Some(r)) = (
             d.position(|o| matches!(o, ConnOutput::Event(ConnEvent::Closed(_)))),
             d.position(|o| matches!(o, ConnOutput::ToEndpoint(ToEndpoint::Retired { .. }))),
         ) {
-            assert!(c < r, "ruling 81: Closed then Retired, in the same drain");
+            assert!(c < r, "Closed then Retired, in the same drain");
         }
     }
 
     /// The `accept()` constructor is a first-class way to be born
-    /// established (§16.4), and every §15 behaviour must hold for it too.
+    /// established, and every teardown behaviour must hold for it too.
     ///
     /// Catches: post-mortem state wired only into the `Install` path.
     #[test]
@@ -2593,17 +2567,16 @@ mod teardown {
         assert_eq!(f.timeout(t + CLOSE_LINGER).retired(), vec![f.our_index]);
     }
 
-    /// **Plan derivation, not a spec rule — recorded rather than pinned.**
+    /// **Recorded rather than pinned.**
     ///
-    /// `.slices/03-skeleton/PLAN.md` U4 (this doc once wrote the bare
-    /// `PLAN.md`, which has no U-items) asks what a *closing* connection does with a
-    /// structurally invalid frame stream. §15.2's retention list is
-    /// exhaustive (seal capability, receive cipher states, replay window),
+    /// What does a *closing* connection do with a structurally invalid frame
+    /// stream? The list of state a closing connection
+    /// retains is exhaustive (seal capability, receive cipher states, replay window),
     /// so there is nothing left for most frames to be applied to, but the
     /// spec does not say whether a second violation re-signals.
     ///
     /// This test asserts only what **both** readings share: `Closed` is
-    /// still emitted exactly once (Q3), the reported cause is the *first*
+    /// still emitted exactly once, the reported cause is the *first*
     /// death's, and the linger deadline does not move. It deliberately says
     /// nothing about whether a transmit is produced. See
     /// `owed::VIOLATION_WHILE_CLOSING`.
@@ -2616,7 +2589,7 @@ mod teardown {
         let d = f.deliver(t + Duration::from_secs(2), &vi(0x7f));
         assert!(
             d.closed().is_empty(),
-            "Q3: Closed was already emitted, got {:?}",
+            "Closed was already emitted, got {:?}",
             d.outs
         );
         assert_eq!(
@@ -2628,13 +2601,13 @@ mod teardown {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// §16.7 — plan, seal, commit; sealing is synchronous
+// Plan, seal, commit; sealing is synchronous
 // ═══════════════════════════════════════════════════════════════════════
 
 mod seal_order {
     use super::*;
 
-    /// **T4.1** — §16.7: *"Sealing — commit included — executes **within
+    /// *"Sealing — commit included — executes **within
     /// the mutating call that triggers it** …, never lazily inside
     /// `poll_output()`."*
     ///
@@ -2645,7 +2618,7 @@ mod seal_order {
     /// happened. A lazy implementation has not sealed yet and still reads
     /// 0.
     ///
-    /// No test-only accessor is needed: §16.4's `session()` plus
+    /// No test-only accessor is needed: `session()` plus
     /// `EstablishedSession::seal` reach `next_counter()` already.
     #[test]
     fn close_seals_before_any_poll_output() {
@@ -2657,7 +2630,7 @@ mod seal_order {
         assert_eq!(
             f.next_counter(),
             1,
-            "§16.7: the CLOSE is sealed inside close(), not inside poll_output()"
+            "the CLOSE is sealed inside close(), not inside poll_output()"
         );
 
         // And draining hands out the already-sealed bytes rather than
@@ -2687,7 +2660,7 @@ mod seal_order {
         assert_eq!(
             f.next_counter(),
             2,
-            "§16.7: the reply is sealed inside handle_datagram"
+            "the reply is sealed inside handle_datagram"
         );
         let d = f.drain();
         assert_eq!(d.transmits().len(), 1);
@@ -2700,7 +2673,7 @@ mod seal_order {
     ///
     /// Catches: a "seal eagerly, discard if unused" implementation, which
     /// would advance the counter on every rate-capped inbound packet and
-    /// silently shrink §7.9's space.
+    /// silently shrink nonce exhaustion's space.
     #[test]
     fn a_call_that_sends_nothing_burns_no_counter() {
         let t = t0();
@@ -2713,7 +2686,7 @@ mod seal_order {
         let _ = f.close(t, 0, b"");
         assert_eq!(f.next_counter(), 1);
 
-        // Ruling 83: the opening CLOSE is **not** a reply, so the rate clock
+        // The opening CLOSE is **not** a reply, so the rate clock
         // is still unset here and this first reply is owed immediately. It is
         // the reply that starts the clock.
         let dgram = f.peer.seal(&padding(1));
@@ -2724,7 +2697,7 @@ mod seal_order {
         // Rate-capped: inside the reply interval, nothing is sent …
         let dgram = f.peer.seal(&padding(1));
         let d = f.feed(t + Duration::from_millis(2), &dgram);
-        assert!(d.transmits().is_empty(), "capped by §15.2's 1 Hz rule");
+        assert!(d.transmits().is_empty(), "capped at one reply per second");
         assert_eq!(f.next_counter(), 2, "… and nothing is sealed");
     }
 }
@@ -2736,42 +2709,39 @@ mod seal_order {
 // **Read this before "fixing" a name below.**
 //
 // The three modules in this section test properties that are, by
-// `PLAN.md` §9's own argument, **unreachable through the connection's
-// behaviour in slice 3a**:
+// the nature of the connection core, **unreachable through its behaviour**:
 //
-// - §8.7's ack-eliciting classifier (T3): every frame slice 3a builds is
-//   in the "never" retransmission class and PING is the only ack-eliciting
-//   one among them, so the classifier is correct-by-accident for the whole
-//   slice. `matches!(frame, Frame::Ping)` passes every flow test above.
-// - §16.5's equal-deadline order (T6): slice 3a arms **one** timer, so
+// - the ack-eliciting classifier: every frame this core builds is in the
+//   "never" retransmission class and PING is the only ack-eliciting
+//   one among them, so the classifier is correct-by-accident for this
+//   core. `matches!(frame, Frame::Ping)` passes every flow test above.
+// - the equal-deadline order of timers: this core arms **one** timer, so
 //   every ordering satisfies every flow test.
-// - §12.2's descending range walk: the ACK frame is slice 5, so nothing in
-//   slice 3a reads the window's shape.
+// - the descending range walk of ACK generation: this core builds no ACK frame, so
+//   nothing in it reads the window's shape.
 //
-// TEST-A cannot see the implementation (working rule 6), so the **names**
-// below come from `PLAN.md` §2.1 (module paths) and §9 (T3's and T6's
-// signatures) plus this slice's brief (`greatest`, `ranges_desc`). If the
-// implementation named something differently, **rename the call. Never the
-// assertion** — the assertions are the deliverable and each was chosen
+// The names below (module paths, signatures, `greatest`, `ranges_desc`) are
+// the ones these tests call. If an item is renamed, **rename the call.
+// Never the assertion** — the assertions are the deliverable and each was chosen
 // because a plausible wrong implementation fails it.
 
 mod ack_eliciting_classifier {
     use super::*;
     use crate::core::connection::frame::is_ack_eliciting;
 
-    /// **T3** — §8.7: *"A packet is ack-eliciting iff it contains at least
-    /// one ack-eliciting frame (§8.3's column)."*
+    /// *"A packet is ack-eliciting iff it contains at least
+    /// one ack-eliciting frame (the frame table's column)."*
     ///
-    /// Asserted over **all** of §8.3's rows, including the frames slice 3a
-    /// cannot construct, so that slices 4–6 inherit a tested classifier
+    /// Asserted over **all** of the frame table's rows, including the frames this core
+    /// cannot construct, so that later frame types inherit a tested classifier
     /// instead of re-deriving one from prose.
     ///
     /// Catches: `matches!(frame, Frame::Ping)`, which returns `false` for
     /// RESET_STREAM, every STREAM, all four credit frames and both
-    /// DATAGRAMs — nine wrong answers no slice-3a flow test can see.
+    /// DATAGRAMs — nine wrong answers no flow test of this core can see.
     ///
-    /// `0x05` is deliberately absent: §8.3's row is `—`, and a reserved
-    /// type is a structural failure (§8.2) rather than a classified frame.
+    /// `0x05` is deliberately absent: its row in the frame table is `—`, and a reserved
+    /// type is a structural failure rather than a classified frame.
     /// Inventing an answer for it would pin something the spec does not
     /// say.
     #[test]
@@ -2793,31 +2763,31 @@ mod ack_eliciting_classifier {
             assert_eq!(
                 is_ack_eliciting(*ty),
                 *want,
-                "§8.3: type {ty:#x} is ack-eliciting = {want}"
+                "type {ty:#x} is ack-eliciting = {want}"
             );
         }
 
-        // §8.3's STREAM row is eight types, not one: `0x08`–`0x0f`, all
+        // The frame table's STREAM row is eight types, not one: `0x08`–`0x0f`, all
         // ack-eliciting. A classifier written as `ty == 0x08` passes the
         // table above and fails here.
         for ty in FRAME_STREAM_BASE..=FRAME_STREAM_MAX {
             assert!(
                 is_ack_eliciting(ty),
-                "§8.3: every STREAM type {ty:#x} is ack-eliciting"
+                "every STREAM type {ty:#x} is ack-eliciting"
             );
         }
     }
 
     /// The classifier is a function of the **type code**, and the two
-    /// axes §7.4 insists are independent must not have been collapsed:
+    /// axes that must stay independent must not have been collapsed:
     /// the credit frames are ack-eliciting **and** liveness-neutral, and
     /// CLOSE is neither.
     ///
     /// Catches: a classifier derived from "is this in the quiet set?",
-    /// which §7.4 says is a different partition of the same table.
+    /// which is a different partition of the same table.
     #[test]
     fn ack_eliciting_is_not_the_complement_of_the_quiet_set() {
-        // Quiet set (§7.4) yet ack-eliciting (§8.3): the credit frames and
+        // Quiet set yet ack-eliciting: the credit frames and
         // RESET_STREAM.
         assert!(is_ack_eliciting(FRAME_MAX_DATA));
         assert!(is_ack_eliciting(FRAME_RESET_STREAM));
@@ -2831,7 +2801,7 @@ mod timer_table {
     use super::*;
     use crate::core::connection::timers::{TimerKind, Timers};
 
-    /// Integration shims (see the module note). IMPL-A's table is indexed by
+    /// Shims over the timer table, which is indexed by
     /// `TimerKind` rather than holding named fields. Every helper here
     /// **delegates** — none reimplements a decision under test.
     fn clear(t: &mut Timers, k: TimerKind) {
@@ -2847,14 +2817,14 @@ mod timer_table {
         t
     }
 
-    /// TEST-A modelled `due()` as the single highest-priority due timer.
-    /// IMPL-A returns the whole due set **in ruling 76's order**, so its
-    /// first element is that same timer.
+    /// `due()` is modelled as the single highest-priority due timer. It returns
+    /// the whole due set **in priority order**, so its first element is that
+    /// same timer.
     fn first_due(t: &Timers, now: Instant) -> Option<TimerKind> {
         t.due(now).iter().next()
     }
 
-    /// §16.5: *"single min-deadline out."*
+    /// *"Single min-deadline out."*
     #[test]
     fn next_is_the_minimum_over_the_armed_timers_and_none_when_bare() {
         let t = t0();
@@ -2883,22 +2853,22 @@ mod timer_table {
         );
     }
 
-    /// **T6** — §16.5's equal-deadline priorities, ratified exhaustive by
-    /// ruling 76, asserted as a **total order** in one place.
+    /// The equal-deadline priorities, exhaustive, asserted as
+    /// a **total order** in one place.
     ///
     /// Every timer armed at the same instant, popped one at a time. The
-    /// order is §16.5's, written out: teardown collection (liveness, then
+    /// order, written out: teardown collection (liveness, then
     /// the `CloseLinger` expiry, then `Contested`) precedes keepalive
     /// evaluation; `AckDelay` fires after the loss evaluation at the same
     /// instant; `PersistentKeepalive` is evaluated last.
     ///
-    /// `Pto` is left out of the walk on purpose — §16.5 says "exactly one
+    /// `Pto` is left out of the walk on purpose — the timer rules say "exactly one
     /// of [loss detection and PTO] fires per evaluation", which is the
     /// connection's obligation, not the table's, and is tested pairwise
     /// below.
     ///
     /// Catches: a `due()` that returns the first armed field in
-    /// declaration order, or in `Option`-comparison order. Slice 3a arms
+    /// declaration order, or in `Option`-comparison order. This core arms
     /// one timer, so nothing else in this file can see any of it.
     #[test]
     fn the_ratified_equal_deadline_order_is_a_total_order() {
@@ -2929,11 +2899,11 @@ mod timer_table {
                 TimerKind::Keepalive,
                 TimerKind::PersistentKeepalive,
             ],
-            "§16.5 (ruling 76): a terminal outcome precedes a routine one"
+            "a terminal outcome precedes a routine one"
         );
     }
 
-    /// §16.5: *"loss detection beats PTO."*
+    /// *"Loss detection beats PTO."*
     #[test]
     fn loss_beats_pto_at_the_same_instant() {
         let t = t0();
@@ -2941,7 +2911,7 @@ mod timer_table {
         assert_eq!(first_due(&timers, t), Some(TimerKind::Loss));
     }
 
-    /// §16.5: *"`Liveness` beating `Contested` at the same instant is the
+    /// *"`Liveness` beating `Contested` at the same instant is the
     /// harmless ordering, both being `ConnectionLost::TimedOut`."* Stated
     /// pairwise because it is the pair the spec singles out.
     #[test]
@@ -2955,7 +2925,7 @@ mod timer_table {
         assert_eq!(first_due(&timers, t), Some(TimerKind::Liveness));
     }
 
-    /// §16.5: *"teardown collection … precedes keepalive evaluation — a
+    /// *"Teardown collection … precedes keepalive evaluation — a
     /// session already collected for teardown owes no keepalive."*
     #[test]
     fn teardown_collection_precedes_keepalive_evaluation() {
@@ -2968,9 +2938,9 @@ mod timer_table {
         assert_eq!(first_due(&timers, t), Some(TimerKind::CloseLinger));
     }
 
-    /// §16.5: *"`AckDelay` fires after the loss/PTO evaluation at the same
+    /// *"`AckDelay` fires after the loss/PTO evaluation at the same
     /// instant (the owed ACK then rides any probe or retransmission that
-    /// evaluation produced, §8.5)."*
+    /// evaluation produced)."*
     #[test]
     fn ack_delay_fires_after_the_loss_evaluation() {
         let t = t0();
@@ -3007,13 +2977,13 @@ mod replay_window_api {
     use super::*;
     use crate::core::connection::session::ReplayWindow;
 
-    /// §7.2 fused to §12.2: the window is "the single received-packet
-    /// record", and §12.2 needs its shape as **descending, newest-first**
-    /// ranges.
+    /// The window feeds ACK generation: it is "the single received-packet
+    /// record", and ACK generation needs its shape as **descending,
+    /// newest-first** ranges.
     ///
     /// Catches: an ascending walk (the natural one over a bitmap read
     /// low-to-high), and a walk that emits one range per counter instead of
-    /// merging runs. Slice 5 builds the ACK frame on top of this and cannot
+    /// merging runs. The ACK frame is built on top of this and cannot
     /// re-derive the order from prose without one of the two going wrong.
     #[test]
     fn ranges_are_descending_newest_first_and_merged() {
@@ -3029,23 +2999,23 @@ mod replay_window_api {
         assert_eq!(
             ranges,
             vec![9..=9, 5..=5, 0..=2],
-            "§12.2: newest-first, descending, runs merged"
+            "newest-first, descending, runs merged"
         );
     }
 
-    /// The window's own contract, stated as the check-and-mark it is
-    /// (§7.2): fresh once, never twice, and `greatest` advances only
+    /// The window's own contract, stated as the check-and-mark it is:
+    /// fresh once, never twice, and `greatest` advances only
     /// forward.
     #[test]
     fn a_counter_is_fresh_exactly_once() {
         let mut w = ReplayWindow::default();
         assert!(w.check_and_mark(7));
-        assert!(!w.check_and_mark(7), "§7.2: a duplicate is not fresh");
+        assert!(!w.check_and_mark(7), "a duplicate is not fresh");
         assert!(w.check_and_mark(3), "an older, unseen counter is fresh");
         assert_eq!(w.greatest(), Some(7), "and does not move `greatest` back");
     }
 
-    /// §7.2's lower edge, from both sides, at the window's own level —
+    /// The lower edge, from both sides, at the window's own level —
     /// the same boundary the connection-level tests pin, asserted here
     /// where an off-by-one is easiest to read.
     #[test]
@@ -3057,151 +3027,85 @@ mod replay_window_api {
 
         assert!(
             w.check_and_mark(greatest - window),
-            "§7.2: exactly {window} behind is not *more than* {window} behind"
+            "exactly {window} behind is not *more than* {window} behind"
         );
         assert!(
             !w.check_and_mark(greatest - window - 1),
-            "§7.2: one further back is dropped"
+            "one further back is dropped"
         );
     }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// What slice 3a cannot assert, and who owes it
+// What this file does not cover
 // ═══════════════════════════════════════════════════════════════════════
 //
 // Recorded as items rather than as comments buried in test bodies, so that
-// a half-assertion elsewhere in this file never reads as a whole pin. Each
-// is referenced by name from the test that stops short.
+// a half-assertion elsewhere in this file never reads as a whole pin. Items
+// that tests refer to by name keep their name; the others are short notes
+// on where a behaviour is covered instead.
 
 #[allow(dead_code)]
 mod owed {
-    /// **`Connection::established()` takes no `Instant`.**
-    ///
-    /// §7.4: *"At install the clock is pinned, and it is pinned armed. A
-    /// newly installed session sets both `last_authenticated_recv` and
-    /// `last_send` to the install instant."* The `connect()` path gets that
-    /// instant from `handle_endpoint_event(now, Install)`. The `accept()`
-    /// path — `Connection::established(sub_seed, session)` — has no
-    /// argument to pin it to.
-    ///
-    /// So every liveness test in this file runs through the `Install`
-    /// path, and §7.4's install pin is **unstated** for the constructor
-    /// §16.4 gives `accept()`. Either `established` gains a `now`, or the
-    /// spec says which instant the accept path pins to.
-    ///
-    /// **[DISCHARGED — ruling 275's sweep]** `Connection::established` now
-    /// takes `now: Instant` first (`connection/mod.rs`) and pins both clocks
-    /// through `install` → `Liveness::pinned_at_install` (`session.rs`).
-    /// §7.4's install pin is stated for the accept path.
+    /// `Connection::established` takes `now: Instant` first and pins both
+    /// liveness clocks through `install` → `Liveness::pinned_at_install`
+    /// (`session.rs`), so the install pin holds on the `accept()` path too.
+    /// The liveness tests here still run through the `Install` path.
     pub const ESTABLISHED_HAS_NO_INSTANT: () = ();
 
-    /// **§7.4 and §16.5 disagree about one instant.**
-    ///
-    /// §7.4 states the death condition as
-    /// `now − last_authenticated_recv > DEAD_TIMEOUT` — strictly greater.
-    /// §16.5 says an armed deadline `D` "fires **no earlier than** `D`",
-    /// which admits firing *at* `D`. At exactly
-    /// `anchor + DEAD_TIMEOUT` the two readings differ.
-    ///
-    /// `liveness::a_half_open_session_is_reaped_in_silence_and_not_one_nanosecond_early`
-    /// therefore asserts at `D − 1 ns` and `D + 1 ns` only.
-    ///
-    /// **[DISCHARGED — ruling 85, 2026/08/15]** §7.4's predicate became
-    /// `>=`, which is §16.5's "no earlier than `D`". There is no contested
-    /// instant; the exact deadline is now pinnable.
+    /// The death predicate is `now − last_authenticated_recv >= DEAD_TIMEOUT`,
+    /// which matches "fires **no earlier than** `D`", so there is no contested
+    /// instant at `anchor + DEAD_TIMEOUT`. The half-open-session test asserts
+    /// at `D − 1 ns` and `D + 1 ns` only.
     pub const LIVENESS_EXACT_INSTANT: () = ();
 
-    /// **Does the local CLOSE start the ≤ 1/s reply clock?**
-    ///
-    /// §15.2 says "emit CLOSE and enter closing … Replies are capped at one
-    /// CLOSE per second" without saying whether the emitted CLOSE is itself
-    /// the first item under the cap. `teardown`'s flood test starts two
-    /// seconds after the close so that both readings agree.
-    ///
-    /// **[DISCHARGED — ruling 83, 2026/08/15]** §15.2 now states *"the
-    /// opening CLOSE is not a reply … the rate clock is unset at
-    /// `close()`"*. Pinned in `close.rs` and below.
+    /// The opening CLOSE is not a reply, and the rate clock is unset at
+    /// `close()`. Pinned in `close.rs` and in the `teardown` tests above.
     pub const CLOSE_RATE_CLOCK_ORIGIN: () = ();
 
-    /// **`Retired { our_index }` before a session exists.**
-    ///
-    /// Ruling 81 puts "any teardown before a session exists" in the
-    /// no-linger class, so `Closed` is followed by `Retired` in the same
-    /// drain. But §17.3 mints a session index at the handshake, and a
-    /// `connect()`-created connection that is closed before its install has
-    /// none. §16.4 gives `Retired` no other shape and nothing says what it
-    /// carries here.
-    ///
-    /// **[DISCHARGED — ruling 84]** Ruling 81's "any teardown before a
-    /// session exists" was withdrawn: the case is not constructible,
-    /// `Closed` is emitted alone, and no `Retired` is owed.
+    /// `Retired { our_index }` needs a session index, which is minted at the
+    /// handshake. A `connect()`-created connection closed before its install
+    /// has none, so it emits `Closed` alone and no `Retired`.
     pub const RETIRED_WITHOUT_A_SESSION: () = ();
 
-    /// **A structural failure *while already closing*.**
-    ///
-    /// §8.2's structural class is a signalled death; §15.2's closing state
+    /// A structural failure *while already closing*: the closing state
     /// retains only the seal capability, the receive cipher states and the
-    /// replay window. Whether a second violation re-signals (a second CLOSE
-    /// with a different code, against the 1 Hz reply rule's intent) or is
-    /// ignored was `.slices/03-skeleton/PLAN.md` U4's open question (the
-    /// bare "`PLAN.md` U4" this doc once cited names no U-items, and
-    /// `PLAN-4b.md` defines a different U4).
-    /// `teardown::a_violation_while_closing_neither_re_reports_nor_extends_the_linger`
-    /// asserts only what both readings share.
-    ///
-    /// **[DISCHARGED — ruling 273, 2026/08/19]** Measured, then ruled:
-    /// the violation is **ignored** — `apply_post_mortem` applies no
-    /// frame, no second CLOSE, no new event; the only packet out is
-    /// §15.2's rate-capped linger reply, byte-identical to a benign
-    /// packet's. §8.2's consequence is now scoped to a live connection,
-    /// and at most one structural trace fires per connection, ever.
+    /// replay window. The violation is **ignored**: `apply_post_mortem`
+    /// applies no frame, sends no second CLOSE and emits no new event. The
+    /// only packet out is the rate-capped linger reply, byte-identical to a
+    /// benign packet's, and at most one structural trace fires per
+    /// connection. The `teardown` test asserts only what both readings share.
     pub const VIOLATION_WHILE_CLOSING: () = ();
 
-    /// **§7.4's two seal paths — half of the pin is owed to slice 4.**
+    /// **The two seal paths — half of the pin is not in this file.**
     ///
-    /// T16: `seal_quiet` must not touch `last_send`, `seal` must. Slice 3a
+    /// `seal_quiet` must not touch `last_send`, `seal` must. This file
     /// seals **only** CLOSE, which is `seal_quiet`, so `last_send` is never
-    /// read on any path this slice can drive: a build in which `seal_quiet`
+    /// read on any path it can drive: a build in which `seal_quiet`
     /// is a plain alias for `seal` passes every test in this file. The
     /// separating assertion needs a first-transmission STREAM or DATAGRAM
-    /// frame, and arrives with slice 4.
+    /// frame, which lives elsewhere.
     ///
-    /// Do not let the absence of a red test here read as coverage.
-    ///
-    /// **[DISCHARGED elsewhere — slice 4 delivered the separator]** The
-    /// alias mutant now reddens 11 tests, including
+    /// The alias mutant reddens 11 tests, including
     /// `tests_streams::sealing::a_reset_stream_only_packet_does_not_mark_last_send`
-    /// and six in `tests_roam`. It still passes every test **in this
-    /// file**, so the warning above remains accurate about *this file* and
-    /// is no longer a gap in the crate.
+    /// and six in `tests_roam`. Do not let the absence of a red test in
+    /// this file read as coverage.
     pub const SEAL_VERSUS_SEAL_QUIET: () = ();
 
-    /// **§8.5's packing order is untestable with one frame.**
+    /// **The packing order is untestable with one frame.**
     ///
     /// "ACK first (if owed), then control frames …, then STREAM and
-    /// DATAGRAM fill, then PING last" — slice 3a emits exactly one frame
+    /// DATAGRAM fill, then PING last" — this core emits exactly one frame
     /// type, CLOSE, and never coalesces. The order, and the
-    /// one-extends-to-end-frame rule, are owed by slices 4 and 5.
-    ///
-    /// **[DISCHARGED — ruling 275's sweep]** Slices 4–5 landed it:
+    /// one-extends-to-end-frame rule, are tested elsewhere:
     /// extends-to-end and control-before-fill in `tests_streams.rs`
     /// (`mod packing`), PING-last in `tests_contested.rs`, ACK-first in
     /// `tests_ack.rs`.
     pub const PACKING_ORDER: () = ();
 
-    /// **An over-MTU Data packet.**
-    ///
-    /// §8.6 bounds what slither *seals*; §3.1's pre-AEAD gate is where an
-    /// oversize inbound packet would be dropped, and §3.1 states the gate
-    /// for the handshake packet types. Nothing in §7 or §8 says what an
-    /// authenticated Data packet longer than `MAX_DATAGRAM` does, and no
-    /// test here pins one, because either answer (silent drop, or open and
-    /// parse) is defensible from the text.
-    ///
-    /// **[DISCHARGED — ruling 65]** §3.1's table has a `PKT_DATA` row
-    /// (`30 ≤ len ≤ MAX_DATAGRAM`) and §3.5 states the silent drop. The
-    /// drop is pre-AEAD (`packet/mod.rs`), so an *authenticated* oversize
-    /// Data packet is unreachable. Two-sided pin in `packet/tests.rs`.
+    /// An oversize inbound packet is dropped before the AEAD: the packet
+    /// table has a `PKT_DATA` row (`30 ≤ len ≤ MAX_DATAGRAM`) and states a
+    /// silent drop (`packet/mod.rs`), so an *authenticated* oversize Data
+    /// packet is unreachable. Two-sided pin in `packet/tests.rs`.
     pub const OVERSIZE_DATA_PACKET: () = ();
 }

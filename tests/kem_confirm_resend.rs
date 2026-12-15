@@ -94,14 +94,14 @@ const MAX_ACK_DELAY: Duration = Duration::from_millis(25);
 /// The probe timeout of these sessions two seconds after establishment, on
 /// a fabric with no delay (docs/spec/12-recovery.md RC-6: the RTT samples
 /// are all zero once the peer's ACK delay is taken off, so 1 ms + the
-/// 25 ms MAX_ACK_DELAY). [MEASURED]
+/// 25 ms MAX_ACK_DELAY). Measured.
 const ORDINARY_PROBE: Duration = Duration::from_millis(26);
 
 /// The seven attempts of an ML-KEM dial at these seeds: nominally 0, 1, 3,
-/// 7, 15, 31 and 63 s, plus the jitter drawn so far. [MEASURED]
+/// 7, 15, 31 and 63 s, plus the jitter drawn so far. Measured.
 const ATTEMPTS_MS: [u64; 7] = [0, 1_051, 3_127, 7_397, 15_576, 31_588, 63_888];
 
-/// The dial gives up where an eighth attempt would be due. [MEASURED]
+/// The dial gives up where an eighth attempt would be due. Measured.
 const GIVE_UP: Duration = Duration::from_millis(128_048);
 
 /// The confirmation instants, as offsets from the instant an attempt's

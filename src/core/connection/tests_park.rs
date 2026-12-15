@@ -1,13 +1,13 @@
-//! **Ruling 265 — the vetoed keepalive arms the death clock.**
+//! **A vetoed keepalive must still arm the death clock.**
 //!
-//! `tests_livelock.rs` §5 (`the_passive_form`) reports that the `armed ==
-//! false` variant of F1 is **not constructible**, and rests that report on
-//! one inequality: every receive that sets §7.5's passive debt credits
-//! §7.3's budget by at least `3 × 30 = 90` bytes, so the room can never be
-//! below the 30 the keepalive asks for at the instant the debt is set.
+//! The `armed == false` variant of the keepalive spin (see `the_passive_form`
+//! in `tests_livelock.rs`) looks impossible, by one inequality: every receive
+//! that sets the passive keepalive debt credits the amplification budget by at
+//! least `3 × 30 = 90` bytes, so the room could never be below the 30 the
+//! keepalive asks for.
 //!
-//! **The first half of that argument is exact. The second half is false, and
-//! this file is the measurement.** The room does not grow monotonically: a
+//! **The credit is exact; the conclusion is false, and this file measures
+//! it.** The room does not grow monotonically: a
 //! pure ACK is *sized to the room* — [`Connection::packing`] clamps the
 //! plaintext to `room − 30` and [`ack::derive`](super::ack::derive)
 //! truncates newest-first at that room — so on a sufficiently fragmented
@@ -15,39 +15,39 @@
 //! Measured here at **105 bytes against a 105-byte room, 33 ACK range
 //! pairs**.
 //!
-//! # The state that reaches
+//! # The state this reaches
 //!
 //! A connection that owes the passive keepalive, cannot send it, and has
 //! **no timer armed at all**:
 //!
-//! * §7.4 clears `armed` on every authenticated, window-fresh receive, and
-//!   the *same* call sets the passive debt (`Liveness::
+//! * `Liveness` clears `armed` on every authenticated, window-fresh receive,
+//!   and the *same* call sets the passive debt (`Liveness::
 //!   on_authenticated_fresh_recv`) — so `Liveness::deadline()` is `None`
-//!   exactly where §7.5 says a keepalive is owed;
+//!   exactly where a keepalive is owed;
 //! * [`keepalive_can_leave`](super::Connection::keepalive_can_leave)
 //!   suppresses both keepalive announcements while the budget is starved;
-//! * `Pto` is budget-gated too (ruling 249), `AckDelay` is disarmed by the
+//! * `Pto` is budget-gated too, `AckDelay` is disarmed by the
 //!   ACK that starved the budget, and `Loss` drains.
 //!
 //! `Timeout(None)`, forever: the shell sleeps and nothing ever wakes it.
-//! That is the **immortal half-open session** ruling 182's beacon proof
+//! That is the **immortal half-open session** the keepalive soundness proof
 //! exists to forbid, reached through a door that proof does not enumerate —
 //! it quantifies over *sends*, and this is a keepalive that is **owed and
-//! never sent**. Ruling 265's backstop announces §7.4's own deadline in its
+//! never sent**. The backstop announces the death clock's own deadline in its
 //! place.
 //!
-//! # Working rule 9 — what each assertion separates
+//! # What each assertion separates
 //!
 //! A test that only asserted *"the connection dies"* would pass a build that
 //! never reached the state at all, and one that only asserted
-//! *"`Timeout` is not `None`"* would pass the pre-F1 **spin**. So the
+//! *"`Timeout` is not `None`"* would pass the keepalive **spin**. So the
 //! assertions are kept apart, and each names its degenerate build:
 //!
 //! | assertion | the build it fails |
 //! |---|---|
-//! | **premise**, read at the instant the starving ACK lands | a construction that silently missed the state — §14.5's gate left open, so the coalesced ACK + `PATH_CHALLENGE` leaves and *arms* the clock |
-//! | **liveness** — died **or** sent, within `DEAD_TIMEOUT` + slack | the shipped build before ruling 265: announces `Timeout(None)` and neither dies nor sends |
-//! | **non-retrospection** — bounded consecutive non-advancing turns | a "fix" that drops the gate from the announcement but keeps `transmit_keepalive`'s guard: F1's spin, re-armed in the past for ever |
+//! | **premise**, read at the instant the starving ACK lands | a construction that silently missed the state — the congestion gate left open, so the coalesced ACK + `PATH_CHALLENGE` leaves and *arms* the clock |
+//! | **liveness** — died **or** sent, within `DEAD_TIMEOUT` + slack | a build without the backstop: announces `Timeout(None)` and neither dies nor sends |
+//! | **non-retrospection** — bounded consecutive non-advancing turns | a "fix" that drops the gate from the announcement but keeps `transmit_keepalive`'s guard: the spin, re-armed in the past for ever |
 //! | **the recovering peer** ([`the_backstop_does_not_reap_a_connection_whose_peer_comes_back`]) | a "fix" that announces `Liveness` unconditionally — it passes all three above and reaps a connection whose peer is merely starving it briefly |
 //!
 //! The premise is read **at the ACK instant, not at the end**: on a build
@@ -59,8 +59,8 @@
 //!
 //! Sans-io: `now: Instant` is an argument and nothing here reads a clock.
 //! Plain `#[test]`, no `sleep`. Every mutating call is followed by draining
-//! `poll_output()` to the terminal `Timeout` (§16.4), which is what
-//! [`testfix::drain`] does. The shell half of this ruling is
+//! `poll_output()` to the terminal `Timeout`, which is what
+//! [`testfix::drain`] does. The shell half of this behaviour is
 //! `tests/story_park.rs`.
 
 #![allow(clippy::items_after_statements)]
@@ -82,8 +82,8 @@ fn c_addr() -> SocketAddr {
     v4(9, 41_000)
 }
 
-/// How many more datagram bytes §7.3 will admit right now, or `None` on a
-/// validated address.
+/// How many more datagram bytes the amplification limit will admit right now,
+/// or `None` on a validated address.
 fn room(s: &Solo) -> Option<u64> {
     s.conn
         .amplification_budget()
@@ -92,7 +92,7 @@ fn room(s: &Solo) -> Option<u64> {
 
 /// Gaps to leave in the replay window.
 ///
-/// §12.2's ACK needs one range pair per gap, and 33 pairs is what fills the
+/// An ACK needs one range pair per gap, and 33 pairs is what fills the
 /// 105-byte room the roam below funds. 48 is comfortably above that, so the
 /// truncation `ack::derive` performs is the *room*, never the supply — which
 /// is the property under test.
@@ -105,12 +105,12 @@ const BULK: usize = 9_000;
 /// announced at the roam instant.
 ///
 /// Afterwards: `armed == false`, the passive debt set, the budget armed at
-/// `(0, L)` for the roam packet's `L`, and §14.5's window **exactly full**
-/// so the coalesced ACK + `PATH_CHALLENGE` packet cannot leave.
+/// `(0, L)` for the roam packet's `L`, and the congestion window **exactly
+/// full** so the coalesced ACK + `PATH_CHALLENGE` packet cannot leave.
 ///
 /// # Why the window must be full to the byte
 ///
-/// §14.5's gate is `bytes_in_flight + size <= cwnd`, so what the
+/// The congestion gate is `bytes_in_flight + size <= cwnd`, so what the
 /// construction needs is `cwnd − bytes_in_flight < room` — *"`bytes_in_flight`
 /// non-trivial"* is not enough. Left with 1 086 B of headroom the coalesced
 /// packet leaves, `PATH_CHALLENGE` is ack-eliciting, the death clock arms,
@@ -121,8 +121,8 @@ fn roamed_with_a_starved_budget(start: Instant) -> (Solo, Option<Instant>) {
     let mut s = Solo::installed_at(start);
 
     // 1a — fragment the peer-side replay window. Sealing a datagram and
-    // dropping it burns a counter, which is a gap: §7.2 marks only what
-    // arrives.
+    // dropping it burns a counter, which is a gap: the replay window marks
+    // only what arrives.
     let mut credit = 1_000_000u64;
     for _ in 0..GAPS {
         let _burned = s.peer.seal(&[]);
@@ -131,16 +131,16 @@ fn roamed_with_a_starved_budget(start: Instant) -> (Solo, Option<Instant>) {
     }
 
     // 1b — put unacked data in flight. **Bounded**: a stream left with data
-    // queued makes the pump plan a full-size packet that §14.5 refuses, and
-    // the top-up below never gets a turn.
-    let r = s.conn.open(Dir::Uni).expect("§9.1: our own uni space");
+    // queued makes the pump plan a full-size packet that the congestion gate
+    // refuses, and the top-up below never gets a turn.
+    let r = s.conn.open(Dir::Uni).expect("our own uni space");
     let blocked = write_all(&mut s.conn, start, r, &ramp(0, BULK));
     assert_eq!(blocked, 0, "fixture: {BULK} B fits the initial credit");
     let _ = drain(&mut s.conn);
 
     // 1c — top the flight up to exactly the congestion window.
     for _ in 0..64 {
-        // §8.5 packs an owed ACK ahead of the datagram fill, which would
+        // Packing puts an owed ACK ahead of the datagram fill, which would
         // make the shaping packet larger than the size computed here.
         if let Some(at) = s.conn.timer(TimerKind::AckDelay) {
             s.conn.handle_timeout(at);
@@ -150,13 +150,13 @@ fn roamed_with_a_starved_budget(start: Instant) -> (Solo, Option<Instant>) {
         if headroom < 34 {
             break;
         }
-        // packet = 30 (§3.4 header + tag) + 1 (DATAGRAM_LEN) + varint + len
+        // packet = 30 (Data header + tag) + 1 (DATAGRAM_LEN) + varint + len
         let want = headroom.min(1_000);
         let payload = want - 30 - 1 - if want - 32 < 64 { 1 } else { 2 };
         let before = s.conn.bytes_in_flight();
         s.conn
             .send_datagram(start, &ramp(0, payload as usize))
-            .expect("§11: a sub-maximum datagram is accepted");
+            .expect("a sub-maximum datagram is accepted");
         let _ = drain(&mut s.conn);
         if s.conn.bytes_in_flight() == before {
             break;
@@ -165,8 +165,8 @@ fn roamed_with_a_starved_budget(start: Instant) -> (Solo, Option<Instant>) {
     assert_eq!(
         s.conn.congestion_window() - s.conn.bytes_in_flight(),
         0,
-        "fixture: §14.5's gate must be shut, or the post-roam packet leaves \
-         and arms the death clock — see this function's header"
+        "fixture: the congestion gate must be shut, or the post-roam packet \
+         leaves and arms the death clock — see this function's header"
     );
 
     // 2/3 — the roam. One small ack-eliciting authenticated packet from a
@@ -206,7 +206,7 @@ struct Run {
 /// `sleep_until` completes at once, the timer fires, and the work it names
 /// moves `last_send`. That is legitimate exactly once, and is ordinary right
 /// after a receive whose `last_send + KEEPALIVE_TIMEOUT` has already passed.
-/// F1's spin is the same value re-announced **for ever**, so the bound here
+/// The spin is the same value re-announced **for ever**, so the bound here
 /// is on *consecutive* non-advancing turns, not on one of them.
 fn run_driver(s: &mut Solo, start: Instant, mut next: Option<Instant>, horizon: Instant) -> Run {
     /// Consecutive turns that may fail to advance before it is a spin.
@@ -281,8 +281,8 @@ fn run_driver(s: &mut Solo, start: Instant, mut next: Option<Instant>, horizon: 
 // 3. The assertions
 // ═══════════════════════════════════════════════════════════════════════
 
-/// **Ruling 265's pin.** A connection owing a keepalive §7.3 will not let
-/// leave must still be reaped at `DEAD_TIMEOUT`.
+/// **The pin.** A connection owing a keepalive the amplification limit will
+/// not let leave must still be reaped at `DEAD_TIMEOUT`.
 ///
 /// See the module header for the four builds this separates and why the
 /// three assertions are kept apart. The liveness assertion is deliberately
@@ -301,39 +301,39 @@ fn a_starved_passive_keepalive_must_not_park_the_connection_forever() {
         .expect("fixture: the session is installed at the first driver step");
     assert!(
         debt,
-        "premise: §7.5's passive keepalive must be owed in the parked state"
+        "premise: the passive keepalive must be owed in the parked state"
     );
     assert!(
         !armed,
-        "premise: §7.4's death clock must be disarmed — that is the whole \
+        "premise: the death clock must be disarmed — that is the whole \
          subject. `armed` is cleared by the same receive that set the debt."
     );
     assert!(
         room_left.is_some_and(|r| r < 30),
-        "premise: §7.3's budget must refuse the 30-byte keepalive, or \
-         `keepalive_can_leave()` is true and nothing is suppressed; \
-         room was {room_left:?}"
+        "premise: the amplification budget must refuse the 30-byte keepalive, \
+         or `keepalive_can_leave()` is true and nothing is suppressed; room \
+         was {room_left:?}"
     );
 
     // ── the arithmetic `the_passive_form` had wrong ──────────────────
     let (bytes, ranges) = run
         .ack
-        .expect("the one post-roam packet must be a lone ACK (§12.4's standalone)");
+        .expect("the one post-roam packet must be a lone ACK");
     assert!(
         ranges >= 20,
-        "§12.2: the ACK must be filling the room with range pairs, not \
+        "the ACK must be filling the room with range pairs, not \
          costing ~35 bytes; got {ranges} pairs in {bytes} B"
     );
     assert_eq!(
         bytes, 105,
-        "§7.3 + ruling 203: a pure ACK is sized to the room — the roam \
+        "a pure ACK is sized to the room — the roam \
          funded 3 × 35 = 105 datagram bytes and the ACK took all of them"
     );
 
     // ── liveness ─────────────────────────────────────────────────────
     assert!(
         run.died || run.sent > 1,
-        "§7.4/§7.5: a connection owing a keepalive it cannot send must still \
+        "a connection owing a keepalive it cannot send must still \
          be reaped at DEAD_TIMEOUT (or recover and send). It did neither: \
          parked at {:?} after start with {} packet(s) sent since the roam, \
          and the shell is asleep on Timeout(None) for ever.",
@@ -341,17 +341,17 @@ fn a_starved_passive_keepalive_must_not_park_the_connection_forever() {
         run.sent
     );
 
-    // ── and the reaper is §7.4's own deadline, not something later ───
+    // ── and the reaper is the death clock's own deadline, not something later ──
     if run.died {
         assert_eq!(
             run.at - start,
             DEAD_TIMEOUT,
-            "§7.4: the deadline is `last_authenticated_recv + DEAD_TIMEOUT`"
+            "the deadline is `last_authenticated_recv + DEAD_TIMEOUT`"
         );
     }
 }
 
-/// **The other half of ruling 265's soundness.**
+/// **The other half of the backstop's soundness.**
 ///
 /// A backstop that reaped a connection whose peer is only *briefly* starving
 /// it would be a cure worse than the disease — and it would pass every
@@ -382,16 +382,16 @@ fn the_backstop_does_not_reap_a_connection_whose_peer_comes_back() {
     let d = s.deliver_from(back, c_addr(), &max_data_frame(9_999_999));
     assert!(
         d.closed().is_none(),
-        "§7.2: an authenticated, window-fresh receive must not kill the \
-         connection it just refreshed"
+        "an authenticated, window-fresh receive must not kill the connection \
+         it just refreshed"
     );
     assert!(
         room(&s).is_some_and(|r| r >= 30),
-        "§7.3: the receive re-funds the budget, so the keepalive can leave"
+        "the receive re-funds the budget, so the keepalive can leave"
     );
     assert!(
         s.conn.timer(TimerKind::Keepalive).is_some(),
-        "§7.5: with the hold lifted the passive keepalive is announced again"
+        "with the hold lifted the passive keepalive is announced again"
     );
 
     // And the driver now runs to a keepalive, not straight to a death.
@@ -403,13 +403,12 @@ fn the_backstop_does_not_reap_a_connection_whose_peer_comes_back() {
     );
     assert!(
         run.sent >= 1,
-        "§7.5: the dance resumes — a keepalive must leave once the budget \
-         admits it"
+        "the dance resumes — a keepalive must leave once the budget admits it"
     );
     assert_eq!(
         run.died.then(|| run.at - start),
         Some(Duration::from_secs(10) + DEAD_TIMEOUT),
-        "§7.4: the clock is anchored to the **latest** authenticated receive, \
+        "the clock is anchored to the **latest** authenticated receive, \
          so the session outlives the original anchor by exactly the 10 s the \
          peer's return bought it"
     );

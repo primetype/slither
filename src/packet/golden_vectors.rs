@@ -1,30 +1,29 @@
 //! Golden wire vectors — wire version 1. **Data only.**
 //!
-//! `SPEC.md` Appendix B freezes these **"for the first time at wire version
-//! 1, then held byte-identical"**. There is no external source of truth for
-//! slither's wire: whatever this file says the wire *is*, it is. That makes
-//! the provenance of every byte below the only thing standing between a
-//! misreading and a permanently wrong protocol.
+//! These bytes are frozen at wire version 1 and held byte-identical from
+//! then on. There is no external source of truth for slither's wire:
+//! whatever this file says the wire *is*, it is. That makes the provenance
+//! of every byte below the only thing standing between a misreading and a
+//! permanently wrong protocol.
 //!
 //! # Provenance — read this before changing a byte
 //!
-//! Every value here comes from a reading that **never saw
-//! `src/packet/`**. Nothing in this file was snapshot from the
-//! implementation it validates; a vector taken from the code it checks
-//! proves only that the code equals itself.
+//! Every value here was derived by hand from the text of the specification
+//! (`docs/spec/`), without looking at `src/packet/`. Nothing in this file
+//! was snapshot from the implementation it validates; a vector taken from
+//! the code it checks proves only that the code equals itself.
 //!
 //! | Group | Source |
 //! |---|---|
-//! | Offsets, lengths, both constant bytes per header, all LE integer encodings | `.slices/01-packets/DERIVATION.md`, derived from `SPEC.md` text alone |
+//! | Offsets, lengths, both constant bytes per header, all LE integer encodings | a hand derivation from the specification text alone |
 //! | `PROLOGUE`, `MAC1_LABEL` | the same derivation, byte-expanded from the spec's ASCII literals |
 //! | `canonical_static::BYTES` | the **P-256 base point** in SEC1 uncompressed form, from SEC 2 / FIPS 186-4 — a published standard any reader can check |
 //! | `mac1_init::TAG`, `mac1_resp::TAG` | computed with **Python `hashlib.blake2b`**, an implementation sharing no code with `cryptoxide` |
 //! | `sizes::*` | independent literals, deliberately not re-exports of [`crate::constants`] — a vector that reads the constant it checks is vacuous |
 //!
-//! The little-endian header values reuse the derivation's own worked
-//! examples (`0x0A0B0C0D → 0D 0C 0B 0A`, `counter = 0x0102030405060708 →
-//! 08 07 06 05 04 03 02 01`) rather than fresh inventions, so a reader can
-//! match this file against that document line for line.
+//! The little-endian header values are worked examples
+//! (`0x0A0B0C0D → 0D 0C 0B 0A`, `counter = 0x0102030405060708 →
+//! 08 07 06 05 04 03 02 01`), so a reader can check them by hand.
 //!
 //! # Two traps these vectors are shaped to catch
 //!
@@ -39,28 +38,29 @@
 //!
 //! **Nobody edits these vectors to make a test pass.** A disagreement
 //! between a vector and the implementation is triaged into exactly one of
-//! three buckets, written down before anything changes:
+//! three cases, written down before anything changes:
 //!
 //! * the implementation is wrong ⇒ fix the implementation;
-//! * the derivation is wrong ⇒ the derivation is corrected, citing the
-//!   spec line, and states what it misread;
-//! * the spec is ambiguous ⇒ **stop, and ask for a ruling.**
+//! * the hand derivation is wrong ⇒ correct it, citing the spec line, and
+//!   state what it misread;
+//! * the spec is ambiguous ⇒ **stop, and settle the
+//!   specification first.**
 //!
-//! `CLAUDE.md` states the standing version: *"any change that moves a wire
-//! byte turns a test red. That is by design — treat such a red as 'this
-//! needs a ruling', not 'update the expectation.'"*
+//! Any change that moves a wire byte turns a test red. That is by design:
+//! treat such a red as "this needs a decision about the wire", not as
+//! "update the expectation".
 
-/// §5.1's `PROLOGUE = b"slither\x01"`, byte-expanded.
+/// `PROLOGUE = b"slither\x01"` (NZ-5), byte-expanded.
 ///
 /// Never appears in a datagram: it binds the wire version into the Noise
 /// transcript, so a version mismatch fails the handshake *cryptographically*
-/// rather than being dropped. Pinned here because Appendix B names it.
+/// rather than being dropped.
 pub(crate) mod prologue {
     /// `73 6C 69 74 68 65 72 01` — `s l i t h e r \x01`.
     pub(crate) const BYTES: [u8; 8] = [0x73, 0x6C, 0x69, 0x74, 0x68, 0x65, 0x72, 0x01];
 }
 
-/// §4.1's `MAC1_LABEL = b"slither mac1"`, byte-expanded.
+/// `MAC1_LABEL = b"slither mac1"` (MAC-1), byte-expanded.
 pub(crate) mod mac1_label {
     /// `73 6C 69 74 68 65 72 20 6D 61 63 31` — `s l i t h e r ␠ m a c 1`.
     pub(crate) const BYTES: [u8; 12] = [
@@ -68,17 +68,17 @@ pub(crate) mod mac1_label {
     ];
 }
 
-/// §2.4's canonical static encoding — the 65-byte uncompressed SEC1 form.
+/// The canonical static encoding (NZ-2) — the 65-byte uncompressed SEC1 form.
 ///
 /// This is the **P-256 base point** `G` (`0x04 ‖ X ‖ Y`), taken from SEC 2 /
 /// FIPS 186-4. It is used because it is a *published* 65-byte point: any
 /// reader can verify these bytes against a standard without trusting
-/// slither, this file, or the agent that wrote it.
+/// slither or this file.
 ///
-/// mac1 keys on the **octets** and never parses them (§4.1 hashes the
+/// mac1 keys on the **octets** and never parses them (MAC-1 hashes the
 /// encoding), so validity as a curve point is not required here — it is
-/// chosen anyway, so the vector stays usable when a later slice needs a
-/// real static.
+/// chosen anyway, so the vector stays usable wherever a real static is
+/// needed.
 pub(crate) mod canonical_static {
     /// `04 ‖ G.x ‖ G.y`, 65 bytes.
     pub(crate) const BYTES: [u8; 65] = [
@@ -90,7 +90,7 @@ pub(crate) mod canonical_static {
     ];
 }
 
-/// §3.2's `InitHeader` — `type(1) ‖ version(1) ‖ sender_index(4 LE)`.
+/// `InitHeader` (PKT-3) — `type(1) ‖ version(1) ‖ sender_index(4 LE)`.
 pub(crate) mod init_header {
     /// The initiator's session index.
     pub(crate) const SENDER_INDEX: u32 = 0x0A0B0C0D;
@@ -103,7 +103,7 @@ pub(crate) mod init_header {
     pub(crate) const BYTES: [u8; 6] = [0x01, 0x01, 0x0D, 0x0C, 0x0B, 0x0A];
 }
 
-/// §3.3's `RespHeader` — `type ‖ version ‖ sender_index(4 LE) ‖
+/// `RespHeader` (PKT-4) — `type ‖ version ‖ sender_index(4 LE) ‖
 /// receiver_index(4 LE)`.
 ///
 /// The two indices are **deliberately different and asymmetric**: equal or
@@ -118,7 +118,7 @@ pub(crate) mod resp_header {
     pub(crate) const BYTES: [u8; 10] = [0x02, 0x01, 0x0D, 0x0C, 0x0B, 0x0A, 0x44, 0x33, 0x22, 0x11];
 }
 
-/// §3.4's `DataHeader` — `type ‖ version ‖ receiver_index(4 LE) ‖
+/// `DataHeader` (PKT-5) — `type ‖ version ‖ receiver_index(4 LE) ‖
 /// counter(8 LE)`.
 ///
 /// These 14 bytes are also the AEAD associated data, verbatim.
@@ -136,16 +136,15 @@ pub(crate) mod data_header {
     ];
 }
 
-/// §5.2's msg1 payload — `ts_secs(8, BE) ‖ ts_nanos(4, BE)`.
+/// The msg1 payload (NZ-8) — `ts_secs(8, BE) ‖ ts_nanos(4, BE)`.
 ///
-/// **Big-endian, and that is not an oversight** — it is ruling 64's third
-/// stated exclusion. §5.3's timestamp test is a strictly-greater
-/// *ordering*, and a big-endian `ts_secs` orders correctly when compared as
-/// an octet string. This is the crate's only big-endian integer pair
+/// **Big-endian, and that is not an oversight.** The responder's timestamp
+/// test is a strictly-greater *ordering*, and a big-endian `ts_secs` orders correctly when compared
+/// as an octet string. This is the crate's only big-endian integer pair
 /// outside `varint.rs`, which is why it has its own module and its own
 /// vector.
 pub(crate) mod msg1_payload {
-    /// Seconds since the Unix epoch. The derivation's worked value.
+    /// Seconds since the Unix epoch. A hand-worked value.
     pub(crate) const SECS: u64 = 0x0000_0000_6800_0000;
     /// Nanoseconds within the second (`168 496 141` — a realistic
     /// sub-second value, and all four bytes distinct).
@@ -160,9 +159,9 @@ pub(crate) mod msg1_payload {
 /// mac1 over a HandshakeInit: preimage `[0, 180)`, tag at `[180, 196)`.
 ///
 /// The extent is `INIT_PACKET_LEN − MAC1_LEN`, which is a *constant* only
-/// because ruling 65 made the handshake length exact. Under the superseded
-/// "fixed minimum" reading the tag's position moved with the received
-/// length and this vector could not have been written at all.
+/// because handshake lengths are exact (PKT-7). If lengths were only a
+/// minimum, the tag's position would move with the received length and this
+/// vector could not be written at all.
 pub(crate) mod mac1_init {
     /// `InitHeader` ‖ a deterministic 174-byte stand-in for msg1.
     ///
@@ -191,7 +190,7 @@ pub(crate) mod mac1_init {
     /// Computed by Python `hashlib.blake2b`: `key =
     /// blake2b(MAC1_LABEL ‖ static, digest_size=32)`, then
     /// `blake2b(PREIMAGE, digest_size=16, key=key)`. Plain — no salt, no
-    /// personalisation (ruling 66).
+    /// personalisation (MAC-1).
     pub(crate) const TAG: [u8; 16] = [
         0xC3, 0x6A, 0x7C, 0xA1, 0x98, 0xE6, 0x27, 0x65, 0xA0, 0x18, 0xC7, 0x51, 0x97, 0x23, 0xC9,
         0x5F,
@@ -200,9 +199,9 @@ pub(crate) mod mac1_init {
 
 /// mac1 over a HandshakeResp: preimage `[0, 91)`, tag at `[91, 107)`.
 ///
-/// Keyed on the **initiator's** static on this side — the recipient's, per
-/// §4.1. This vector reuses [`super::canonical_static`] as that recipient,
-/// so it pins the extent and the construction, not the direction.
+/// Keyed on the **initiator's** static on this side — the recipient's (MAC-2). This vector reuses
+/// [`super::canonical_static`] as that recipient, so it pins the extent and the construction, not
+/// the direction.
 pub(crate) mod mac1_resp {
     /// `RespHeader` ‖ a deterministic 81-byte stand-in for msg2. Filler
     /// starts at `0x80` so it cannot be confused with
@@ -230,11 +229,11 @@ pub(crate) mod mac1_resp {
     ];
 }
 
-/// §2.3 / §3.5's sizes, as **independent literals**.
+/// The packet and header sizes, as **independent literals**.
 ///
 /// Deliberately not re-exports of [`crate::constants`]: a vector that reads
 /// the constant it is checking asserts nothing. These are transcribed from
-/// the derivation, and the test that compares them to `constants::*` is
+/// the hand derivation, and the test that compares them to `constants::*` is
 /// what makes the two readings meet.
 pub(crate) mod sizes {
     /// `type(1) ‖ version(1) ‖ sender_index(4)`.
@@ -259,7 +258,7 @@ pub(crate) mod sizes {
     pub(crate) const MAX_DATAGRAM: usize = 1200;
     /// `1200 − 14 − 16`.
     pub(crate) const MAX_PLAINTEXT: usize = 1170;
-    /// `14 + 16` — §3.4's empty-plaintext keepalive, the shortest legal
+    /// `14 + 16` — the empty-plaintext keepalive (PKT-5), the shortest legal
     /// Data packet.
     pub(crate) const MIN_DATA_LEN: usize = 30;
 }
